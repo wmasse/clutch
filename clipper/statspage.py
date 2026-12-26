@@ -1,132 +1,191 @@
-"""STATS page: lifetime numbers, a 14-day activity chart and your top heroes."""
+"""The Stats page: lifetime figures, the last 14 days and your top heroes. Never on screen during a game."""
 from __future__ import annotations
 
+from datetime import date, datetime
+
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QScrollArea, QSizePolicy, QToolTip, QVBoxLayout, QWidget
 
 from . import theme as T
-from .widgets import hero_color, lbl
+from .controls import Elided, PageHeader, card, label
+from .widgets import hero_color
+
+WIDE = 1200          # the page grows no wider than this
+TWO_COLUMNS = 700    # under this the tiles go two across
+FROM_NOW = "Counted from now on"
 
 
-class StatTile(QFrame):
-    def __init__(self, label: str, color: str = T.ACCENT):
+def plural(n: int, word: str) -> str:
+    return f"{n:,} {word}" if n == 1 else f"{n:,} {word}s"
+
+
+def kills_per_death(stats) -> float | None:
+    """Only days after the first one with a death: that day may hold kills from before CLUTCH counted deaths."""
+    days = stats.d["days"]
+    first = min((d for d, v in days.items() if v.get("deaths")), default=None)
+    if first is None:
+        return None
+    after = [v for d, v in days.items() if d > first]
+    deaths = sum(v.get("deaths", 0) for v in after)
+    return sum(v.get("kills", 0) for v in after) / deaths if deaths else None
+
+
+def day_of(when: str) -> str:
+    try:
+        return datetime.fromisoformat(when).strftime("%b %d, %Y")
+    except (TypeError, ValueError):
+        return ""
+
+
+class StatTile(QWidget):
+    """A figure with its name above and one quiet line below. As tall as its text."""
+
+    def __init__(self, name: str, color: str = T.TEXT):
         super().__init__()
-        self.setObjectName("card")
-        self.setMinimumHeight(104)
-        v = QVBoxLayout(self)
-        v.setContentsMargins(18, 14, 18, 14)
-        v.setSpacing(2)
-        self.num = lbl("0", font=T.Fonts.disp(40))
-        self.num.setStyleSheet(f"color:{color};")
-        v.addWidget(self.num)
-        self.cap = lbl(label.upper(), "muted")
-        self.cap.setStyleSheet(f"color:{T.MUTED}; font-size:11px; letter-spacing:1px;")
-        v.addWidget(self.cap)
-        self.sub = lbl("", "muted")
-        v.addWidget(self.sub)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        frame, v = card(T.S4, T.S1)
+        outer.addWidget(frame)
+        self.name = Elided(name, "strong")
+        self.name.setStyleSheet(f"color:{T.TEXT_2};")
+        self.num = label("0", "stat", color)
+        self.sub = Elided(" ", "caption")
+        self.sub.setStyleSheet(f"color:{T.MUTED};")
+        for w in (self.name, self.num, self.sub):
+            v.addWidget(w)
 
     def set(self, value: str, sub: str = "") -> None:
         self.num.setText(value)
-        self.sub.setText(sub)
-        self.sub.setVisible(bool(sub))
+        self.sub.setText(sub or " ")  # keeps its line, so tiles in a row stay level
+        self.setAccessibleName(f"{self.name.text()}: {value}. {sub}")
 
 
 class DayChart(QWidget):
-    """Bars per day: clips captured (orange) with kills as a thin line of dots above."""
+    """Clips and kills per day: two charts over one row of dates, each with its own scale."""
+    TITLE, VALUE, PLOT, GAP, DATES = 20, 18, 84, 16, 22  # heights
 
     def __init__(self):
         super().__init__()
-        self.setMinimumHeight(190)
         self.clips: list[tuple] = []
         self.kills: list[tuple] = []
+        self._hover = -1
+        self.setMouseTracking(True)
+        self.setFixedHeight(2 * (self.TITLE + self.VALUE + self.PLOT) + self.GAP + self.DATES)
 
     def set(self, clips, kills) -> None:
         self.clips, self.kills = clips, kills
+        self.setAccessibleName("Last 14 days: " + ", ".join(
+            f"{d:%b %d} {plural(c, 'clip')} {plural(k, 'kill')}" for (d, c), (_, k) in zip(clips, kills)))
+        self.update()
+
+    def day_at(self, x: float) -> int:
+        n = len(self.clips)
+        return int(x * n / max(1, self.width())) if n and 0 <= x < self.width() else -1
+
+    def tip(self, i: int) -> str:
+        day, clips = self.clips[i]
+        when = "Today" if i == len(self.clips) - 1 else day.strftime("%a %b %d")
+        return f"{when}: {plural(clips, 'clip')}, {plural(self.kills[i][1], 'kill')}"
+
+    def mouseMoveEvent(self, e) -> None:
+        i = self.day_at(e.position().x())
+        if i != self._hover:
+            self._hover = i
+            self.update()
+            if i >= 0:
+                QToolTip.showText(e.globalPosition().toPoint(), self.tip(i), self)
+
+    def leaveEvent(self, _e) -> None:
+        self._hover = -1
         self.update()
 
     def paintEvent(self, _e) -> None:
+        if not self.clips:
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(8, 10, -8, -26)
-        n = max(1, len(self.clips))
-        top = max([c for _, c in self.clips] + [1])
-        ktop = max([k for _, k in self.kills] + [1])
-        slot = r.width() / n
-        bw = min(26.0, slot * 0.55)
-        p.setPen(QColor(T.LINE))
-        p.drawLine(r.bottomLeft(), r.bottomRight())
-        small = QFont(T.Fonts.body, 8)
-        # kills: a trend line across the days, behind the clip bars
-        from PySide6.QtCore import QPointF
-        from PySide6.QtGui import QPen
-        pts = [QPointF(r.left() + slot * (i + 0.5), r.bottom() - (k / ktop) * (r.height() - 18))
-               for i, (_, k) in enumerate(self.kills)]
-        if any(k for _, k in self.kills):
-            c2 = QColor(T.ACCENT_2)
-            c2.setAlpha(150)
-            p.setPen(QPen(c2, 2))
-            for a, b in zip(pts, pts[1:]):
-                p.drawLine(a, b)
+        slot = self.width() / len(self.clips)
+        if self._hover >= 0:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(T.ACCENT_2))
-            for pt, (_, k) in zip(pts, self.kills):
-                if k:
-                    p.drawEllipse(pt, 3.5, 3.5)
-        for i, (day, c) in enumerate(self.clips):
-            cx = r.left() + slot * (i + 0.5)
-            h = (c / top) * (r.height() - 18)
-            p.setPen(Qt.NoPen)
-            bar = QColor(T.ACCENT)
-            bar.setAlpha(215)
-            p.setBrush(bar if c else QColor(T.RAISED))
-            p.drawRoundedRect(QRectF(cx - bw / 2, r.bottom() - max(h, 3), bw, max(h, 3)), 3, 3)
-            if c:
-                p.setPen(QColor(T.TEXT))
-                p.setFont(small)
-                p.drawText(QRectF(cx - 20, r.bottom() - h - 16, 40, 14), Qt.AlignCenter, str(c))
-            if i % 2 == (len(self.clips) - 1) % 2:  # label every other day, always today
-                p.setPen(QColor(T.MUTED))
-                p.setFont(small)
-                txt = "Today" if i == len(self.clips) - 1 else day.strftime("%b %d")
-                p.drawText(QRectF(cx - 30, r.bottom() + 6, 60, 16), Qt.AlignCenter, txt)
+            p.setBrush(QColor(T.RAISED))
+            p.drawRoundedRect(QRectF(self._hover * slot, self.TITLE, slot, self.height() - self.TITLE), 4, 4)
+        y = 0
+        for name, rows in (("Clips", self.clips), ("Kills", self.kills)):
+            p.setFont(T.Fonts.role("strong"))
+            p.setPen(QColor(T.TEXT_2))
+            p.drawText(QRectF(0, y, self.width(), self.TITLE), Qt.AlignLeft | Qt.AlignVCenter, name)
+            y += self.TITLE + self.VALUE
+            self._bars(p, y, slot, rows)
+            y += self.PLOT + self.GAP
+        y -= self.GAP
+        p.setFont(T.Fonts.role("caption"))
+        last = len(self.clips) - 1
+        every = max(1, -(-p.fontMetrics().horizontalAdvance("Dec 88  ") // int(max(1, slot))))
+        for i, (day, _) in enumerate(self.clips):
+            if (last - i) % every:  # as many dates as fit, always today
+                continue
+            p.setPen(QColor(T.TEXT if i == last else T.MUTED))
+            p.drawText(QRectF(i * slot - 30, y + 4, slot + 60, self.DATES - 4), Qt.AlignCenter,
+                       "Today" if i == last else day.strftime("%b %d"))
+
+    def _bars(self, p: QPainter, top: int, slot: float, rows) -> None:
+        most = max([v for _, v in rows] + [1])
+        base, bw, last = top + self.PLOT, min(36.0, slot * 0.6), len(rows) - 1
+        p.setFont(T.Fonts.role("caption"))
+        for i, (_, v) in enumerate(rows):
+            x = i * slot + (slot - bw) / 2
+            if v:
+                h = max(3.0, v / most * self.PLOT)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(T.ACCENT if i == last else T.CONTROL))
+                p.drawRoundedRect(QRectF(x, base - h, bw, h), 3, 3)
+                p.setPen(QColor(T.TEXT if i in (last, self._hover) else T.TEXT_2))
+                p.drawText(QRectF(i * slot - 10, base - h - 17, slot + 20, 16), Qt.AlignCenter, f"{v:,}")
+        p.fillRect(QRectF(0, base, self.width(), 1), QColor(T.LINE))
 
 
 class HeroBars(QWidget):
+    """Kills per hero. The dot is the hero's role."""
+    ROW = 30
+
     def __init__(self, settings: dict):
         super().__init__()
         self.s = settings
         self.rows: list[tuple[str, int]] = []
-        self.setMinimumHeight(60)
 
     def set(self, rows) -> None:
         self.rows = rows
-        self.setMinimumHeight(max(60, 30 * len(rows) + 10))
+        self.setFixedHeight(max(1, self.ROW * len(rows)))
+        self.setAccessibleName(", ".join(f"{h}: {plural(v, 'kill')}" for h, v in rows))
         self.update()
 
     def paintEvent(self, _e) -> None:
+        if not self.rows:
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        if not self.rows:
-            p.setPen(QColor(T.MUTED))
-            p.drawText(self.rect(), Qt.AlignCenter, "Play a few matches and your heroes show up here.")
-            return
-        top = max(v for _, v in self.rows)
-        name_w, num_w = 130, 50
-        bar_w = self.width() - name_w - num_w - 16
+        p.setFont(T.Fonts.role("body"))
+        fm = p.fontMetrics()
+        name_w = min(160, max(fm.horizontalAdvance(h) for h, _ in self.rows) + 2)
+        num_w = max(fm.horizontalAdvance(f"{v:,}") for _, v in self.rows) + 8
+        left = 20 + name_w + T.S3
+        room, top = max(10, self.width() - left - num_w), self.rows[0][1]
         for i, (hero, v) in enumerate(self.rows):
-            y = 6 + i * 30
-            p.setPen(QColor(T.TEXT))
-            p.setFont(T.Fonts.disp(14))
-            p.drawText(QRectF(0, y, name_w, 22), Qt.AlignLeft | Qt.AlignVCenter, hero.upper())
+            y, h = i * self.ROW, self.ROW
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(T.RAISED))
-            p.drawRoundedRect(QRectF(name_w, y + 5, bar_w, 12), 6, 6)
             p.setBrush(QColor(hero_color(hero, self.s)))
-            p.drawRoundedRect(QRectF(name_w, y + 5, max(12.0, bar_w * v / top), 12), 6, 6)
-            p.setPen(QColor(T.MUTED))
-            p.setFont(QFont(T.Fonts.body, 10))
-            p.drawText(QRectF(name_w + bar_w + 8, y, num_w, 22), Qt.AlignLeft | Qt.AlignVCenter, str(v))
+            p.drawEllipse(QRectF(2, y + h / 2 - 4, 8, 8))
+            p.setPen(QColor(T.TEXT))
+            p.drawText(QRectF(20, y, name_w, h), Qt.AlignLeft | Qt.AlignVCenter,
+                       fm.elidedText(hero, Qt.ElideRight, name_w))
+            w = max(4.0, room * v / top)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(T.CONTROL))
+            p.drawRoundedRect(QRectF(left, y + h / 2 - 6, w, 12), 3, 3)
+            p.setPen(QColor(T.TEXT_2))
+            p.drawText(QRectF(left + w + 8, y, num_w, h), Qt.AlignLeft | Qt.AlignVCenter, f"{v:,}")
 
 
 class StatsPage(QWidget):
@@ -136,51 +195,71 @@ class StatsPage(QWidget):
         self.setObjectName("page")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        outer.addWidget(scroll)
-        body = QWidget()
-        body.setObjectName("page")
-        scroll.setWidget(body)
-        v = QVBoxLayout(body)
-        v.setContentsMargins(28, 24, 28, 24)
-        v.setSpacing(16)
-        head = QVBoxLayout()
-        head.setSpacing(2)
-        head.addWidget(lbl("STATS", "h1"))
-        self.since = lbl("", "muted")
-        head.addWidget(self.since)
-        v.addLayout(head)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        outer.addWidget(self.scroll)
+        back = QWidget()
+        back.setObjectName("page")
+        self.scroll.setWidget(back)
+        side = QHBoxLayout(back)
+        side.setContentsMargins(0, 0, 0, 0)
+        self.body = QWidget()
+        self.body.setMaximumWidth(WIDE + 2 * T.MARGIN)
+        side.addWidget(self.body, 1000)
+        side.addStretch(1)
+        v = QVBoxLayout(self.body)
+        v.setContentsMargins(T.MARGIN, T.MARGIN, T.MARGIN, T.MARGIN)
+        v.setSpacing(T.S3)
+        self.head = PageHeader("STATS", " ")
+        v.addWidget(self.head)
+        v.addSpacing(T.S1)
 
-        grid = QGridLayout()
-        grid.setSpacing(12)
-        self.t_kills = StatTile("Kills tracked", T.TEXT)
-        self.t_hs = StatTile("Lethal headshots", T.DANGER)
+        self.grid = QGridLayout()
+        self.grid.setSpacing(T.S3)
+        self.t_kills = StatTile("Kills")
+        self.t_hs = StatTile("Lethal headshots")
         self.t_clips = StatTile("Clips captured", T.ACCENT)
-        self.t_keep = StatTile("Keep rate", T.GOOD)
-        self.t_best = StatTile("Best combo", T.ACCENT_2)
-        self.t_lib = StatTile("Clips in library", T.TEXT)
-        for i, t in enumerate((self.t_kills, self.t_hs, self.t_clips, self.t_keep, self.t_best, self.t_lib)):
-            grid.addWidget(t, i // 3, i % 3)
-        v.addLayout(grid)
+        self.t_best = StatTile("Best combo")
+        self.t_life = StatTile("Best life")
+        self.t_ult = StatTile("Ultimate kills")
+        self.t_deaths = StatTile("Deaths")
+        self.t_keep = StatTile("Keep rate")
+        self.t_lib = StatTile("Clips in library")
+        self.tiles = (self.t_kills, self.t_hs, self.t_clips, self.t_best, self.t_life, self.t_ult, self.t_deaths,
+                      self.t_keep, self.t_lib)
+        self.columns = 0
+        self._place(3)
+        v.addLayout(self.grid)
 
-        for title, attr, widget in (("LAST 14 DAYS", "chart", DayChart()),
-                                    ("TOP HEROES BY KILLS", "bars", HeroBars(win.s))):
-            card = QFrame()
-            card.setObjectName("card")
-            cv = QVBoxLayout(card)
-            cv.setContentsMargins(18, 14, 18, 14)
-            row = QHBoxLayout()
-            row.addWidget(lbl(title, "h2"))
-            row.addStretch()
-            if attr == "chart":
-                row.addWidget(lbl("■ clips    ● kills", "muted"))
-            cv.addLayout(row)
+        for title, attr, widget, none in (
+                ("Last 14 days", "chart", DayChart(), "Nothing in the last 14 days. Clips and kills show up here "
+                                                      "after you play."),
+                ("Top heroes by kills", "bars", HeroBars(win.s), "Play a few matches and your heroes show up here.")):
+            frame, cv = card()
+            cv.addWidget(label(title, "section"))
             cv.addWidget(widget)
+            empty = label(none, "body", T.TEXT_2, wrap=True)
+            cv.addWidget(empty)
             setattr(self, attr, widget)
-            v.addWidget(card)
+            setattr(self, f"no_{attr}", empty)
+            v.addWidget(frame)
         v.addStretch()
+
+    def _place(self, columns: int) -> None:
+        if columns == self.columns:
+            return
+        for t in self.tiles:
+            self.grid.removeWidget(t)
+        for i, t in enumerate(self.tiles):
+            self.grid.addWidget(t, i // columns, i % columns)
+        for c in range(3):
+            self.grid.setColumnStretch(c, 1 if c < columns else 0)
+        self.columns = columns
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._place(2 if self.width() < TWO_COLUMNS else 3)
 
     def showEvent(self, e) -> None:
         self.refresh()
@@ -188,28 +267,50 @@ class StatsPage(QWidget):
 
     def refresh(self) -> None:
         st = self.win.stats
-        from datetime import date
         try:
             since = date.fromisoformat(st.d["since"]).strftime("%b %d, %Y")
-        except ValueError:
+        except (TypeError, ValueError):
             since = st.d["since"]
-        self.since.setText(f"Everything CLUTCH has seen since {since}.")
-        k, hs = st.total("kills"), st.total("headshots")
-        self.t_kills.set(f"{k:,}", f"{st.last_days('kills', 1)[0][1]} today")
+        self.head.set_sub(f"Everything CLUTCH has seen since {since}")
+        today = lambda field: f"{st.last_days(field, 1)[0][1]:,} today"  # noqa: E731
+        self.t_kills.set(f"{st.total('kills'):,}", today("kills"))
         rate = st.hs_rate()
-        self.t_hs.set(f"{hs:,}", f"{rate:.0%} of kills" if rate is not None else "")
-        self.t_clips.set(f"{st.total('clips'):,}", f"{st.last_days('clips', 1)[0][1]} today")
+        self.t_hs.set(f"{st.total('headshots'):,}", f"{rate:.0%} of kills" if rate is not None else "")
+        self.t_clips.set(f"{st.total('clips'):,}", today("clips"))
         kr = st.keep_rate()
-        self.t_keep.set(f"{kr:.0%}" if kr is not None else "–",
-                        f"{st.total('kept')} kept · {st.total('deleted')} binned" if kr is not None else "Nothing reviewed yet")
+        self.t_keep.set("–" if kr is None else f"{kr:.0%}", "Nothing reviewed yet" if kr is None else
+                        f"{st.total('kept'):,} kept, {st.total('deleted'):,} deleted")
+
         b = st.d.get("best") or {}
         if b.get("kills"):
-            self.t_best.set(f"{b['kills']}K", f"{b.get('hero', '')} · {b.get('headshots', 0)} lethal HS · "
-                                               f"{b.get('when', '')[:10]}")
+            hs = b.get("headshots", 0)
+            self.t_best.set(plural(b["kills"], "kill"), " · ".join(x for x in (
+                b.get("hero", ""), plural(hs, "headshot") if hs else "", day_of(b.get("when", ""))) if x))
         else:
             self.t_best.set("–", "Your first multi-kill lands here")
+
+        # these three are newer than the rest: nothing yet means not counted yet, not zero
+        b = st.d.get("best_life") or {}
+        if b.get("kills"):
+            self.t_life.set(plural(b["kills"], "kill"),
+                            " · ".join(x for x in (b.get("hero", ""), day_of(b.get("when", ""))) if x))
+        else:
+            self.t_life.set("–", FROM_NOW)
+        n = st.total("ult_kills")
+        self.t_ult.set(f"{n:,}" if n else "–", today("ult_kills") if n else FROM_NOW)
+        n = st.total("deaths")
+        ratio = kills_per_death(st)
+        self.t_deaths.set(f"{n:,}" if n else "–", FROM_NOW if not n else "Kills per death: from your next day on"
+                          if ratio is None else f"{ratio:.1f} kills per death")
+
         counts = self.win.store.hero_counts()
         top = max(counts.items(), key=lambda kv: kv[1]) if counts else None
-        self.t_lib.set(f"{sum(counts.values()):,}", f"Most: {top[0]} ({top[1]})" if top else "")
-        self.chart.set(st.last_days("clips", 14), st.last_days("kills", 14))
-        self.bars.set(st.top_heroes("kills", 8))
+        self.t_lib.set(f"{sum(counts.values()):,}", f"Most: {top[0]} ({top[1]:,})" if top else "")
+        clips, kills = st.last_days("clips", 14), st.last_days("kills", 14)
+        heroes = st.top_heroes("kills", 8)
+        self.chart.set(clips, kills)
+        self.bars.set(heroes)
+        for w, none, some in ((self.chart, self.no_chart, any(n for _, n in clips + kills)),
+                              (self.bars, self.no_bars, bool(heroes))):
+            w.setVisible(some)
+            none.setVisible(not some)

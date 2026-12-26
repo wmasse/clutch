@@ -4,32 +4,144 @@ from __future__ import annotations
 import copy
 import ctypes
 import os
+import shutil
 import sys
 import threading
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QProcess, Qt, QTimer, Signal
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow,
-                               QMenu, QMessageBox, QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QDialog, QGridLayout, QHBoxLayout,
+                               QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QStackedWidget, QSystemTrayIcon,
+                               QVBoxLayout, QWidget)
 
+from . import common, icons
 from . import theme as T
-from . import common
 from .common import bin_clip, retry as _retry
+from .controls import Elided, KeyCap, NavButton, Notice, button, card, label
 from .engine import LiveRunner
 from .library import LibraryPage
 from .montage_page import MontagePage
+from .recordcheck import BLACK, FROZEN
 from .review_page import ReviewPage
 from .settings import APP_DIR, DATA_DIR, FROZEN, load_settings, save_settings
-from .settings_page import SettingsPage
-from .store import ClipItem, ClipStore
-from .widgets import ThumbHub, hero_color, lbl
+from .settings_page import FIELDS, SettingsPage
+from .store import ClipItem, ClipStore, fmt_size
+from .widgets import ThumbHub, hero_color
+
+LOW_SPACE = 5 * 1024 ** 3   # warn when the clip drive has less than this free
+SIDE, RAIL = 216, 64        # the sidebar's width, and what's left of it in a narrow window
+COMPACT_UNDER = 1120
+FIGURES_FROM = 720          # a lower window drops the sidebar's three figures first
 
 
 class Bridge(QObject):
     """Thread-safe hop from capture/keyboard threads onto the UI thread."""
     event = Signal(str, object)
+
+
+def free_space(folders) -> tuple[str, int] | None:
+    """The fullest drive the folders are on, and its free bytes. A sleeping disk can take seconds to answer, so
+    never on the UI thread."""
+    found = []
+    for d in folders:
+        d = Path(d)
+        while not d.exists() and d != d.parent:
+            d = d.parent
+        try:
+            found.append((d.anchor.rstrip("\\/") or str(d), shutil.disk_usage(d).free))
+        except OSError:
+            pass
+    return min(found, key=lambda f: f[1], default=None)
+
+
+class NoticeArea(QWidget):
+    """Holds the messages above the page, and takes no room while there are none."""
+
+    def __init__(self, *notices: Notice):
+        super().__init__()
+        self.notices, self.quiet = notices, False  # quiet: full screen
+        v = QVBoxLayout(self)
+        v.setSpacing(T.S2)
+        for n in notices:
+            v.addWidget(n)
+            n.installEventFilter(self)
+        self.sync()
+
+    def sync(self) -> None:
+        self.setVisible(not self.quiet and any(not n.isHidden() for n in self.notices))
+
+    def set_margin(self, side: int) -> None:
+        self.layout().setContentsMargins(side, T.S3, side, 0)
+
+    def set_quiet(self, on: bool) -> None:
+        self.quiet = on
+        self.sync()
+
+    def eventFilter(self, obj, e) -> bool:
+        if e.type() in (QEvent.ShowToParent, QEvent.HideToParent):
+            self.sync()
+        return super().eventFilter(obj, e)
+
+
+class ShortcutsDialog(QDialog):
+    """Every key CLUTCH listens to. The ones that work in the game come from your settings."""
+    WINDOW = [("Ctrl+1 to 5", "Change page"), ("Ctrl+F", "Search your clips"), ("Ctrl+Z", "Undo delete"),
+              ("?", "This list")]
+    CLIP = [("Space", "Play or pause"), ("← →", "Back or forward 2 seconds"), (", .", "Previous or next kill"),
+            ("I", "Trim: start here"), ("O", "Trim: end here"), ("A", "Trim to the action"),
+            ("Home", "Back to the start"), ("D", "Copy for Discord"), ("E", "Export"), ("F", "Full screen"), ("M", "Mute"),
+            ("F2", "Rename"), ("H", "Change hero"), ("B", "Favourite")]
+    REVIEW = [("K", "Keep"), ("U", "Keep and upload"), ("X", "Delete"), ("↑ ↓", "Previous or next clip")]
+    GAME = {"clip": "Save a clip now", "record": "Start or stop a full recording", "keep": "Keep the newest clip",
+            "delete": "Delete the newest clip", "toggle": "Pause or resume"}
+
+    def __init__(self, win: "MainWindow"):
+        super().__init__(win)
+        self.setWindowTitle("Shortcuts")
+        g = win.s["general"]
+        game = [(key_name(g[k]), self.GAME[a]) for k, a in win.HOTKEYS if g.get(k, "").strip()]
+        v = QVBoxLayout(self)
+        v.setContentsMargins(T.S5, T.S5, T.S5, T.S4)
+        v.setSpacing(T.S4)
+        v.addWidget(label("SHORTCUTS", "title"))
+        cols = QHBoxLayout()
+        cols.setSpacing(T.S7)
+        v.addLayout(cols)
+        for groups in ((("While you play", game), ("Anywhere in this window", self.WINDOW), ("In Review", self.REVIEW)),
+                       (("Watching a clip", self.CLIP),)):
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(T.S3)
+            grid.setVerticalSpacing(6)
+            row = 0
+            for title, keys in groups:
+                if not keys:
+                    continue
+                if row:
+                    grid.setRowMinimumHeight(row, T.S2)
+                    row += 1
+                grid.addWidget(label(title, "section"), row, 0, 1, 2)
+                for key, what in keys:
+                    row += 1
+                    grid.addWidget(KeyCap(key), row, 0, Qt.AlignLeft)
+                    grid.addWidget(label(what, "body", T.TEXT_2), row, 1)
+                row += 1
+            grid.setRowStretch(row, 1)
+            grid.setColumnStretch(1, 1)
+            cols.addLayout(grid)
+        foot = QHBoxLayout()
+        foot.addWidget(label("You can change the keys for while you play in Settings.", "caption", T.MUTED), 1)
+        close = button("Close", self.accept, "primary")
+        close.setDefault(True)
+        foot.addWidget(close)
+        v.addLayout(foot)
+        QShortcut(QKeySequence("?"), self, activated=self.accept)
+
+
+def key_name(combo: str) -> str:
+    """"alt+f9" as it's written on a key: "Alt+F9"."""
+    return "+".join(k.strip().capitalize() for k in combo.split("+"))
 
 
 # =============================================================================== Main window
@@ -50,13 +162,19 @@ class MainWindow(QMainWindow):
         self.runner: LiveRunner | None = None
         self.gaming = False
         self._quitting = False
-        self._binned: list[ClipItem] = []  # what you deleted since CLUTCH started, for undo
+        self._binned: list[list[ClipItem]] = []  # what you deleted since CLUTCH started, one list per undo
         self._session = {"kills": 0, "headshots": 0, "clips": 0}
 
         self.setWindowTitle("CLUTCH · Overwatch Auto-Clipper")
         self.setWindowIcon(T.app_icon())
-        self.resize(1380, 860)
-        # no fixed minimum: the layouts set it, so the window can't shrink past what its buttons need
+        self.setMinimumSize(960, 600)  # fixed, so no page or message can make the window grow
+        room = QApplication.primaryScreen().availableGeometry()
+        self.resize(max(960, min(1380, room.width() - 40)), max(600, min(860, room.height() - 60)))
+        self._state = "starting"
+        self._space_at = -1e9       # when the drive was last looked at
+        self._space_due = False     # a clip came in during a game: look afterwards
+        self._space_free = 0
+        self._space_closed = 0      # free bytes when you closed the warning
 
         root = QWidget()
         root.setObjectName("root")
@@ -70,12 +188,11 @@ class MainWindow(QMainWindow):
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
-        self.banner = QLabel()
-        self.banner.setWordWrap(True)
-        self.banner.setStyleSheet(f"background:rgba(255,77,94,0.14); color:{T.TEXT}; border-bottom:1px solid {T.DANGER};"
-                                  "padding:10px 28px;")
-        self.banner.hide()
-        right.addWidget(self.banner)
+        self.banner = Notice("error")
+        self.space = Notice("warn")
+        self.space.closed.connect(self._space_dismissed)
+        self.notices = NoticeArea(self.banner, self.space)
+        right.addWidget(self.notices)
         self.pages = QStackedWidget()
         self.review = ReviewPage(self)
         self.library = LibraryPage(self)
@@ -89,6 +206,8 @@ class MainWindow(QMainWindow):
         h.addLayout(right, 1)
 
         self._tray()
+        self._keys()
+        self._fit_sidebar()
         self.settings_page.load()
         self.review.refresh()
         self._dark_titlebar()
@@ -108,93 +227,188 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(500, self.open_setup)
 
     # ---------------------------------------------------------------- layout bits
+    PAGES = (("REVIEW", "review"), ("LIBRARY", "library"), ("MONTAGE", "montage"), ("STATS", "stats"),
+             ("SETTINGS", "settings"))
+
     def _sidebar(self) -> QWidget:
         side = QWidget()
         side.setObjectName("sidebar")
-        side.setFixedWidth(250)
+        side.setFixedWidth(SIDE)
         v = QVBoxLayout(side)
-        v.setContentsMargins(0, 26, 0, 18)
+        v.setContentsMargins(0, T.S5, 0, T.S3)
         v.setSpacing(2)
-        logo = lbl("CLUTCH", font=T.Fonts.disp(38))
-        logo.setStyleSheet(f"color:{T.ACCENT}; padding-left:22px;")
-        v.addWidget(logo)
-        tag = lbl("OVERWATCH AUTO-CLIPPER", "muted")
-        tag.setStyleSheet(f"color:{T.MUTED}; padding-left:24px; font-size:10px; letter-spacing:2px;")
-        v.addWidget(tag)
-        v.addSpacing(26)
+        self.logo = label("CLUTCH", "title", T.ACCENT)
+        self.logo.setContentsMargins(20, 0, 0, 0)
+        v.addWidget(self.logo)
+        self.mark = QLabel()  # the logo of the narrow sidebar
+        self.mark.setAlignment(Qt.AlignCenter)
+        self.mark.setPixmap(T.app_icon().pixmap(32, 32))
+        v.addWidget(self.mark)
+        v.addSpacing(T.S4)
 
         self.nav = QButtonGroup(self)
         self.nav_btns = []
-        for i, name in enumerate(["REVIEW", "LIBRARY", "MONTAGE", "STATS", "SETTINGS"]):
-            b = QPushButton(name)
-            b.setObjectName("nav")
-            b.setCheckable(True)
-            b.setCursor(Qt.PointingHandCursor)
+        for i, (name, icon) in enumerate(self.PAGES):
+            b = NavButton(name, icon)
             self.nav.addButton(b, i)
             self.nav_btns.append(b)
+            if i == 4:
+                v.addStretch()
             v.addWidget(b)
         self.nav_btns[0].setChecked(True)
         self.nav.idClicked.connect(self._go)
-        v.addStretch()
+        v.addSpacing(T.S2)
 
-        card = QFrame()
-        card.setObjectName("card")
-        cv = QVBoxLayout(card)
-        cv.setContentsMargins(14, 14, 14, 14)
-        cv.setSpacing(10)
+        self.card, cv = card(T.S3, T.S2)
         row = QHBoxLayout()
+        row.setSpacing(6)
         self.dot = T.StatusDot()
         row.addWidget(self.dot)
-        self.state_lbl = lbl("STARTING", font=T.Fonts.disp(16))
+        self.state_lbl = Elided("", "strong")
         row.addWidget(self.state_lbl, 1)
         cv.addLayout(row)
-        hr = QHBoxLayout()
-        hr.addWidget(lbl("PLAYING", "muted"))
-        hr.addStretch()
+        row = QHBoxLayout()
         self.hero_chip = T.HeroChip("UNKNOWN", T.MUTED)
-        hr.addWidget(self.hero_chip)
-        cv.addLayout(hr)
-        stats = QHBoxLayout()
+        row.addWidget(self.hero_chip)
+        row.addStretch()
+        self.reset_btn = button("", self.reset_counters, "quiet", "refresh",
+                                "Set kills and headshots back to 0. Your totals on the Stats page stay.")
+        self.reset_btn.setFixedSize(T.H_SMALL, T.H_SMALL)
+        row.addWidget(self.reset_btn)
+        cv.addLayout(row)
+        self.figures = QWidget()
+        stats = QHBoxLayout(self.figures)
+        stats.setContentsMargins(0, 0, 0, 0)
+        stats.setSpacing(0)
         self.stat_lbls = {}
-        for key, name in (("kills", "KILLS"), ("headshots", "LETHAL HS"), ("clips", "CLIPS")):
+        for key, name in (("kills", "Kills"), ("headshots", "Headshots"), ("clips", "Clips")):
             col = QVBoxLayout()
             col.setSpacing(0)
-            n = lbl("0", font=T.Fonts.disp(24))
+            n = label("0", "play")
             n.setAlignment(Qt.AlignCenter)
-            c = lbl(name, "muted")
+            c = label(name, "caption", T.MUTED)
             c.setAlignment(Qt.AlignCenter)
-            c.setStyleSheet(f"color:{T.MUTED}; font-size:9px; letter-spacing:1px;")
             col.addWidget(n)
             col.addWidget(c)
+            if stats.count():
+                stats.addStretch()
             stats.addLayout(col)
             self.stat_lbls[key] = n
-        cv.addLayout(stats)
-        self.reset_btn = QPushButton("Reset kills and HS")
-        self.reset_btn.setObjectName("mini")
-        self.reset_btn.setCursor(Qt.PointingHandCursor)
-        self.reset_btn.setToolTip("Sets these two back to 0. Your totals on the Stats page stay.")
-        self.reset_btn.clicked.connect(self.reset_counters)
-        cv.addWidget(self.reset_btn, 0, Qt.AlignCenter)
+        cv.addWidget(self.figures)
+        self.check_lbl = Elided("", "caption")
+        self.check_lbl.setStyleSheet(f"color:{T.MUTED};")
+        self.check_lbl.hide()
+        cv.addWidget(self.check_lbl)
         btns = QHBoxLayout()
-        self.pause_btn = QPushButton("Pause")
-        self.pause_btn.setObjectName("ghost")
-        self.pause_btn.clicked.connect(self.toggle_pause)
-        clip = QPushButton("Clip now")
-        clip.setObjectName("ghost")
-        clip.clicked.connect(self.clip_now)
-        btns.addWidget(self.pause_btn)
-        btns.addWidget(clip)
+        btns.setSpacing(T.S2)
+        self.pause_btn = button("Pause", self.toggle_pause)
+        self.clip_btn = button("Clip now", self.clip_now)
+        for b in (self.pause_btn, self.clip_btn):
+            b.setStyleSheet("padding-left:6px; padding-right:6px;")
+            btns.addWidget(b, 1)
         cv.addLayout(btns)
-        self.hk_lbl = lbl("", "muted")
-        self.hk_lbl.setAlignment(Qt.AlignCenter)
-        self.hk_lbl.setWordWrap(True)
-        self.hk_lbl.setStyleSheet(f"color:{T.MUTED}; font-size:10px;")
-        cv.addWidget(self.hk_lbl)
         wrap = QHBoxLayout()
-        wrap.setContentsMargins(14, 0, 14, 0)
-        wrap.addWidget(card)
+        wrap.setContentsMargins(T.S3, 0, T.S3, 0)
+        wrap.addWidget(self.card)
         v.addLayout(wrap)
+
+        self.rail = QWidget()  # what the card becomes in a narrow window
+        rv = QVBoxLayout(self.rail)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(T.S2)
+        self.rail_dot = T.StatusDot()
+        self.rail_pause = button("", self.toggle_pause, "quiet", "pause", "Pause")
+        self.rail_clip = button("", self.clip_now, "", "video", "Clip now")
+        for w in (self.rail_dot, self.rail_pause, self.rail_clip):
+            rv.addWidget(w, 0, Qt.AlignHCenter)
+        v.addWidget(self.rail)
+
+        tip = "Shortcuts (?)"
+        self.keys_btn = button("Shortcuts", self.show_shortcuts, "quiet", "keyboard", tip)
+        self.rail_keys = button("", self.show_shortcuts, "quiet", "keyboard", tip)
+        v.addWidget(self.keys_btn, 0, Qt.AlignHCenter)
+        v.addWidget(self.rail_keys, 0, Qt.AlignHCenter)
+        self.compact = None
+        self._show_state("starting")
         return side
+
+    def _fit_sidebar(self) -> None:
+        """Icons only in a narrow window; a low one drops the figures."""
+        compact = self.width() < COMPACT_UNDER
+        if compact != self.compact:
+            self.compact = compact
+            self.side.setFixedWidth(RAIL if compact else SIDE)
+            self.notices.set_margin(T.MARGIN_COMPACT if compact else T.MARGIN)
+            for b in self.nav_btns:
+                b.set_compact(compact)
+            for w in (self.logo, self.card, self.keys_btn):
+                w.setVisible(not compact)
+            for w in (self.mark, self.rail, self.rail_keys):
+                w.setVisible(compact)
+        for w in (self.figures, self.reset_btn):
+            w.setVisible(self.height() >= FIGURES_FROM)
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._fit_sidebar()
+
+    STATES = {"watching": "Watching", "waiting": "Waiting for Overwatch", "paused": "Paused", "combo": "Combo!",
+              "error": "Needs setup", "starting": "Starting…"}
+
+    def _show_state(self, state: str) -> None:
+        if state != "combo":
+            self._state = state
+        for d in (self.dot, self.rail_dot):
+            d.set_state(state)
+        self.state_lbl.setText(self.STATES[state])
+        self.rail_dot.setToolTip(self.STATES[state])
+
+    def _show_check(self) -> None:
+        """When the recording was last seen working. Read when you look at the window, never during a game."""
+        at = getattr(self.runner, "recording_ok_at", 0.0) or 0.0
+        if at and not self.gaming:
+            t = time.localtime(at)
+            when = time.strftime("%H:%M" if t[:3] == time.localtime()[:3] else "%b %d, %H:%M", t)
+            self.check_lbl.setText(f"Recording fine at {when}")
+            self.check_lbl.setToolTip(f"While you play, CLUTCH checks that OBS records a real, moving picture. "
+                                      f"The last good check was at {when}.")
+        self.check_lbl.setVisible(bool(at))
+
+    # ---------------------------------------------------------------- keys
+    def _keys(self) -> None:
+        """Work on every page. A text field keeps the keys it needs: Ctrl+Z there undoes typing."""
+        for i in range(self.pages.count()):
+            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda i=i: self._go(i, Qt.ShortcutFocusReason))
+        for key, fn in (("Ctrl+Z", self._undo_key), ("Ctrl+F", self.search), ("?", self.show_shortcuts)):
+            QShortcut(QKeySequence(key), self, activated=fn, autoRepeat=False)
+
+    def _undo_key(self) -> None:
+        if self.review._busy:
+            return
+        if not self._binned:
+            self.toast.pop("Nothing to undo", "Older clips are in Library > Recently deleted.", T.MUTED, 2000)
+            return
+        self.undo_delete()
+
+    def search(self) -> None:
+        """Ctrl+F: the search box in Settings when you're there, else the Library's."""
+        if self.pages.currentIndex() == 4:
+            self.settings_page.search.setFocus(Qt.ShortcutFocusReason)
+            self.settings_page.search.selectAll()
+            return
+        self._leave_fullscreen()
+        if self.pages.currentIndex() != 1:
+            self._go(1)
+        self.library.focus_search()
+
+    def open_settings(self, section: str) -> None:
+        self._go(4)
+        self.settings_page.open_section([f[0] for f in FIELDS].index(section))
+
+    def show_shortcuts(self) -> None:
+        d = ShortcutsDialog(self)
+        d.setAttribute(Qt.WA_DeleteOnClose)
+        d.open()
 
     def _tray(self) -> None:
         self.tray = QSystemTrayIcon(T.app_icon(), self)
@@ -243,8 +457,26 @@ class MainWindow(QMainWindow):
     def start_runner(self) -> None:
         self.runner = LiveRunner(self.s, self._emit)
         self.runner.paused = not self.s["general"]["start_watching_on_launch"]
-        self.pause_btn.setText("Resume" if self.runner.paused else "Pause")
+        self._show_paused()
         self.runner.start()
+
+    def _show_paused(self) -> None:
+        words = "Resume" if self.runner and self.runner.paused else "Pause"
+        self.pause_btn.setText(words)
+        self.tray_pause.setText(words)
+        self.rail_pause.setIcon(icons.icon("play" if words == "Resume" else "pause", T.TEXT_2))
+        self.rail_pause.setAccessibleName(words)
+        self._hotkey_tips()
+
+    def _hotkey_tips(self) -> None:
+        g = self.s["general"]
+
+        def tip(words: str, key: str) -> str:
+            return f"{words} ({key_name(g[key])})" if g.get(key, "").strip() else words
+        for b in (self.pause_btn, self.rail_pause):
+            b.setToolTip(tip(self.pause_btn.text(), "toggle_hotkey"))
+        for b in (self.clip_btn, self.rail_clip):
+            b.setToolTip(tip("Clip now", "manual_clip_hotkey"))
 
     def apply_settings(self) -> None:
         if self.runner:
@@ -271,8 +503,8 @@ class MainWindow(QMainWindow):
             self.show_banner(f"Couldn't change Start with Windows: {e}")
 
     def cleanup_review(self) -> None:
-        """Old deleted clips move on to the Recycle Bin, and long-forgotten review clips get deleted (only if
-        you turned that on)."""
+        """Clips that have been in Recently deleted for bin_days move on to the Windows Recycle Bin, and
+        long-forgotten review clips go to Recently deleted (only if you turned that on)."""
         from .store import old_review_clips
         if self.gaming:
             return
@@ -309,12 +541,12 @@ class MainWindow(QMainWindow):
         self.hero_chip.set((hero or "AUTO").upper(), hero_color(hero, self.s) if hero else T.MUTED)
         self.library.update_mode()
 
-    HOTKEYS = [  # (settings key, action, short label for the sidebar)
-        ("manual_clip_hotkey", "clip", "clip"),
-        ("record_hotkey", "record", "record"),
-        ("keep_last_hotkey", "keep", "keep last"),
-        ("delete_last_hotkey", "delete", "bin last"),
-        ("toggle_hotkey", "toggle", "pause"),
+    HOTKEYS = [  # (settings key, action)
+        ("manual_clip_hotkey", "clip"),
+        ("record_hotkey", "record"),
+        ("keep_last_hotkey", "keep"),
+        ("delete_last_hotkey", "delete"),
+        ("toggle_hotkey", "toggle"),
     ]
 
     def _unhook_hotkeys(self) -> None:
@@ -329,15 +561,15 @@ class MainWindow(QMainWindow):
 
     def register_hotkeys(self) -> None:
         g = self.s["general"]
-        self.hk_lbl.setText("\n".join(f"{g[k].upper():>7}   {lab}" for k, _, lab in self.HOTKEYS if g.get(k)))
+        self._hotkey_tips()
         try:
             import keyboard
         except Exception as e:  # noqa: BLE001
-            self.show_banner(f"Hotkeys unavailable: {e}")
+            self.show_banner(f"Shortcuts don't work while you play: {e}")
             return
         self._unhook_hotkeys()
         bad = []
-        for key, action, _ in self.HOTKEYS:
+        for key, action in self.HOTKEYS:
             combo = g.get(key, "").strip()
             if not combo:
                 continue
@@ -347,7 +579,8 @@ class MainWindow(QMainWindow):
             except Exception:  # noqa: BLE001 - unknown key name
                 bad.append(combo)
         if bad:
-            self.show_banner(f"Couldn't register hotkey(s): {', '.join(bad)}. Fix them in Settings > App.")
+            self.show_banner(f"These shortcuts don't work: {', '.join(bad)}. Choose others in "
+                             "Settings > Shortcuts.", ("Open Shortcuts", lambda: self.open_settings("Shortcuts")))
 
     def open_setup(self) -> None:
         from .setup_wizard import SetupWizard
@@ -415,39 +648,55 @@ class MainWindow(QMainWindow):
             return
         finally:
             self.review._busy = False
-        self.toast.pop("Binned", f"{it.title}  ·  get it back in Library > Recently deleted", T.DANGER, 2000)
+        self.toast.pop("Deleted", f"{it.title}  ·  get it back in Library > Recently deleted", T.DANGER, 2000)
         if not self.gaming:
             self.review.refresh()
         else:
             self.set_review_count(len(items) - 1)
 
-    def note_binned(self, item: ClipItem | None) -> None:
-        """Call with what bin_clip returned."""
-        if item:
-            self.stats.add("deleted")
-            self._binned.append(item)
+    def note_binned(self, gone: ClipItem | list[ClipItem | None] | None) -> None:
+        """Call with what bin_clip returned, or with a list of those. Each call is one step for undo."""
+        items = [it for it in (gone if isinstance(gone, list) else [gone]) if it]
+        if items:
+            self.stats.add("deleted", n=len(items))
+            self._binned.append(items)
 
     def undo_delete(self) -> Path | None:
-        """Bring back the clip you deleted last. Returns where it is now, or None if there's nothing to undo."""
+        """Bring back what you deleted last, one clip or several. Returns where the first one is now, or None if
+        there's nothing to undo."""
         while self._binned:
-            item = self._binned.pop()
-            if item.path.exists():
-                return self.restore_clip(item)
+            items = [it for it in self._binned.pop() if it.path.exists()]
+            if items:
+                done = self._restore(items)
+                if len(done) < len(items):  # one was in use: the next undo tries again
+                    self._binned.append(items[len(done):])
+                return done[0] if done else None
         return None
 
     def restore_clip(self, item: ClipItem) -> Path | None:
         """Bring back any recently deleted clip."""
-        try:
-            path = _retry(lambda: self.store.restore(item))
-        except OSError as e:
-            QMessageBox.warning(self, "Couldn't restore clip", str(e))
-            return None
-        if (item.meta.get("binned") or {}).get("reason") == "deleted":
-            self.stats.add("deleted", n=-1)
-        self.library.dirty = True
-        self.review.refresh()
-        self.toast.pop("Restored", path.stem, T.GOOD, 1800)
-        return path
+        return next(iter(self._restore([item])), None)
+
+    def _restore(self, items: list[ClipItem]) -> list[Path]:
+        """Stops at the first clip that can't be moved, and says why."""
+        done, problem = [], ""
+        for item in items:
+            try:
+                done.append(_retry(lambda: self.store.restore(item)))
+            except OSError as e:
+                problem = str(e)
+                break
+            if (item.meta.get("binned") or {}).get("reason") == "deleted":
+                self.stats.add("deleted", n=-1)
+        if done:
+            self.library.dirty = True
+            if self.library.isVisible():
+                self.library.refresh()
+            self.review.refresh()
+            self.toast.pop("Restored", done[0].stem if len(done) == 1 else f"{len(done)} clips", T.GOOD, 1800)
+        if problem:
+            QMessageBox.warning(self, "Couldn't restore clip", problem)
+        return done
 
     def toggle_record(self) -> None:
         if self.runner:
@@ -458,8 +707,7 @@ class MainWindow(QMainWindow):
         if not self.runner:
             return
         self.runner.paused = not self.runner.paused
-        self.pause_btn.setText("Resume" if self.runner.paused else "Pause")
-        self.tray_pause.setText("Resume" if self.runner.paused else "Pause")
+        self._show_paused()
         if self.s["general"]["sound_on_clip"]:
             from .winutil import beep
             threading.Thread(target=beep, args=("off" if self.runner.paused else "on",), daemon=True).start()
@@ -475,17 +723,44 @@ class MainWindow(QMainWindow):
             self.stat_lbls[key].setText("0")
 
     def set_review_count(self, n: int) -> None:
-        self.nav_btns[0].setText(f"REVIEW   ({n})" if n else "REVIEW")
+        self.nav_btns[0].set_badge(n)
 
     def set_montage_progress(self, pct: int | None) -> None:
-        self.nav_btns[2].setText("MONTAGE" if pct is None else f"MONTAGE   ({pct}%)")
+        self.nav_btns[2].set_badge(None if pct is None else f"{pct}%")
 
-    def show_banner(self, msg: str) -> None:
-        self.banner.setText(msg)
-        if self.is_full:
-            self._had_banner = True  # shown once you leave full screen
-        else:
-            self.banner.show()
+    def show_banner(self, msg: str, action=None, kind: str = "error") -> None:
+        """A message above the page. In full screen it waits until you leave. action is (words, function)."""
+        self.banner.show_message(msg, kind, action)
+
+    # ---------------------------------------------------------------- room on the clip drive
+    def _check_space(self, new_clip: bool = False) -> None:
+        """Only looks and warns; never deletes anything. Never during a game."""
+        if self.gaming:
+            self._space_due = self._space_due or new_clip
+            return
+        now = time.monotonic()
+        if not new_clip and now - self._space_at < 600:
+            return
+        self._space_at, self._space_due = now, False
+        folders = (self.store.review_dir, self.store.save_dir)
+
+        def look():
+            if found := free_space(folders):
+                self._emit("space", {"drive": found[0], "free": found[1]})
+        threading.Thread(target=look, name="clutch-space", daemon=True).start()
+
+    def _show_space(self, drive: str, free: int) -> None:
+        self._space_free = free
+        if free >= LOW_SPACE:
+            self._space_closed = 0
+            self.space.hide()
+        elif not self._space_closed or free < self._space_closed / 2:  # closed: only again when it's much worse
+            where = f"drive {drive[0]}" if drive[1:] == ":" else drive
+            self.space.show_message(f"Only {fmt_size(free)} free on {where}. When it's full, new clips can't be saved.",
+                                    "warn", ("Open Library", lambda: self._go(1)))
+
+    def _space_dismissed(self) -> None:
+        self._space_closed = max(1, self._space_free)
 
     def set_gaming(self, on: bool) -> None:
         """While Overwatch has focus the window does as little as possible."""
@@ -493,7 +768,6 @@ class MainWindow(QMainWindow):
             return
         self.gaming = on
         self.thumbs.set_paused(on)
-        self.dot.set_animating(not on)
         if on:
             self.review.unload()
             self.library.unload()
@@ -503,6 +777,9 @@ class MainWindow(QMainWindow):
             self.review.load_current()
             self.library.load_current()
             self.montage_page.load_current()
+            self._show_check()
+            if self._space_due:
+                self._check_space(new_clip=True)
 
     def changeEvent(self, e) -> None:
         super().changeEvent(e)
@@ -510,11 +787,34 @@ class MainWindow(QMainWindow):
             self.review.load_current()
             self.library.load_current()
             self.montage_page.load_current()
+            self._show_check()
 
-    def _go(self, i: int) -> None:
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self._show_check()
+        self._check_space()
+
+    def _go(self, i: int, why=Qt.OtherFocusReason) -> None:
+        """Show page 0 to 4 and give its main list the keyboard."""
+        self._leave_fullscreen()
         if i == 1 and self.pages.currentIndex() == 1:
-            self.library.show_heroes()  # LIBRARY again: back to the hero list
+            self.library.home()  # LIBRARY again: back to its first screen
+        self.nav_btns[i].setChecked(True)
         self.pages.setCurrentIndex(i)
+        page = self.pages.currentWidget()
+        for kind in (QAbstractItemView, QScrollArea):
+            if w := next((w for w in page.findChildren(kind) if w.isVisibleTo(page)), None):
+                w.setFocus(why)
+                return
+        page.setFocus(why)
+
+    def _leave_fullscreen(self) -> None:
+        if not self.is_full:
+            return
+        page = self.review if self.pages.currentIndex() == 0 else self.library.clip
+        getattr(page, "toggle_fullscreen", lambda: None)()
+        if self.is_full:
+            self.set_fullscreen(False)
 
     is_full = False
 
@@ -524,14 +824,12 @@ class MainWindow(QMainWindow):
             return
         self.is_full = on
         self.side.setVisible(not on)
+        self.notices.set_quiet(on)
         if on:
             self._was_max = self.isMaximized()
-            self._had_banner = not self.banner.isHidden()
-            self.banner.hide()
             self.showFullScreen()
         else:
             self.showMaximized() if self._was_max else self.showNormal()
-            self.banner.setVisible(self._had_banner)
 
     def _poll_review(self) -> None:
         if self.gaming:
@@ -544,9 +842,7 @@ class MainWindow(QMainWindow):
     def on_event(self, kind: str, d: dict) -> None:
         if kind == "state":
             st = d["state"]
-            self.dot.set_state(st)
-            self.state_lbl.setText({"watching": "WATCHING", "waiting": "WAITING",
-                                    "paused": "PAUSED"}[st])
+            self._show_state(st)
             self.set_gaming(st == "watching")
         elif kind in ("kill", "headshot"):
             key = "kills" if kind == "kill" else "headshots"
@@ -557,8 +853,7 @@ class MainWindow(QMainWindow):
             hero = self.runner.engine.hero if self.runner and self.runner.engine else ""
             self.stats.death(hero, d["kills"]) if kind == "death" else self.stats.add("ult_kills", hero)
         elif kind == "combo":
-            self.dot.set_state("combo")
-            self.state_lbl.setText("COMBO!")
+            self._show_state("combo")
         elif kind == "hero":
             hero = d["hero"]
             self.hero_chip.set(hero.upper(), hero_color(hero, self.s))
@@ -568,8 +863,8 @@ class MainWindow(QMainWindow):
             if d.get("path"):
                 self.stats.clip(hero, req.kills, req.headshots, req.label)
             self.stat_lbls["clips"].setText(str(self._session["clips"]))
-            self.dot.set_state("watching" if self.gaming else "waiting")
-            self.state_lbl.setText("WATCHING" if self.gaming else "WAITING")
+            self._show_state(self._state)  # the combo is over
+            self._check_space(new_clip=True)
             title = {"Double": "Double kill", "Triple": "Triple kill", "Quad": "Quad kill", "Penta": "Penta kill",
                      "TeamWipe": "Team wipe", "Manual": "Clipped", "EnvKill": "Environmental kill"}.get(req.label, req.label)
             hs = f", {req.headshots} lethal HS" if req.headshots else ""
@@ -584,14 +879,16 @@ class MainWindow(QMainWindow):
         elif kind == "recorder":
             if not d["ok"]:
                 self._recorder_msg = d["msg"]
-                self.show_banner(d["msg"])
+                picture = d["msg"] in (BLACK, FROZEN) or "skipping frames" in d["msg"]  # OBS does answer
+                self.show_banner(d["msg"], None if picture else ("Test connection", self._test_obs))
             elif getattr(self, "_recorder_msg", None) and self.banner.text() == self._recorder_msg:
                 self._recorder_msg = None
                 self.banner.hide()  # OBS problem fixed itself (e.g. you opened OBS)
+        elif kind == "space":
+            self._show_space(d["drive"], d["free"])
         elif kind == "error":
             if d.get("fatal"):
-                self.dot.set_state("error")
-                self.state_lbl.setText("SETUP NEEDED")
+                self._show_state("error")
             self.show_banner(d["msg"])
             if d["msg"].startswith("Saving clip failed"):
                 # you're probably in game: say so on screen, not just in the app window
@@ -613,6 +910,10 @@ class MainWindow(QMainWindow):
             {"clip": self.clip_now, "toggle": self.toggle_pause, "record": self.toggle_record,
              "keep": self.keep_last, "delete": self.delete_last}[d["a"]]()
 
+    def _test_obs(self) -> None:
+        self.open_settings("Recording")
+        self.settings_page._test_obs()
+
     # ---------------------------------------------------------------- window
     def show_normal(self) -> None:
         self.show()
@@ -625,8 +926,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e) -> None:
         if self.s["general"]["minimize_to_tray"] and not self._quitting:
             e.ignore()
-            if self.is_full:
-                self.library.clip.toggle_fullscreen()
+            self._leave_fullscreen()
             self.review.unload()
             self.library.unload()
             self.montage_page.unload()
@@ -730,7 +1030,7 @@ def main() -> int:
         threading.Thread(target=ensure_shortcuts, args=(sys.executable, DATA_DIR / ".shortcuts"),
                          daemon=True).start()
     T.Fonts.init()
-    app.setFont(QFont(T.Fonts.body, 10))
+    app.setFont(T.Fonts.role("body"))
     app.setStyleSheet(T.stylesheet())
     w = MainWindow()
     server.newConnection.connect(lambda: (server.nextPendingConnection(), w.show_normal()))
