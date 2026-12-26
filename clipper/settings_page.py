@@ -63,7 +63,7 @@ FIELDS = [
         ("recorder", "split_audio", "Separate sound tracks", "bool", None,
          "Game, Discord, mic and Spotify each get their own track, so you can choose what to hear and export."),
         ("recorder", "replay_buffer_seconds", "OBS replay length", "int", (5, 300, " s", ""),
-         "Set this to the same length as in OBS. CLUTCH only uses it to warn you when a play was too long to fit."),
+         "Set this to the same length as in OBS. CLUTCH saves a play before it gets too long to fit."),
         ("recorder", "launch_obs", "Open OBS when CLUTCH starts", "bool", None,
          "Opens it in the tray, and again if it gets closed. Only for OBS on this PC."),
         ("recorder", "auto_start_replay_buffer", "Start the replay buffer right away", "bool", None,
@@ -134,7 +134,8 @@ FIELDS = [
          "Reaching this makes a clip even with fewer kills than usual. 0 turns it off."),
         ("combo", "headshot_bonus", "Extra points for a headshot kill", "float", (0, 5, "", ""), "Added to the kill's own point."),
         ("combo", "max_combo_seconds", "Longest play", "float", (5, 120, " s", ""),
-         "A clip is saved this long after the first kill, even if the kills keep coming."),
+         "A clip is saved this long after the first kill, even if the kills keep coming. With OBS it's at most 6 s "
+         "less than the replay length."),
         ("", "", "OBS connection", "head", None, ""),
         ("recorder", "obs_host", "Address", "str", None, "localhost means this PC."),
         ("recorder", "obs_port", "Port", "int", (1, 65535, "", ""), "The same number as in OBS's WebSocket settings."),

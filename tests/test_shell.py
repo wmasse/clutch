@@ -763,3 +763,36 @@ def test_filing_gives_up_when_the_window_is_too_busy(win, shelf, monkeypatch):
     assert got == [None]
     QApplication.processEvents()
     assert a.exists()  # nor does it move a clip nobody waits for any more
+
+
+def test_open_stats_show_the_game_you_just_played(win):
+    press(win, Qt.Key_5, Qt.ControlModifier)
+    page = win.stats_page
+    assert page.isVisible()
+    shown = []
+    page.refresh = lambda real=page.refresh: (shown.append(1), real())
+    win.set_gaming(True)
+    win.stats.add("kills", "Hanzo", 4)
+    assert not shown  # nothing while you play
+    win.set_gaming(False)
+    assert shown
+    shown.clear()
+    QApplication.sendEvent(win, QEvent(QEvent.ActivationChange))  # back to the window, perhaps after midnight
+    assert shown
+    shown.clear()
+    win._go(0)
+    win.set_gaming(True)
+    win.set_gaming(False)
+    assert not shown  # it's drawn when you open it
+
+
+def test_setup_keeps_its_pictures_when_a_setting_is_saved(win, runners):
+    asked = []
+    gui.LiveRunner.set_snapshots = lambda self, on: asked.append((self, on))
+    win.wizard = SimpleNamespace(isVisible=lambda: True)
+    win.start_runner()
+    assert asked == [(runners[-1], True)]
+    win.wizard = SimpleNamespace(isVisible=lambda: False)
+    win.start_runner()
+    assert len(asked) == 1
+    win.wizard = None

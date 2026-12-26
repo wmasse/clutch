@@ -712,6 +712,8 @@ class MainWindow(QMainWindow):
         if not self._lost:  # else these are the defaults, not what you chose
             self._paused = self.runner.paused
         self._show_paused()
+        if getattr(self, "wizard", None) and self.wizard.isVisible():
+            self.runner.set_snapshots(True)  # Setup shows your kills; a setting was saved meanwhile
         self.runner.start()
 
     def _show_paused(self) -> None:
@@ -1167,9 +1169,14 @@ class MainWindow(QMainWindow):
             self.library.load_current()
             self.montage_page.load_current()
             self.matches.set_gaming(False)
+            self._fresh_stats()
             self._show_check()
             if self._space_due:
                 self._check_space(new_clip=True)
+
+    def _fresh_stats(self) -> None:
+        if self.stats_page.isVisible():  # else it's drawn when you open it
+            self.stats_page.refresh()
 
     def changeEvent(self, e) -> None:
         super().changeEvent(e)
@@ -1179,6 +1186,7 @@ class MainWindow(QMainWindow):
             self.library.load_current()
             self.montage_page.load_current()
             self.matches.load_current()
+            self._fresh_stats()  # it may be a new day
             self._show_check()
 
     def showEvent(self, e) -> None:
@@ -1434,7 +1442,9 @@ class MainWindow(QMainWindow):
 
     def _close_down(self) -> None:
         hurry = time.monotonic() - self._session_end < 60
-        for step in (self.stats.flush, self._unhook_hotkeys, self.matches.shutdown,
+        clip = self.library.clip  # a name or tag you're still typing. Not in a hurry: a problem would wait for a click
+        typed = () if hurry else (clip._save_name, clip.details.finish)
+        for step in (self.stats.flush, *typed, self._unhook_hotkeys, self.matches.shutdown,
                      lambda: self._finish_saves(2.5 if hurry else SAVE_WAIT, quiet=hurry),
                      self.stats.flush,  # that clip counts too
                      self.montage_page.shutdown, lambda: self.runner and self.runner.stop(), self.tray.hide):

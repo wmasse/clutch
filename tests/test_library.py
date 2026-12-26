@@ -1016,3 +1016,19 @@ def test_unknown_on_purpose_from_the_hero_list(win):
     it = page.current()
     assert it.hero == "Unknown" and it.path.exists() and not win.store.unsure(it)
     assert not win.store.unsure(store.ClipItem(it.path, read_sidecar(it.path)))
+
+
+def test_quitting_saves_the_name_and_tag_you_were_typing(clip, win, game, monkeypatch):
+    from PySide6.QtCore import Qt
+    first = clip.current().path
+    press(win, Qt.Key_T)
+    for k in (Qt.Key_C, Qt.Key_L):
+        press(win, k)
+    press(win, Qt.Key_F2)
+    press(win, Qt.Key_A)
+    clip.details.new.setText("cl")  # a game keeps both half typed
+    game()
+    assert first.exists()
+    monkeypatch.setattr("clipper.gui.QApplication.quit", lambda: None)  # only CLUTCH closes, not the tests
+    win.quit()
+    assert not first.exists() and read_sidecar(first.with_name("a.mp4"))["tags"] == ["cl"]
