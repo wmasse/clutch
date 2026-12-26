@@ -33,6 +33,7 @@ log = logging.getLogger("clutch.detect")
 Emit = Callable[[str, dict], None]
 
 
+BLIND_MSG = "CLUTCH can't see the screen, so it isn't clipping right now. It keeps trying."
 HS_RED = 0.08  # share of crimson pixels a headshot mark needs
 HERO_STALE = 60  # seconds without seeing the current hero before it is forgotten
 HERO_SCAN = 3  # bump when hero detection improves, so Unknown review clips get another look
@@ -339,6 +340,7 @@ class LiveRunner:
         self._reload_heroes = threading.Event()
         self._watching = False       # Overwatch is in front right now
         self._check = RecordCheck()
+        self._bare = False           # the recorder was reached in a hurry: its sound and picture aren't set up yet
         self.session = SessionLog(lambda: self.recorder, emit)
         self._record_key = threading.Lock()
         self.recording_ok_at = 0.0  # when OBS was last seen recording a real, moving picture (time.time())
@@ -451,7 +453,9 @@ class LiveRunner:
                                           "the start may be cut. Raise it in OBS."})
             asked = time.monotonic()
             try:
-                path = self.recorder.save(req, hero) if self.recorder else None
+                if self.recorder is None:
+                    self._reach_recorder()
+                path = self.recorder.save(req, hero)
                 asked = max(asked, getattr(self.recorder, "asked_at", 0.0))
                 if path:
                     gate.mark_saved(asked)  # not now: a play that ended while OBS was writing isn't in this clip
@@ -494,6 +498,22 @@ class LiveRunner:
         return (rc["backend"] == "obs" and rc.get("launch_obs", True)
                 and rc.get("obs_host") in ("localhost", "127.0.0.1"))
 
+    def _reach_recorder(self) -> None:
+        """A clip is waiting and there's no recorder: OBS may have been opened a moment ago. Its replay goes on
+        meanwhile, so this takes a second or two at most. Raises if it isn't there."""
+        from .recorder import make_recorder
+        rc, until = self.s["recorder"], time.monotonic() + 1.5
+        while True:
+            try:  # don't start the replay buffer here: one that has only just started would pass for a clip
+                rec = make_recorder({**rc, "auto_start_replay_buffer": False})
+                break
+            except Exception:  # noqa: BLE001
+                if time.monotonic() >= until or self._stop.is_set():
+                    raise
+                time.sleep(0.3)
+        rec.split_audio = bool(rc.get("split_audio", True))  # the file itself says if it has the tracks
+        self.recorder, self._bare = rec, True
+
     def _connect_recorder(self) -> None:
         """Connect to the recorder. If OBS is closed (and that option is on), open it hidden in the
         tray with its replay buffer on first, then wait for it to accept connections. Raises on failure."""
@@ -517,6 +537,13 @@ class LiveRunner:
                 if time.time() >= deadline or self._stop.is_set():
                     raise
                 time.sleep(1)
+        self._prepare_recorder()
+        self.emit("recorder", {"ok": True, "backend": rc["backend"]})
+        if launched:
+            self.emit("warn", {"msg": "Opened OBS in the tray with the replay buffer on."})
+
+    def _prepare_recorder(self) -> None:
+        self._bare = False
         if hasattr(self.recorder, "prepare_audio"):
             for wait in (0, 2, 3):  # a fresh OBS answers "not ready" for a moment
                 self._stop.wait(wait)
@@ -539,9 +566,6 @@ class LiveRunner:
                     why = str(e)
             else:
                 self.emit("warn", {"msg": f"Couldn't switch OBS to 1080p60, so clips keep its current quality. {why}"})
-        self.emit("recorder", {"ok": True, "backend": rc["backend"]})
-        if launched:
-            self.emit("warn", {"msg": "Opened OBS in the tray with the replay buffer on."})
 
     def _obs_health(self, last: str) -> str:
         """Runs every 15 s while idle. Returns the current problem text ('' if all good)."""
@@ -550,6 +574,8 @@ class LiveRunner:
             if self.recorder is None or (self._obs_autolaunch() and not winutil.process_running("obs64.exe")):
                 self.recorder = None  # OBS was closed: the old connection is dead
                 self._connect_recorder()
+            elif self._bare:
+                self._prepare_recorder()
             if hasattr(self.recorder, "ensure_buffer") and self.recorder.ensure_buffer():
                 self.emit("warn", {"msg": "OBS's replay buffer had stopped. CLUTCH started it again."})
             self.session.sync()
@@ -582,8 +608,6 @@ class LiveRunner:
         return problem
 
     def _run(self) -> None:
-        from . import winutil
-
         try:
             self.engine = Engine(self.s, self.emit)
             self.engine.snapshots = getattr(self, "_snapshots", False)
@@ -600,47 +624,92 @@ class LiveRunner:
         self._saver = threading.Thread(target=self._save_all, name="clipper-save", daemon=True)
         self._saver.start()
 
+        try:
+            self._watch()
+            req = self.engine.finish(time.monotonic())
+            if req:
+                self._saves.put(req)
+        except Exception:  # noqa: BLE001
+            log.exception("watching stopped")
+            self.emit("error", {"msg": "Capture crashed:\n" + traceback.format_exc(), "fatal": True})
+
+    RETRY, SLOW = 1.0, 5.0  # seconds between tries when the screen can't be read, and once that has been said
+    BLIND = 30.0            # say so after this long
+
+    def _watch(self) -> None:
+        """Look at the screen until stop(). Windows refuses that now and then (lock screen, Ctrl+Alt+Del, a UAC
+        question), so whatever goes wrong with one look, there's a next one, with a play in progress still going."""
         import mss
+        from . import winutil
         g = self.s["general"]
         period = 1.0 / max(1, g["fps"])
         procs = {p.lower() for p in g["process_names"]}
         focus_ok, next_focus = True, 0.0
         last_state, next_dbg = None, 0.0
-        try:
-            with mss.mss() as sct:
-                mon = sct.monitors[min(g["monitor"], len(sct.monitors) - 1)]
-                while not self._stop.is_set():
-                    t0 = time.monotonic()
-                    if self._reload_heroes.is_set():
-                        self._reload_heroes.clear()
-                        self.engine.hero_det.reload()
-                    if g["only_when_overwatch_focused"] and t0 >= next_focus:
-                        focus_ok = winutil.foreground_process_name().lower() in procs
-                        next_focus = t0 + 1.0
-                    state = "paused" if self.paused else ("watching" if focus_ok else "waiting")
-                    if state != last_state:
-                        self._watching = state == "watching"
-                        self.emit("state", {"state": state})
-                        last_state = state
+        sct = mon = None
+        broken, told, noted = None, False, float("-inf")  # since when; it was said; it was last in the log
+        while not self._stop.is_set():
+            t0 = time.monotonic()
+            try:
+                if self._reload_heroes.is_set():
+                    self._reload_heroes.clear()
+                    self.engine.hero_det.reload()
+                if g["only_when_overwatch_focused"] and t0 >= next_focus:
+                    next_focus = t0 + 1.0
+                    focus_ok = winutil.foreground_process_name().lower() in procs
+                state = "paused" if self.paused else ("watching" if focus_ok else "waiting")
+                if state != last_state:
+                    self._watching = state == "watching"
+                    self.emit("state", {"state": state})
+                    last_state = state
 
-                    if state == "watching":
-                        colored = self.engine.color_regions()
-                        crops = {k: grab_region(sct, mon, r, k in colored)
-                                 for k, r in self.engine.wanted_regions(t0).items()}
-                        req = self.engine.process(crops, mon["width"], mon["height"], t0)
-                        del crops
-                        if t0 >= next_dbg:
-                            self.emit("scores", self.engine.debug_scores())
-                            next_dbg = t0 + 1.0
-                    else:
-                        req = self.engine.tick_idle(t0)
+                if state == "watching":
+                    if sct is None:
+                        sct = mss.mss()
+                        mon = sct.monitors[min(g["monitor"], len(sct.monitors) - 1)]
+                    colored = self.engine.color_regions()
+                    crops = {k: grab_region(sct, mon, r, k in colored)
+                             for k, r in self.engine.wanted_regions(t0).items()}
+                    req = self.engine.process(crops, mon["width"], mon["height"], t0)
+                    del crops
+                else:
+                    req = self.engine.tick_idle(t0)
+                if req:
+                    self._saves.put(req)
+                broken = None
+                if state == "watching":
+                    if told:
+                        told = False
+                        log.info("the screen can be read again")
+                        self.emit("screen", {"ok": True})
+                    if t0 >= next_dbg:
+                        self.emit("scores", self.engine.debug_scores())
+                        next_dbg = t0 + 1.0
+                # idle states poll slowly: no point burning cycles while you're in menus / alt-tabbed
+                wait = period if state == "watching" else 0.5
+            except Exception:  # noqa: BLE001
+                broken = t0 if broken is None else broken
+                if t0 - noted >= 60:
+                    noted = t0
+                    log.exception("couldn't look at the screen; trying again")
+                sct = self._close_screen(sct)  # the next look starts afresh
+                try:
+                    req = self.engine.tick_idle(t0)
                     if req:
                         self._saves.put(req)
-                    # idle states poll slowly: no point burning cycles while you're in menus / alt-tabbed
-                    wait = period if state == "watching" else 0.5
-                    self._stop.wait(max(0.0, wait - (time.monotonic() - t0)))
-            req = self.engine.finish(time.monotonic())
-            if req:
-                self._saves.put(req)
-        except Exception:  # noqa: BLE001
-            self.emit("error", {"msg": "Capture crashed:\n" + traceback.format_exc(), "fatal": True})
+                except Exception:  # noqa: BLE001 - it's in the log
+                    pass
+                if last_state == "watching" and not told and t0 - broken >= self.BLIND:
+                    told = True
+                    self.emit("screen", {"ok": False, "msg": BLIND_MSG})
+                wait = self.SLOW if told else self.RETRY
+            self._stop.wait(max(0.0, wait - (time.monotonic() - t0)))
+        self._close_screen(sct)
+
+    @staticmethod
+    def _close_screen(sct) -> None:
+        try:
+            if sct is not None:
+                sct.close()
+        except Exception:  # noqa: BLE001 - it may be what broke
+            pass
