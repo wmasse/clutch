@@ -29,6 +29,8 @@ class Line:
     hits: int = 1                 # frames it was seen in
     solo: bool = False            # may count without a banner
     kill: object = field(default=None, repr=False)
+    env_hits: int = 0             # frames the environmental kill icon was seen on it
+    env_pictured: bool = False
 
 
 class KillFeed:
@@ -191,6 +193,13 @@ class KillFeed:
             return 0.0
         h, s, v = cv2.split(cv2.cvtColor(patch_bgr, cv2.COLOR_BGR2HSV))
         return float((((h >= 165) | (h <= 5)) & (s >= 120) & (v >= 90)).mean())
+
+    def after_name(self, ln: Line, feed_bgr: np.ndarray, screen_h: int) -> np.ndarray:
+        """The part of a line right of your name: portraits, icons, arrow and victim."""
+        k = screen_h / self.BASE_H
+        th, tw = self.name.shape[:2]
+        y = (self.FIRST + self.PITCH * ln.slot + th / 2 - self.region[1] * self.BASE_H) * k
+        return feed_bgr[max(0, int(y - 13 * k)):max(0, int(y + 13 * k)), int((ln.x + tw) * k):-max(1, int(20 * k))]
 
     def mark_slot(self, x: float, y: float, screen_h: int) -> int:
         """The line a headshot mark belongs to, or -1 if it isn't just right of your name and portrait."""

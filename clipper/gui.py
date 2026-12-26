@@ -314,6 +314,7 @@ FIELDS = [
         ("combo", "max_combo_seconds", "Max combo length (s)", "float", (5, 120)),
     ]),
     ("EXTRA CLIPS BY HERO", [
+        ("profiles", "env", "Environmental kills, any hero", "bool", None),
         ("profiles", "sniper", "Widowmaker, Hanzo, Ashe: 2 kills, 1 headshot", "bool", None),
         ("profiles", "precision", "Cassidy, Kiriko, Sojourn…: 2 headshots", "bool", None),
         ("profiles", "burst", "Genji, Tracer, Echo…: 2 fast kills", "bool", None),
@@ -1011,9 +1012,9 @@ class MainWindow(QMainWindow):
             self.dot.set_state("watching" if self.gaming else "waiting")
             self.state_lbl.setText("WATCHING" if self.gaming else "WAITING")
             title = {"Double": "Double kill", "Triple": "Triple kill", "Quad": "Quad kill", "Penta": "Penta kill",
-                     "TeamWipe": "Team wipe", "Manual": "Clipped"}.get(req.label, req.label)
+                     "TeamWipe": "Team wipe", "Manual": "Clipped", "EnvKill": "Environmental kill"}.get(req.label, req.label)
             hs = f", {req.headshots} lethal HS" if req.headshots else ""
-            sub = f"{hero}  ·  {req.kills} kills{hs}  ·  ready to review"
+            sub = f"{hero}  ·  {req.kills} kill{'s' * (req.kills != 1)}{hs}  ·  ready to review"
             if self.s["general"]["toast_on_clip"]:
                 self.toast.pop(title, sub, hero_color(hero, self.s))
             if self.s["general"]["sound_on_clip"]:

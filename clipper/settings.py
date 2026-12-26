@@ -51,6 +51,7 @@ DEFAULTS: dict = {
     },
     "profiles": {                     # extra clips for some heroes, on top of the rule above
         "sniper": True, "precision": True, "burst": False, "support": False, "teamfight": False,
+        "env": True,                  # any environmental kill, whichever hero
         "flicks": False,              # not ready: the flick score still has to be tuned on real Widowmaker clips
     },
     "detection": {

@@ -6,6 +6,7 @@ from typing import Optional
 
 STREAK_GAP = 5.0  # in recordings the game carried a streak over 4.4 s and dropped it after 5.9 s
 
+ENV_REASON = "Environmental kill"
 LABELS = {1: "Kill", 2: "Double", 3: "Triple", 4: "Quad", 5: "Penta", 6: "TeamWipe"}
 
 
@@ -13,6 +14,7 @@ LABELS = {1: "Kill", 2: "Double", 3: "Triple", 4: "Quad", 5: "Penta", 6: "TeamWi
 class Kill:
     t: float
     headshot: bool = False
+    env: bool = False            # environmental: knocked off the map
 
 
 @dataclass
@@ -39,6 +41,8 @@ class ClipRequest:
     def label(self) -> str:
         if self.manual and self.kills == 0:
             return "Manual"
+        if self.reason == ENV_REASON:
+            return "EnvKill"
         return LABELS.get(self.kills, f"{self.kills}K") if self.kills else (self.bonuses[0] if self.bonuses else "Clip")
 
     @property

@@ -9,6 +9,8 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from typing import Iterable, Optional, Sequence
 
+from .combo import ENV_REASON
+
 
 @dataclass(frozen=True)
 class Rule:
@@ -184,7 +186,8 @@ class ProfileWatcher:
             rest = self.kills[len(done):]
         else:
             return None
-        reason = should_clip(hero, done, None, self.s) or ""
+        env = any(k.env for k in done)  # worth a clip on any hero, even a single one
+        reason = ENV_REASON if env else should_clip(hero, done, None, self.s) or ""
         check = [] if reason else flick_candidates(hero, done, self.s)
         if reason or check:
             self.kills = rest

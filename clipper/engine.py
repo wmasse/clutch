@@ -19,6 +19,7 @@ import numpy as np
 
 from .combo import STREAK_GAP, ClipRequest, ComboTracker
 from .detect import HeroDetector, KillBarCounter, KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px
+from .envkill import EnvKillWatcher
 from .hero_profiles import ProfileWatcher
 from .killfeed import KillFeed
 from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration
@@ -76,6 +77,7 @@ class Engine:
         self._name_warned = False
         self.rises = {w.name: RiseDetector(cf) for w in [self.hs] + [b[0] for b in self.bonus] if w}
         self.combo = ComboTracker({**settings["combo"], "headshot_link_seconds": det["headshot_link_seconds"]})
+        self.env = EnvKillWatcher(DATA_DIR / "env_kill_samples") if settings.get("profiles", {}).get("env") else None
         self.extra = ProfileWatcher(settings)  # smaller plays that matter for some heroes
         self.hero_det = HeroDetector(DATA_DIR / "heroes", self.regions["hero"], det["hero_min_score"])
         self.manual_hero = settings["heroes"].get("manual_hero", "")
@@ -177,6 +179,13 @@ class Engine:
                 if self.combo.mark_headshot(t):
                     self.stats["headshots"] += 1
                     self.emit("headshot", {"t": t, "total": self.stats["headshots"]})
+
+        if self.env and feed is not None and self.feed.ready:
+            for ln in self.feed.lines:
+                if (ln.kill and not ln.kill.env and ln.seen == t and ln.x is not None and t - ln.born < 2
+                        and self.env.check(ln, self.feed.after_name(ln, feed, screen_h))):
+                    ln.kill.env = True
+                    log.info("environmental kill (%s)", self.hero)
 
         for w, b, key in self.bonus:
             if key in crops and self.rises[w.name].update(len(w.find(crops[key], screen_h))):
