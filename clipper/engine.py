@@ -24,7 +24,7 @@ from .envkill import EnvKillWatcher
 from .hero_profiles import ProfileWatcher
 from .killfeed import KillFeed
 from .recordcheck import RecordCheck
-from .sessions import Cutter, SessionLog
+from .sessions import SessionLog
 from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration
 
 cv2.setNumThreads(1)  # no big OpenCV thread pool: we only match a few small crops
@@ -340,7 +340,6 @@ class LiveRunner:
         self._watching = False       # Overwatch is in front right now
         self._check = RecordCheck()
         self.session = SessionLog(lambda: self.recorder, emit)
-        self.cutter = Cutter(settings, emit)
         self._record_key = threading.Lock()
         self.recording_ok_at = 0.0  # when OBS was last seen recording a real, moving picture (time.time())
 
@@ -456,6 +455,7 @@ class LiveRunner:
                 asked = max(asked, getattr(self.recorder, "asked_at", 0.0))
                 if path:
                     gate.mark_saved(asked)  # not now: a play that ended while OBS was writing isn't in this clip
+                    self.session.clip(asked, buf)
                     if hero == "Unknown":
                         hero = self._hero_from_clip(Path(path)) or hero
                 self.emit("clip", {"req": req, "hero": hero, "path": str(path) if path else ""})

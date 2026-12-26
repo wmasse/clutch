@@ -122,6 +122,7 @@ def test_marks_follow_obs_clock_through_a_pause(pc):
     shoot(pc, log, 25)  # not in the recording
     at(pc, 50), pc.obs.resume()
     shoot(pc, log, 60, hs=True)
+    at(pc, 64), log.clip(pc.clock.t, 30)
     at(pc, 65), log.death(pc.clock.t), log.hero(pc.clock.t, "Mei"), log.sync()
     at(pc, 70), log.sync()
     log.stopped(pc.rec.toggle_record()[1])
@@ -129,7 +130,7 @@ def test_marks_follow_obs_clock_through_a_pause(pc):
     m = r.meta
     assert [(x["t"], x["hs"]) for x in m["markers"]] == [(10, False), (30, True)]
     assert [x["t_from_end"] for x in m["markers"]] == [-30, -10] and m["duration"] == 40
-    assert m["deaths"] == [35] and m["heroes"] == [{"t": 0, "hero": "Ashe"}, {"t": 35, "hero": "Mei"}]
+    assert m["clips"] == [[4, 34]] and m["deaths"] == [35] and m["heroes"] == [{"t": 0, "hero": "Ashe"}, {"t": 35, "hero": "Mei"}]
     assert (m["kills"], m["headshots"], r.hero, r.path.name) == (2, 1, "Ashe", "rec.mkv")
     assert not list((pc.tmp / "data/recordings").glob("wait-*")) and not (pc.tmp / "data/recordings/live.json").exists()
 
@@ -356,6 +357,20 @@ def test_best_moments_use_the_clip_rules():
     assert sessions.best_moments(r, s)[1].label == "Double"
 
 
+def test_moments_that_are_clips_already():
+    r = rec([(t, 0, "Mei", {}) for t in (100, 102, 104, 300, 302, 304)])
+    r.meta["clips"] = [[77.5, 107.5]]
+    a, b = sorted(sessions.best_moments(r, cfg()), key=lambda m: m.start)
+    assert sessions.already_clip(r, a) and not sessions.already_clip(r, b)
+
+
+def test_long_match_is_quick():
+    r = rec([(i * 11.0, i % 4 == 0, "Mei", {}) for i in range(400)])
+    t = time.perf_counter()
+    sessions.best_moments(r, cfg())
+    assert time.perf_counter() - t < 1.5
+
+
 def make(path, *codec, size="320x180", seconds=40):
     subprocess.run([editing.ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i",
                     f"testsrc=s={size}:r=30:d={seconds}", "-f", "lavfi", "-i", f"sine=d={seconds}",
@@ -427,7 +442,9 @@ def test_cutter_waits_for_the_game_and_gives_way(monkeypatch, cut_cfg):
     monkeypatch.setattr(winutil, "foreground_process_name", lambda: front[0])
     monkeypatch.setattr(sessions, "cut_moment", cut)
     monkeypatch.setattr(sessions.Cutter, "WAIT", 0.02)
-    c = sessions.Cutter(cut_cfg, lambda k, d: events.append((k, d["path"], d["error"])))
+    held = []
+    c = sessions.Cutter(cut_cfg, lambda k, d: events.append((k, d["path"], d["error"])) if k == "cut"
+                        else held.append((d["moment"].start, d["held"])))
     r = rec(MARKS)
     assert c.add(r, sessions.moment_between(r, 1, 9)) and not c.add(r, sessions.moment_between(r, 1, 9))
     assert c.add(r, sessions.moment_between(r, 2, 9))
@@ -446,6 +463,7 @@ def test_cutter_waits_for_the_game_and_gives_way(monkeypatch, cut_cfg):
     front[0] = "explorer.exe"
     assert wait(lambda: len(events) == 2)
     assert events == [("cut", "new.mp4", ""), ("cut", "", "no")] and c.waiting == 0
+    assert held == [(1, True), (1, False), (1, True), (1, False), (2, False)] and r.meta["clips"] == [[1, 9]]
     front[0] = "Overwatch.exe"
     c.add(r, sessions.moment_between(r, 1, 9)), c.cancel()
     assert wait(lambda: not c._busy) and c.waiting == 0

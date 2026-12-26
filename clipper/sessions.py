@@ -94,6 +94,10 @@ class SessionLog:
             self._hero = name
             self._note("hero", t, name)
 
+    def clip(self, t: float, seconds: float) -> None:
+        """The last `seconds` before t were saved as a clip while you played."""
+        self._note("clip", t, seconds)
+
     # ---- keeping up with OBS
     def sync(self) -> None:
         """Ask OBS how the recording stands and place the new plays in it. Also finds recordings started or
@@ -165,7 +169,7 @@ class SessionLog:
         except Exception:  # noqa: BLE001 - then only the file name OBS gives at the end can tell
             folder = ""
         self.live = {"started": time.time() - now.seconds, "ours": False, "seconds": now.seconds,
-                     "seen": time.time(), "folder": folder, "file": "", "heroes": [], "kills": [], "deaths": []}
+                     "seen": time.time(), "folder": folder, "file": "", "heroes": [], "kills": [], "deaths": [], "clips": []}
         self._kills = []
         # found up to 15 s late when started in OBS: the plays since then are still in the list
         heroes = [p for p in self._new if p[0] == "hero"]
@@ -188,6 +192,8 @@ class SessionLog:
                 continue
             elif what == "death":
                 self.live["deaths"].append(at)
+            elif what == "clip":
+                self.live.setdefault("clips", []).append([max(0.0, round(at - more[0], 2)), at])
             else:
                 mark = {"t": at, "hero": more[1]}
                 self.live["kills"].append(mark)
@@ -332,6 +338,8 @@ def _details(d: dict, video: Path, begin: float, length: float) -> dict:
             "env_kills": sum("env" in m for m in marks), "ult_kills": sum("ult" in m for m in marks),
             "markers": marks, "heroes": heroes,
             "deaths": [round(t - begin, 2) for t in d["deaths"] if begin <= t <= begin + length + 0.5],
+            "clips": [[round(max(0.0, a - begin), 2), round(b - begin, 2)] for a, b in d.get("clips", [])
+                      if b > begin and a < begin + length],
             "duration": round(length, 2),
             "captured_at": datetime.fromtimestamp(d["started"] + begin).isoformat(timespec="seconds")}
 
@@ -445,8 +453,10 @@ def best_moments(rec, settings: dict, limit: int = 10) -> list[Moment]:
     settle = max(40.0, settings["combo"]["max_combo_seconds"] + 10)  # by then every rule has made up its mind
     i, t, hero = 0, 0.0, "Unknown"
     while i < len(kills) or (kills and t < kills[-1][0].t + settle):
-        if i < len(kills) and (i == 0 or t > kills[i - 1][0].t + settle):
-            t = max(t, kills[i][0].t)  # nothing happens in between
+        if not combo.active and not combo.recent and not extra.kills:  # nothing left to decide
+            if i == len(kills):
+                break
+            t = max(t, kills[i][0].t)
         while i < len(kills) and kills[i][0].t <= t:
             k, hero = kills[i]
             combo.add_elim(k.t)
@@ -460,6 +470,25 @@ def best_moments(rec, settings: dict, limit: int = 10) -> list[Moment]:
             out.append(_moment(rec, req, who.most_common(1)[0][0] if who else "Unknown", settings))
         t = min(t + 0.1, kills[i][0].t) if i < len(kills) else t + 0.1
     return sorted(out, key=lambda m: (-m.kills, -m.req.score, -m.req.env_kills - m.req.ult_kills, m.start))[:limit]
+
+
+def already_clip(rec, moment: Moment) -> bool:
+    """Is this play in a clip already: one saved while you played, or one cut from the recording?"""
+    return any(a - 0.5 <= moment.req.start and moment.req.end <= b + 0.5 for a, b in rec.meta.get("clips") or [])
+
+
+def _note_clip(rec, moment: Moment) -> None:
+    """Remember that this piece has been made into a clip."""
+    from .recorder import on_disk
+    span = [round(moment.start, 2), round(moment.end, 2)]
+    side = rec.path.with_suffix(".json")
+    try:
+        meta = on_disk(side)
+        if meta.get("kind") == KIND:  # else it has another name than its details: only for now, then
+            _write(side, {**meta, "clips": [*(meta.get("clips") or []), span]})
+    except OSError as e:
+        log.warning("%s: %s", side.name, e)
+    rec.meta["clips"] = [*(rec.meta.get("clips") or []), span]
 
 
 def moment_between(rec, start: float, end: float) -> Moment:
@@ -543,8 +572,9 @@ def _cut(src: Path, dst: Path, start: float, end: float, progress) -> float:
 
 class Cutter:
     """Cuts moments one at a time in the background, below normal priority. Waits while a game is in front, and
-    gives way (then starts that one again) if you go back to it. Emits "cut" {recording, path, error}: path of
-    the new clip, or an error to show."""
+    gives way (then starts that one again) if you go back to it. Emits, from its own thread:
+        "cutting" {recording, moment, held}   it's being made, or (held) waits until you leave the game
+        "cut" {recording, moment, path, error}   the new clip, or why there is none"""
 
     WAIT = 5.0  # seconds between looks at whether you're still playing; only while something is waiting
 
@@ -589,6 +619,7 @@ class Cutter:
 
     def _work(self) -> None:
         from .editing import Cancelled
+        told = None
         while True:
             with self._lock:
                 self._cancel.clear()
@@ -596,7 +627,11 @@ class Cutter:
                     self._busy = False
                     return
                 job = self._jobs[0]
-            if self.playing():
+            about, held = {"recording": str(job[0].path), "moment": job[1]}, self.playing()
+            if told != (job[1], held):  # say it once, not every few seconds
+                told = (job[1], held)
+                self.emit("cutting", {**about, "held": held})
+            if held:
                 self._cancel.wait(self.WAIT)
                 continue
             path = error = ""
@@ -610,4 +645,6 @@ class Cutter:
             with self._lock:
                 if job in self._jobs:
                     self._jobs.remove(job)
-            self.emit("cut", {"recording": str(job[0].path), "path": path, "error": error})
+            if path:
+                _note_clip(*job)
+            self.emit("cut", {**about, "path": path, "error": error})
