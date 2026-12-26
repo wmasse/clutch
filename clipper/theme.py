@@ -7,7 +7,7 @@ hero tags and one main action per screen. Everything else is calm and upright. N
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QFontMetrics, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QFontMetrics, QIcon, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QPushButton, QSizePolicy, QWidget
 
 # ---- colour. Contrast on BG / PANEL / RAISED is in the comments; text needs 4.5, control edges 3.
@@ -118,6 +118,16 @@ class Fonts:
     def disp(cls, size: int, italic: bool = True, weight=QFont.Bold) -> QFont:
         """Display face at a size in points (older code; new code asks for a role)."""
         return cls._make(round(size * 4 / 3), italic, weight)
+
+
+def use_dark(app: QApplication) -> None:
+    """Tell Windows the app is dark, so message boxes and dialogs get a dark title bar too. Qt only believes it when the
+    app's own colours are dark as well; the stylesheet doesn't count."""
+    app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
+    p = app.palette()
+    p.setColor(QPalette.Window, QColor(BG))
+    p.setColor(QPalette.WindowText, QColor(TEXT))
+    app.setPalette(p)
 
 
 def stylesheet() -> str:

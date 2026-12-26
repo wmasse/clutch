@@ -1558,6 +1558,7 @@ def main() -> int:
                          daemon=True).start()
     T.Fonts.init()
     app.setFont(T.Fonts.role("body"))
+    T.use_dark(app)
     app.setStyleSheet(T.stylesheet())
     w = MainWindow()
     w.tells_news = True

@@ -5,6 +5,7 @@ icon, nothing registered with Windows. Writes check.txt (OK, or what's wrong) an
 """
 from __future__ import annotations
 
+import ctypes
 import importlib
 import json
 import subprocess
@@ -65,6 +66,7 @@ def _check(out: Path, problems: list[str]) -> None:
     QSystemTrayIcon.show = lambda self: None
     gui.T.Fonts.init()
     app.setFont(gui.T.Fonts.role("body"))
+    gui.T.use_dark(app)
     app.setStyleSheet(gui.T.stylesheet())
     title = QFontInfo(gui.T.Fonts.role("title"))  # Windows can quietly draw it thin; offscreen drawing doesn't show that
     if title.weight() < 600:
@@ -104,6 +106,15 @@ def _check(out: Path, problems: list[str]) -> None:
     if not wait(lambda: p.player.position() > 300 and p.video.videoSink().videoFrame().isValid()):
         problems.append(f"Video doesn't play: {p.player.errorString() or 'no picture'}")
     p.player.stop()
+    from PySide6.QtWidgets import QMessageBox
+    box, dark = QMessageBox(QMessageBox.Warning, "Check", "Check", parent=w), ctypes.c_int()
+    box.setAttribute(Qt.WA_DontShowOnScreen)
+    box.show()
+    ctypes.windll.dwmapi.DwmGetWindowAttribute(int(box.winId()), 20, ctypes.byref(dark), 4)
+    if sys.getwindowsversion().build >= 19041 and not dark.value:
+        problems.append("Message boxes have a white title bar")
+    box.grab().save(str(out / "message.png"))
+    box.close()
     w._quitting = True
     w.close()
     app.processEvents()
