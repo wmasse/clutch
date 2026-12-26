@@ -48,6 +48,7 @@ def _check(out: Path, problems: list[str]) -> None:
             problems.append(f"{name} doesn't load: {e}")
 
     from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFontInfo
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
     from . import editing, gui
@@ -65,6 +66,9 @@ def _check(out: Path, problems: list[str]) -> None:
     gui.T.Fonts.init()
     app.setFont(gui.T.Fonts.role("body"))
     app.setStyleSheet(gui.T.stylesheet())
+    title = QFontInfo(gui.T.Fonts.role("title"))  # Windows can quietly draw it thin; offscreen drawing doesn't show that
+    if title.weight() < 600:
+        problems.append(f"Titles aren't bold: {title.family()} {title.styleName()} {title.weight()}")
     for name in ("start_runner", "register_hotkeys", "_sync_startup"):
         setattr(gui.MainWindow, name, lambda self: None)
 

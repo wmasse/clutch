@@ -53,6 +53,7 @@ class Fonts:
     display = "Segoe UI"
     body = "Segoe UI"
     _cut: QFont | None = None  # the display face, any size
+    _axes = False              # or it's made with the font's own weight and width
 
     ROLES = {  # name: (display face?, pixels, weight)
         "hero_num": (True, 40, QFont.Bold), "stat": (True, 32, QFont.Bold), "title": (True, 28, QFont.Bold),
@@ -64,7 +65,12 @@ class Fonts:
     @classmethod
     def init(cls) -> None:
         cls.body = pick_font("Segoe UI Variable Text", "Segoe UI")
-        cls._cut = None
+        cls._cut, cls._axes = None, False
+        # Slanting a named cut makes Windows fall back to the thin, wide one. Setting the font's own axes doesn't.
+        f = cls._axis_font(QFont.Bold)
+        if QFontInfo(f).family() == "Bahnschrift" and QFontInfo(f).weight() >= QFont.DemiBold:
+            cls._axes, cls.display = True, "Bahnschrift"
+            return
         for family, style in (("Bahnschrift", "Bold SemiCondensed"), ("Bahnschrift", "SemiBold SemiCondensed"),
                               ("Bahnschrift SemiBold SemiConden", ""), ("Bahnschrift", "Bold"), ("Bahnschrift", "")):
             if family not in QFontDatabase.families() or (style and style not in QFontDatabase.styles(family)):
@@ -75,8 +81,20 @@ class Fonts:
                 return
         cls.display = pick_font("Segoe UI Semibold", "Segoe UI")
 
+    @staticmethod
+    def _axis_font(weight, italic: bool = True) -> QFont:
+        f = QFont("Bahnschrift")
+        f.setItalic(italic)
+        f.setVariableAxis(QFont.Tag("wght"), min(int(weight), 700))
+        f.setVariableAxis(QFont.Tag("wdth"), 87.5)
+        return f
+
     @classmethod
     def _make(cls, px: int, italic: bool, weight) -> QFont:
+        if cls._axes:
+            f = cls._axis_font(weight, italic)
+            f.setPixelSize(px)
+            return f
         f = QFont(cls._cut) if cls._cut else QFont(cls.display)
         f.setPixelSize(px)
         f.setItalic(italic)
