@@ -2,10 +2,11 @@
 
 Watches your screen while you play. When you chain kills (default: 3 kills within 8 s), it saves
 the last ~30 s from OBS's replay buffer, tags it with your hero and drops it in a **Review** queue.
-There you watch it and hit **Keep** (moves to `Saved\<Hero>\`), **Delete** (Recycle Bin) or
+There you watch it and hit **Keep** (moves to `Saved\<Hero>\`), **Delete** (you can get it back for 7 days) or
 **Keep + Upload** (YouTube, with a suggested title/description).
 
-It only reads pixels on screen, like OBS does. It never touches the game's memory or files.
+It only reads pixels on screen, like OBS does. It never touches the game's memory or files, and it shows nothing
+about the match while you play.
 
 ## Setup (once)
 
@@ -15,7 +16,7 @@ It only reads pixels on screen, like OBS does. It never touches the game's memor
 2. **Overwatch**: use **Borderless Windowed** (screen capture can't see exclusive fullscreen).
 3. Open **CLUTCH** from the Start Menu or Desktop. The installed app lives in `%USERPROFILE%\Apps\CLUTCH`;
    rebuild it from source with `tools\build.ps1`.
-4. The **Setup** window opens on first launch (later: Settings > Setup & test). Every step can be skipped:
+4. The **Setup** window opens on first launch (later: Settings > Setup and test). Every step can be skipped:
    1. **Kills**: nothing to set up. Kill a few bots in the Practice Range and watch the counter go up.
       CLUTCH spots the red kill banners under your crosshair by colour.
    2. **Headshots** (optional): get a headshot kill, then drag a box around the headshot icon in the kill-feed snapshot.
@@ -24,46 +25,53 @@ It only reads pixels on screen, like OBS does. It never touches the game's memor
 
 ## Using it
 
-Global keybinds: Alt + the first letter of the action. Change them in Settings > App.
+In-game shortcuts: Alt + the first letter of the action. Change them in Settings > Shortcuts.
 
-| | |
+| In the game | |
 |---|---|
 | `Alt+C` | **C**lip the last ~30 s right now |
 | `Alt+R` | start/stop a full OBS **R**ecording |
 | `Alt+K` | **K**eep the newest clip without leaving the game |
-| `Alt+X` | bin the newest clip |
+| `Alt+X` | delete the newest clip |
 | `Alt+P` | **P**ause / resume auto-clipping |
-| `K` / `Enter` | keep clip (in Review) |
-| `X` / `Del` | delete clip |
-| `U` | keep + upload to YouTube |
-| `Space`, `←` `→`, `↑` `↓` | play/pause, seek, next/previous clip |
-| `I` / `O` / `Esc` | trim: start here / end here / clear (Keep then saves only the trimmed part) |
-| `,` `.` | jump to the previous / next kill marker (◆ on the timeline, red = lethal headshot) |
-| `E` | export: Discord-size (under 10 MB), Shorts/TikTok vertical, or a trimmed copy |
 
-**Library:** click a hero to see their clips, or **All clips** for everything. Double-click a clip to watch it right
-there in the window, with the same trimming, kill markers and keys as Review. `S` saves the trim (the full clip goes
-to the Recycle Bin), `F2` renames, `F` is full screen, `Esc` goes back. Right-click a clip for more: favorite,
-export, change hero, or copy the file (then Ctrl+V into Discord). Ctrl/Shift-click several clips and press
-**Montage** to join them. Exports go to `Videos\OW Clipper\Exports`.
+| In CLUTCH (`?` shows the full list) | |
+|---|---|
+| `K` / `X` / `U` | in Review: keep / delete / keep and upload to YouTube |
+| `Space`, `←` `→`, `Home` | play or pause, seek, back to the start |
+| `I` / `O` / `A` | trim: start here / end here / trim to the action |
+| `D` | copy for Discord, then Ctrl+V in a chat |
+| `E` | export: trimmed, Discord size, or Shorts/TikTok |
+| `F` / `M` / `F2` / `H` / `B` | full screen / mute / rename / hero / favorite |
+| `Ctrl+Z` | bring back what you deleted last |
+| `Ctrl+1` to `Ctrl+5`, `Ctrl+F` | change page, search |
 
-**Heroes:** open a hero and press **Teach** (once per hero, with your abilities ready), or **Lock** to tag every new
-clip as that hero. A clip only gets a hero that was seen while it was being played; otherwise it says Unknown.
+**Review:** new clips wait here. ◆ marks your kills on the timeline (red = lethal headshot). Words beside the hero
+show ultimate and environmental kills.
+
+**Library:** every clip you kept, newest first. Search by name, hero, date or kind of kill, and filter by date,
+favorites or clips you haven't used in a montage. Select several (Ctrl/Shift-click) to favorite, delete, join, or use
+them in a montage. **Heroes** shows them per hero.
+
+**Deleted clips** stay in Library > "…" > **Recently deleted** for 7 days, then move to the Windows Recycle Bin.
+Change the days in Settings > App.
+
+**Montage:** add a song, pick clips and press Make montage. CLUTCH cuts them to the beat, and tags the clips it used.
+
+**Teaching heroes:** in Library > Heroes, open a hero and press **Teach** (once per hero, with your abilities ready),
+or **Lock** to tag every new clip as that hero. A clip only gets a hero that was seen while it was being played;
+otherwise it says Unknown.
 
 **Separate sounds:** new clips keep the game, Discord, your mic and Spotify on their own sound tracks, next to the
 full mix. Pick what you hear next to the volume slider; pick what to keep when you export or upload. CLUTCH sets this
 up in OBS by itself (it adds three sound sources and changes "Same as stream" recording quality to "High Quality").
 Turn it off in Settings > Recording.
 
-**Stats:** final blows and lethal headshots CLUTCH saw, clips captured, your keep rate, best combo, top heroes and a
-14-day chart.
+**Stats:** final blows, lethal headshots, ultimate kills, deaths, best life, clips captured, keep rate, best combo, top
+heroes and the last 14 days. Ultimate kills and deaths are counted from the version that added them.
 
-**Settings > App:** *Start with Windows* (starts hidden in the tray) and *Bin unreviewed clips after N
-days* (to the Recycle Bin; off by default).
-
-**Tuning:** Settings > Combo rules sets how many kills, the time window, required lethal headshots, or a score
-threshold. Settings > Detection shows the live match scores while you play: if kills are missed, lower
-the threshold a little; if it clips things that aren't kills, raise it.
+**Tuning:** Settings > Clips sets how many kills, the time window, and the extra rules per hero. If kills are missed or
+things that aren't kills get clipped, see Settings > Advanced.
 `python tune.py match.mp4` replays a recorded match through the detector, so you can tune without playing.
 
 **Clip quality:** CLUTCH raises OBS to 1080p at 60 fps when it starts (OBS's default is 720p30). It never lowers a
