@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QD
                                QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QStackedWidget, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
 
-from . import common, icons
+from . import common, icons, whatsnew
 from . import theme as T
 from .common import bin_clip, retry as _retry
 from .controls import Elided, KeyCap, NavButton, Notice, button, card, label
@@ -92,7 +92,7 @@ class ShortcutsDialog(QDialog):
     CLIP = [("Space", "Play or pause"), ("← →", "Back or forward 2 seconds"), (", .", "Previous or next kill"),
             ("I", "Trim: start here"), ("O", "Trim: end here"), ("A", "Trim to the action"),
             ("Home", "Back to the start"), ("D", "Copy for Discord"), ("E", "Export"), ("F", "Full screen"), ("M", "Mute"),
-            ("F2", "Rename"), ("H", "Change hero"), ("B", "Favourite")]
+            ("F2", "Rename"), ("H", "Change hero"), ("B", "Favorite")]
     REVIEW = [("K", "Keep"), ("U", "Keep and upload"), ("X", "Delete"), ("↑ ↓", "Previous or next clip")]
     GAME = {"clip": "Save a clip now", "record": "Start or stop a full recording", "keep": "Keep the newest clip",
             "delete": "Delete the newest clip", "toggle": "Pause or resume"}
@@ -131,7 +131,8 @@ class ShortcutsDialog(QDialog):
             grid.setColumnStretch(1, 1)
             cols.addLayout(grid)
         foot = QHBoxLayout()
-        foot.addWidget(label("You can change the keys for while you play in Settings.", "caption", T.MUTED), 1)
+        foot.addWidget(label(f"You can change the keys for while you play in Settings. CLUTCH {whatsnew.version()}",
+                             "caption", T.MUTED, wrap=True), 1)
         close = button("Close", self.accept, "primary")
         close.setDefault(True)
         foot.addWidget(close)
@@ -146,6 +147,8 @@ def key_name(combo: str) -> str:
 
 # =============================================================================== Main window
 class MainWindow(QMainWindow):
+    tells_news = False  # main() turns this on, so no test or tool ever gets the What's new screen by itself
+
     def __init__(self):
         super().__init__()
         self.s = load_settings()
@@ -219,6 +222,7 @@ class MainWindow(QMainWindow):
         self._poll = QTimer(self, interval=5000, timeout=self._poll_review)
         self._poll.start()
         self.wizard = None
+        self._news_timer = QTimer(self, interval=1500, singleShot=True, timeout=self._offer_news)
         self._sync_startup()
         self._cleanup_timer = QTimer(self, interval=3600_000, timeout=self.cleanup_review)
         self._cleanup_timer.start()
@@ -326,8 +330,10 @@ class MainWindow(QMainWindow):
         tip = "Shortcuts (?)"
         self.keys_btn = button("Shortcuts", self.show_shortcuts, "quiet", "keyboard", tip)
         self.rail_keys = button("", self.show_shortcuts, "quiet", "keyboard", tip)
-        v.addWidget(self.keys_btn, 0, Qt.AlignHCenter)
-        v.addWidget(self.rail_keys, 0, Qt.AlignHCenter)
+        self.news_btn = button("What's new", self.show_news, "quiet", "info")
+        self.rail_news = button("", self.show_news, "quiet", "info", "What's new")
+        for w in (self.news_btn, self.keys_btn, self.rail_news, self.rail_keys):
+            v.addWidget(w, 0, Qt.AlignHCenter)
         self.compact = None
         self._show_state("starting")
         return side
@@ -341,9 +347,9 @@ class MainWindow(QMainWindow):
             self.notices.set_margin(T.MARGIN_COMPACT if compact else T.MARGIN)
             for b in self.nav_btns:
                 b.set_compact(compact)
-            for w in (self.logo, self.card, self.keys_btn):
+            for w in (self.logo, self.card, self.keys_btn, self.news_btn):
                 w.setVisible(not compact)
-            for w in (self.mark, self.rail, self.rail_keys):
+            for w in (self.mark, self.rail, self.rail_keys, self.rail_news):
                 w.setVisible(compact)
         for w in (self.figures, self.reset_btn):
             w.setVisible(self.height() >= FIGURES_FROM)
@@ -409,6 +415,48 @@ class MainWindow(QMainWindow):
         d = ShortcutsDialog(self)
         d.setAttribute(Qt.WA_DeleteOnClose)
         d.open()
+
+    # ---------------------------------------------------------------- what's new
+    def _news_soon(self) -> None:
+        if self.tells_news and self.isVisible():
+            self._news_timer.start()
+
+    def _offer_news(self) -> None:
+        """Once per version, when you're looking at this window and nothing else is going on. If this isn't the
+        moment, the next time you come back to the window is."""
+        playing = self.gaming and self.s["general"]["only_when_overwatch_focused"]  # else it always says so
+        if (not self.tells_news or playing or not self.isVisible() or not self.isActiveWindow() or self.is_full
+                or QApplication.activeModalWidget() or QApplication.activePopupWidget()
+                or (self.wizard and self.wizard.isVisible())):
+            return
+        self.tells_news = False
+        if not self.s["general"].get("setup_done"):
+            whatsnew.mark_seen()  # everything is new to you
+        elif not whatsnew.is_seen():
+            self.show_news()
+
+    def show_news(self) -> None:
+        release = whatsnew.latest()
+        if not release:
+            self.toast.pop("What's new", "The list couldn't be read.", T.MUTED, 2000)
+            return
+        whatsnew.mark_seen()
+        d = whatsnew.WhatsNew(self, release, self.show_place)
+        d.setAttribute(Qt.WA_DeleteOnClose)
+        d.open()
+
+    def show_place(self, where: str) -> None:
+        """Go where a What's new card points; whatsnew.py lists the names."""
+        page, _, section = where.partition(":")
+        if page == "settings":
+            self.open_settings(section) if section else self._go(4)
+        elif page == "shortcuts":
+            self.show_shortcuts()
+        elif page == "deleted":
+            self._go(1)
+            self.library.show_deleted()
+        else:
+            self._go([icon for _, icon in self.PAGES].index(page))
 
     def _tray(self) -> None:
         self.tray = QSystemTrayIcon(T.app_icon(), self)
@@ -784,6 +832,7 @@ class MainWindow(QMainWindow):
     def changeEvent(self, e) -> None:
         super().changeEvent(e)
         if e.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self._news_soon()
             self.review.load_current()
             self.library.load_current()
             self.montage_page.load_current()
@@ -791,6 +840,7 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
+        self._news_soon()
         self._show_check()
         self._check_space()
 
@@ -1033,6 +1083,7 @@ def main() -> int:
     app.setFont(T.Fonts.role("body"))
     app.setStyleSheet(T.stylesheet())
     w = MainWindow()
+    w.tells_news = True
     server.newConnection.connect(lambda: (server.nextPendingConnection(), w.show_normal()))
     if "--tray" not in sys.argv:
         w.show()

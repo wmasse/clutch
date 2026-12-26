@@ -1,0 +1,82 @@
+{
+  "releases": [
+    {
+      "version": "0.2.0",
+      "date": "2026-12-26",
+      "sub": "A new look on every page, and CLUTCH takes better care of your clips.",
+      "note": "Checked with tests, pictures and your saved clips. Not yet in a live match.",
+      "highlights": [
+        {"icon": "review", "title": "A new Review page", "show": "review",
+         "text": "One queue, one big player, one key for each choice. Deleted the wrong clip? Press Ctrl+Z."},
+        {"icon": "library", "title": "Find any clip", "show": "library",
+         "text": "The Library opens on your clips. Search by name, hero, day, or words like 4 kills."},
+        {"icon": "copy", "title": "Straight to Discord", "show": "library",
+         "text": "Press D on a clip, then Ctrl+V in Discord. A clip that's too big gets a smaller copy first."},
+        {"icon": "undo", "title": "Deleted clips come back", "show": "deleted",
+         "text": "They wait in Recently deleted for 7 days before they go to the Windows Recycle Bin."},
+        {"icon": "tick", "title": "It checks the recording", "show": "settings:Recording",
+         "text": "While you play, CLUTCH checks every 15 seconds that OBS records a real, moving picture."},
+        {"icon": "stats", "title": "Deaths and ultimate kills", "show": "stats",
+         "text": "Counted from now on, with your best life. This is new, so tell Claude if a number looks wrong."}
+      ],
+      "changes": {
+        "Review": [
+          "Badges for ultimate kills and environmental kills",
+          "Undo after a delete, with a button or Ctrl+Z",
+          "Favorite a clip with B, and watch it full screen with F",
+          "Letters typed in the hero list no longer keep or delete the clip"
+        ],
+        "Library": [
+          "Opens on your clips, newest first, with your heroes one click away",
+          "Search and filters for hero, day, favorites, and used in a montage or not",
+          "Pick several clips to favorite, delete, join or use in a montage",
+          "Recently deleted, where you can restore clips",
+          "Ctrl+Z brings back clips you deleted together in one press"
+        ],
+        "Montage": [
+          "Make another montage is now the big button when one is done",
+          "Watch a clip before you choose it",
+          "Filter the clips by hero, or show only the ones you haven't used yet",
+          "Accented names like Lúcio and Torbjörn work, and so does their hashtag"
+        ],
+        "Player": [
+          "The timeline uses the full width, and the trim handles are easier to grab",
+          "Trim to the action cuts the quiet parts with one key (A)",
+          "Exporting a trim can be instant, and it says how early the clip then starts",
+          "Export remembers the sounds you ticked, has a Game only choice, and can be cancelled"
+        ],
+        "Stats": [
+          "Deaths, kills per death, ultimate kills and best life",
+          "Clips and kills each have their own chart"
+        ],
+        "Settings": [
+          "Six sections, a search box, and a line that explains each setting",
+          "A bar shows when you have changes you haven't saved",
+          "Optional: an assist can count towards a multi-kill (off unless you turn it on)"
+        ],
+        "Recording": [
+          "A warning when OBS records a black or frozen picture, or skips frames",
+          "The sidebar shows when the recording was last seen working",
+          "A warning when the drive with your clips is almost full"
+        ],
+        "Whole app": [
+          "New colors, type, icons and buttons, and pop-ups you can read",
+          "A slim sidebar that shrinks to icons in a small window",
+          "Ctrl+1 to 5 changes page, Ctrl+F searches, and ? lists every shortcut"
+        ],
+        "Speed": [
+          "Filtering 300 clips takes about 13 ms. It was 1.1 seconds",
+          "CLUTCH sets aside 65 MB of memory in the tray. It was 559 MB",
+          "Finding the hero on an Unknown clip mostly takes under a second, on one processor core"
+        ],
+        "Fixes": [
+          "A kill whose banner shows late is no longer counted twice",
+          "A name or trim you're working on stays when a new clip arrives",
+          "If a trim fails, you keep the full clip",
+          "Two clips with the same name no longer mix up their details",
+          "CLUTCH won't close while it's still writing a video"
+        ]
+      }
+    }
+  ]
+}
