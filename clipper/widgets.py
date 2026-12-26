@@ -142,6 +142,12 @@ class LibTile(QWidget):
         self.thumb.setFixedSize(self.W, self.H)
         self.thumb.setStyleSheet(f"background:{T.RAISED}; border-radius:8px;")
         v.addWidget(self.thumb)
+        used = item.montages
+        self.tag = QLabel("USED IN MONTAGE" if used else "NOT USED YET", self.thumb)
+        self.tag.setStyleSheet(f"background:{T.ACCENT if used else 'rgba(0,0,0,165)'}; color:{'#111' if used else '#ddd'};"
+                               "border-radius:4px; padding:2px 6px; font-size:10px; font-weight:bold;")
+        self.tag.setToolTip("Used in: " + ", ".join(used) if used else "Not used in a montage yet")
+        self.tag.move(8, 8)
         title = lbl(item.title, font=T.Fonts.disp(16))
         title.setMaximumWidth(self.W)
         v.addWidget(title)

@@ -73,6 +73,9 @@ def _audio_streams(video: Path) -> int:
 
 def write_sidecar(video: Path, meta: dict) -> Path:
     side = video.with_suffix(".json")
+    # The montage maker tags clips while CLUTCH is open, so the tag on disk beats the copy in memory.
+    if "montages" in (old := read_sidecar(video)):
+        meta["montages"] = old["montages"]
     side.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return side
 
@@ -85,6 +88,15 @@ def read_sidecar(video: Path) -> dict:
         except (OSError, json.JSONDecodeError):
             pass
     return {}
+
+
+def set_montages(video: Path, names: list[str]) -> list[str]:
+    """Which montages a clip has been used in. An empty list means it hasn't been used."""
+    side, names = video.with_suffix(".json"), list(dict.fromkeys(names))
+    tmp = side.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({**read_sidecar(video), "montages": names}, indent=2), encoding="utf-8")
+    tmp.replace(side)
+    return names
 
 
 OBS_HELP = {

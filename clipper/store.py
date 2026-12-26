@@ -38,6 +38,11 @@ class ClipItem:
                 "TeamWipe": "TEAM WIPE", "Manual": "MANUAL CLIP"}.get(lbl, (lbl or self.path.stem).upper())
 
     @property
+    def montages(self) -> list[str]:
+        """Names of the montages this clip was used in."""
+        return self.meta.get("montages") or []
+
+    @property
     def when(self) -> datetime:
         try:
             return datetime.fromisoformat(self.meta["captured_at"])
@@ -103,6 +108,8 @@ class ClipStore:
         move_file(item.path, dst)
         old_side = item.path.with_suffix(".json")
         if old_side.exists():
+            if "montages" in (tag := read_sidecar(item.path)):  # may have been tagged since it was loaded
+                item.meta["montages"] = tag["montages"]
             old_side.unlink()
         meta = {**item.meta, "hero": hero, "kept_at": datetime.now().isoformat(timespec="seconds")}
         if title.strip():

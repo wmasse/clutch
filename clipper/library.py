@@ -225,6 +225,12 @@ class ClipGrid(QWidget):
         self.sort.addItems(["Newest", "Best plays", "Most kills", "Most lethal headshots", "Favorites first", "Oldest"])
         self.fav_only = ghost("★  Favorites", lambda: None)
         self.fav_only.setCheckable(True)
+        self.used = QComboBox()
+        self.used.addItems(["Used or not", "Not used yet", "Used in montage"])
+        self.used.setToolTip("Show only clips that have, or haven't, been in a montage")
+        self.used.currentTextChanged.connect(self.populate)
+        for w in (self.sort, self.used):
+            w.setMinimumWidth(100)  # shrink these in a small window instead of making the window wider
         self.montage_btn = ghost("Montage", self.montage,
                                  "Ctrl+click or Shift+click two or more clips, then join them into one video")
         self.montage_btn.setEnabled(False)
@@ -234,7 +240,7 @@ class ClipGrid(QWidget):
         self.sort.currentTextChanged.connect(self.populate)
         self.fav_only.toggled.connect(self.populate)
         bar.addWidget(self.search, 1)
-        for w in (self.role, self.sort, self.fav_only, self.montage_btn, folder):
+        for w in (self.role, self.sort, self.used, self.fav_only, self.montage_btn, folder):
             bar.addWidget(w)
         v.addLayout(bar)
 
@@ -262,12 +268,13 @@ class ClipGrid(QWidget):
     # ---- content
     def show_hero(self, hero: Optional[str]) -> None:
         self.hero = hero
-        for w in (self.search, self.role, self.fav_only):  # start each hero with nothing filtered out
+        for w in (self.search, self.role, self.used, self.fav_only):  # start each hero with nothing filtered out
             w.blockSignals(True)
+        self.used.setCurrentIndex(0)
         self.search.clear()
         self.role.setCurrentIndex(0)
         self.fav_only.setChecked(False)
-        for w in (self.search, self.role, self.fav_only):
+        for w in (self.search, self.role, self.used, self.fav_only):
             w.blockSignals(False)
         self.title.setText((hero or "All clips").upper())
         real = bool(hero) and hero != "Unknown"
@@ -293,6 +300,7 @@ class ClipGrid(QWidget):
         items = [c for c in mine
                  if (role == "All roles" or role_of(c.hero, extra) == role)
                  and (not self.fav_only.isChecked() or c.meta.get("fav"))
+                 and (self.used.currentIndex() == 0 or bool(c.montages) == (self.used.currentIndex() == 2))
                  and (not q or q in c.path.stem.lower() or q in c.title.lower() or q in c.hero.lower())]
         key = {"Most kills": lambda c: -c.meta.get("kills", 0), "Oldest": lambda c: c.when,
                "Best plays": lambda c: (-c.meta.get("score", 0), -c.meta.get("kills", 0), -c.meta.get("headshots", 0)),
@@ -341,6 +349,8 @@ class ClipGrid(QWidget):
         m.addAction("▶  Watch and edit", lambda: self.watch(li))
         m.addAction("Rename…\tF2", lambda: self._rename(it))
         m.addAction("Unfavorite" if it.meta.get("fav") else "★  Favorite", lambda: self._fav(it))
+        m.addAction("Mark as not used in a montage" if it.montages else "Mark as used in a montage",
+                    lambda: self._mark_used(it))
         m.addAction("Export (Discord, Shorts, one sound)…", lambda: ExportDialog(it, self.win.s, parent=self.win).exec())
         m.addAction("Copy file (paste into Discord)", lambda: self._copy(it))
         m.addSeparator()
@@ -379,6 +389,10 @@ class ClipGrid(QWidget):
         self.page.toggle_fav(it)
         self.populate()
 
+    def _mark_used(self, it: ClipItem) -> None:
+        from .recorder import set_montages
+        self._do(lambda: set_montages(it.path, [] if it.montages else ["Marked by hand"]), "Couldn't change the tag")
+
     def _copy(self, it: ClipItem) -> None:
         from .widgets import copy_file_to_clipboard
         copy_file_to_clipboard(it.path)
@@ -410,6 +424,10 @@ class ClipGrid(QWidget):
                 dst.unlink()
             QMessageBox.warning(self, "Montage failed", str(e))
             return
+        from .recorder import read_sidecar, set_montages
+        for c in items:
+            set_montages(c.path, (read_sidecar(c.path).get("montages") or []) + [dst.stem])
+        self.page.reload()
         self.win.toast.pop("Montage ready", dst.name, T.GOOD, 3000)
         show_in_folder(dst)
 
@@ -758,13 +776,23 @@ class LibraryPage(QStackedWidget):
         self.win = win
         self.dirty = True
         self._clips: list[ClipItem] = []
+        self._seen = 0
         self.setObjectName("page")
         self.heroes, self.grid, self.clip = HeroGrid(self), ClipGrid(self), ClipPage(self)
         for w in (self.heroes, self.grid, self.clip):
             w.setObjectName("page")
             self.addWidget(w)
 
+    def _stamp(self) -> int:
+        """Changes when another program (the montage maker) edits a clip's details."""
+        try:
+            return max((p.stat().st_mtime_ns for p in self.win.store.save_dir.rglob("*.json")), default=0)
+        except OSError:
+            return 0
+
     def clips(self) -> list[ClipItem]:
+        if (stamp := self._stamp()) != self._seen:
+            self._seen, self.dirty = stamp, True
         if self.dirty:
             self._clips = self.win.store.saved_clips()
             self.dirty = False
@@ -772,7 +800,7 @@ class LibraryPage(QStackedWidget):
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
-        if self.dirty:
+        if self.dirty or self._stamp() != self._seen:
             self.refresh()
 
     def refresh(self) -> None:
