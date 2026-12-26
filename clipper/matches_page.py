@@ -321,7 +321,7 @@ class MatchView(QWidget):
         once = (self.make_range, self.toggle_fullscreen, p.toggle, p.toggle_mute)
         for keys, fn in ((("Space",), p.toggle), (("Left",), lambda: p.seek(-2000)), (("Right",), lambda: p.seek(2000)),
                          (("Up",), lambda: self.step(-1)), (("Down",), lambda: self.step(1)),
-                         (("Comma",), lambda: p.jump_marker(-1)), (("Period",), lambda: p.jump_marker(1)),
+                         ((",",), lambda: p.jump_marker(-1)), ((".",), lambda: p.jump_marker(1)),
                          (("Home",), p.to_start), (("I",), p.mark_in), (("O",), p.mark_out),
                          (("C",), self.make_range), (("F",), self.toggle_fullscreen), (("M",), p.toggle_mute),
                          (("Escape",), self.escape)):

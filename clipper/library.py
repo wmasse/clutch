@@ -1234,7 +1234,7 @@ class ClipPage(QWidget):
         for keys, fn in ((("F",), self.toggle_fullscreen), (("Escape",), self.escape), (("Space",), p.toggle),
                          (("Left",), lambda: p.seek(-2000)), (("Right",), lambda: p.seek(2000)),
                          (("Up",), lambda: self.step(-1)), (("Down",), lambda: self.step(1)),
-                         (("Comma",), lambda: p.jump_marker(-1)), (("Period",), lambda: p.jump_marker(1)),
+                         ((",",), lambda: p.jump_marker(-1)), ((".",), lambda: p.jump_marker(1)),
                          (("Home",), p.to_start), (("I",), p.mark_in), (("O",), p.mark_out),
                          (("A",), p.trim_to_action), (("S",), self.do_trim), (("E",), self.export),
                          (("D",), self.copy), (("Delete",), self.delete), (("M",), p.toggle_mute),

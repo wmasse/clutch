@@ -202,3 +202,21 @@ def test_deleting_closes_the_menu(page):
     assert page.list.current_row() == 1 and page.findChildren(QMenu, options=Qt.FindDirectChildrenOnly)
     page.discard()
     assert QApplication.activePopupWidget() is None and len(page.items) == 1
+
+
+def test_every_player_key_does_one_thing(page, monkeypatch):
+    """Two shortcuts on the same key cancel each other out, without any error: the kill keys once did that."""
+    done = []
+    monkeypatch.setattr(page.player, "jump_marker", lambda d: done.append(("kill", d)))
+    monkeypatch.setattr(page.player, "step", lambda d: done.append(("picture", d)))
+    page.setFocus()
+    for k in (Qt.Key_Comma, Qt.Key_Period, Qt.Key_BracketLeft, Qt.Key_BracketRight):
+        key(k)
+    assert done == [("kill", -1), ("kill", 1), ("picture", -1), ("picture", 1)]
+
+
+def test_every_shortcut_is_a_key_qt_knows(win):  # noqa: F811
+    """An unknown name, such as "Comma" for ",", makes a shortcut that never fires and says nothing."""
+    from PySide6.QtGui import QShortcut
+    keys = win.findChildren(QShortcut)
+    assert len(keys) > 30 and all(k.key().toString() for k in keys)

@@ -628,7 +628,6 @@ class Player(QWidget):
         bar.addStretch(1)
         for w in (self.speed, self.sound, self.mute_btn, self.vol):
             bar.addWidget(w)
-        icons.GLYPHS.setdefault("camera", 0xE722)
         self.snap_btn = button("", self.save_picture, "quiet", "camera", "Save this picture")
         self.saved_btn = button("Saved", lambda: self._picture and show_in_folder(Path(self._picture)), "quiet", "folder",
                                 "Show the picture in its folder")
@@ -645,7 +644,7 @@ class Player(QWidget):
         v.addLayout(bar)
         no_wheel(self)
         own_keys(self)
-        for key, n in ((Qt.Key_Comma, -1), (Qt.Key_Period, 1)):  # they only work while the player is on screen
+        for key, n in ((Qt.Key_BracketLeft, -1), (Qt.Key_BracketRight, 1)):  # , and . are the pages' kill keys; these only work while the player is on screen
             QShortcut(QKeySequence(key), self, lambda n=n: self.step(n))
 
         self.player.tracksChanged.connect(self._pick_sound)

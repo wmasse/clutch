@@ -20,7 +20,7 @@ GLYPHS = {
     "tick": 0xE73E, "close": 0xE711, "back": 0xE72B, "forward": 0xE72A, "undo": 0xE7A7, "refresh": 0xE72C,
     "chevron-down": 0xE70D, "chevron-up": 0xE70E, "star": 0xE734, "star-filled": 0xE735, "more": 0xE712,
     "add": 0xE710, "warning": 0xE7BA, "info": 0xE946, "error": 0xE783, "music": 0xE8D6, "video": 0xE714,
-    "record": 0xE7C8, "cut": 0xE8C6, "keyboard": 0xE765, "clock": 0xE823, "lock": 0xE72E,
+    "record": 0xE7C8, "camera": 0xE722, "cut": 0xE8C6, "keyboard": 0xE765, "clock": 0xE823, "lock": 0xE72E,
 }
 _family: str | None = None  # "" = this PC has no symbol font
 _icons: dict[tuple, QIcon] = {}

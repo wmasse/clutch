@@ -185,7 +185,7 @@ class ReviewPage(QWidget):
                          (("Left",), lambda: p.seek(-2000)), (("Right",), lambda: p.seek(2000)),
                          (("I",), p.mark_in), (("O",), p.mark_out), (("A",), p.trim_to_action),
                          (("Home",), p.to_start), (("Escape",), self.escape), (("E",), self.export),
-                         (("Period",), lambda: p.jump_marker(1)), (("Comma",), lambda: p.jump_marker(-1)),
+                         ((".",), lambda: p.jump_marker(1)), ((",",), lambda: p.jump_marker(-1)),
                          (("Down",), lambda: self._step(1)), (("Up",), lambda: self._step(-1)),
                          (("D",), self.copy_for_discord), (("F",), self.toggle_fullscreen), (("M",), p.toggle_mute),
                          (("F2",), self.edit_name), (("H",), self.pick_hero), (("B",), self.toggle_fav)):
