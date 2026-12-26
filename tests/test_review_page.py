@@ -247,3 +247,62 @@ def test_unknown_on_purpose_and_unknown_because_nobody_knew(page, win, pick):  #
     key(Qt.Key_K)
     (c,) = win.store.saved_clips()
     assert c.hero == "Unknown" and win.store.unsure(c) is not pick
+
+
+def press(win, k, held=0):  # noqa: F811
+    """A key as the keyboard sends it; held is how many times it repeats."""
+    for i in range(held + 1):
+        QTest.simulateEvent(win.windowHandle(), True, k, Qt.NoModifier, "", i > 0, 0)
+        QApplication.processEvents()
+    QTest.simulateEvent(win.windowHandle(), False, k, Qt.NoModifier, "", False, 0)
+    QApplication.processEvents()
+
+
+def test_a_click_on_the_players_lists_leaves_the_keys_to_the_page(page, win, monkeypatch):  # noqa: F811
+    played = []
+    monkeypatch.setattr(page.player.player, "play", lambda: played.append(1))
+    page.player.sound.addItems(["All sound", "Game"])
+    page.player.sound.show()
+    QApplication.processEvents()
+    for box in (page.player.speed, page.player.sound):
+        page.list.set_current_row(0)
+        page.list.setFocus()
+        played.clear()
+        QTest.mouseClick(win.windowHandle(), Qt.LeftButton, Qt.NoModifier, box.mapTo(win, box.rect().center()))
+        assert box.view().isVisible()
+        box.view().setCurrentIndex(box.model().index(1, 0))
+        QTest.keyClick(box.view(), Qt.Key_Return)
+        QTest.qWait(30)
+        assert box.currentIndex() == 1 and not box.view().isVisible() and not box.hasFocus()
+        press(win, Qt.Key_Space)
+        assert played and not box.view().isVisible()
+        press(win, Qt.Key_Down)
+        assert box.currentIndex() == 1 and page.list.current_row() == 1
+
+
+def test_a_typed_name_is_there_when_you_come_back(page, win):  # noqa: F811
+    press(win, Qt.Key_F2)
+    QTest.keyClicks(QApplication.focusWidget(), "ace")
+    at = page.list.card_rect(1).center()
+    QTest.mouseClick(page.list.viewport(), Qt.LeftButton, Qt.NoModifier, at)
+    assert page.list.current_row() == 1 and page.rename.text() == ""
+    press(win, Qt.Key_Up)
+    assert page.list.current_row() == 0 and page.rename.text() == "ace"
+    press(win, Qt.Key_K)
+    assert win.store.saved_clips()[0].title == "ace" and page.rename.text() == ""
+
+
+def test_keeping_a_clip_whose_file_is_gone(page, win, monkeypatch):  # noqa: F811
+    said = []
+    monkeypatch.setattr(review_page.QMessageBox, "warning", lambda *a: said.append(a[2]))
+    page.current().path.unlink()
+    press(win, Qt.Key_K)
+    assert said == ["The clip's file isn't there any more."] and len(page.items) == 1
+
+
+def test_holding_escape_in_full_screen_keeps_the_trim(page, win):  # noqa: F811
+    page.player.slider.set_trim(4000, 9000)
+    press(win, Qt.Key_F)
+    assert page._full
+    press(win, Qt.Key_Escape, held=6)
+    assert not page._full and page.player.slider.has_trim()

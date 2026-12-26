@@ -153,6 +153,10 @@ def test_picking_playing_and_removing_a_song(page, out, tmp_path):
     drop(page, tone(tmp_path / "in" / "one.wav"))
     drop(page, tone(tmp_path / "in" / "two.mp3", title="Real Title"))
     assert wait(lambda: page.name.text() == "Real Title")
+    page.songs.setCurrentRow(-1)
+    assert page.why.text() == "Choose a song first." and not page.make_btn.isEnabled()
+    page.clips.select_paths([], emit=True)
+    assert page.why.text() == "Choose a song and a clip first."
     page.songs.setCurrentRow(1)
     assert page.song.name == "one.wav" and page.name.text() == "one"
     page._name_typed("Mine")
@@ -492,3 +496,21 @@ def test_page_does_not_widen_the_window(page, tmp_path):
     finally:
         app.setStyleSheet("")
         app.setFont(font)
+
+
+def test_dot_jumps_to_the_next_kill_in_a_preview(page, monkeypatch):
+    from PySide6.QtTest import QTest
+    item = page.clips.item(0)
+    item.meta["markers"] = [{"t_from_end": -3.0, "hs": False}]
+    d = M.ClipPreview(item, False, page.win.s, page)
+    went = []
+    monkeypatch.setattr(d.player, "jump_marker", went.append)
+    d.show()
+    d.activateWindow()
+    d.setFocus()
+    QApplication.processEvents()
+    QTest.keyClick(d.windowHandle(), ".")
+    QTest.keyClick(d.windowHandle(), ",")
+    d.reject()
+    d.deleteLater()
+    assert went == [1, -1]

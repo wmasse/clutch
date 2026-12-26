@@ -777,19 +777,19 @@ class ClipGrid(QWidget):
         if ok and name.strip():
             self._moved(it, lambda: self.win.store.rename(it, name), "Couldn't rename clip")
 
-    def _do(self, fn, problem: str):
+    def _do(self, fn, problem: str, it: Optional[ClipItem] = None):
         out = None
         try:
             out = retry(fn)
         except OSError as e:
-            QMessageBox.warning(self, problem, str(e))
+            QMessageBox.warning(self, problem, widgets.why_not(e, it.path) if it else str(e))
         self.page.reload()
         return out
 
     def _moved(self, it: ClipItem, fn, problem: str) -> None:
         """fn gives the clip a new path; it stays selected if it was."""
         was = it.path in self.list.selected_paths()
-        new = self._do(fn, problem)
+        new = self._do(fn, problem, it)
         if new and was:
             self.list.select_paths([*self.list.selected_paths(), new], emit=True)
 
@@ -1230,7 +1230,7 @@ class ClipPage(QWidget):
         self.player.video.installEventFilter(self)
         p = self.player
         once = (self.delete, self.export, self.do_trim, self.toggle_fullscreen, self.copy, self.toggle_fav,
-                self.hero.showPopup, p.toggle, p.toggle_mute, p.trim_to_action)
+                self.escape, self._pick_hero, p.toggle, p.toggle_mute, p.trim_to_action)
         for keys, fn in ((("F",), self.toggle_fullscreen), (("Escape",), self.escape), (("Space",), p.toggle),
                          (("Left",), lambda: p.seek(-2000)), (("Right",), lambda: p.seek(2000)),
                          (("Up",), lambda: self.step(-1)), (("Down",), lambda: self.step(1)),
@@ -1238,8 +1238,9 @@ class ClipPage(QWidget):
                          (("Home",), p.to_start), (("I",), p.mark_in), (("O",), p.mark_out),
                          (("A",), p.trim_to_action), (("S",), self.do_trim), (("E",), self.export),
                          (("D",), self.copy), (("Delete",), self.delete), (("M",), p.toggle_mute),
-                         (("B",), self.toggle_fav), (("H",), self.hero.showPopup), (("F2",), self._edit_name),
-                         (("T",), self.details.new.setFocus), (("N",), self.details.note.setFocus)):
+                         (("B",), self.toggle_fav), (("H",), self._pick_hero), (("F2",), self._edit_name),
+                         (("T",), lambda: self._type_in(self.details.new)),
+                         (("N",), lambda: self._type_in(self.details.note))):
             for k in keys:
                 QShortcut(QKeySequence(k), self, activated=fn, context=Qt.WidgetWithChildrenShortcut,
                           autoRepeat=fn not in once)
@@ -1314,7 +1315,7 @@ class ClipPage(QWidget):
             "Go on without it", "Stay", danger=True)
 
     def step(self, d: int) -> None:
-        if not self._busy and 0 <= self.i + d < len(self.items) and self._leave():
+        if not self._busy and 0 <= self.i + d < len(self.items) and self._save_name() and self._leave():
             self.i += d
             self.show_clip()
 
@@ -1333,15 +1334,33 @@ class ClipPage(QWidget):
             self.page.dirty = True
             return new
         except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, problem, str(e))
+            QMessageBox.warning(self, problem, widgets.why_not(e, it.path))
             return None
         finally:
             self._busy = False
             self.show_clip()
 
+    # In full screen none of these can be seen, so their keys do nothing.
+    def _type_in(self, field: QWidget) -> None:
+        if not self.win.is_full:
+            field.setFocus()
+
     def _edit_name(self) -> None:
-        self.name.setFocus()
-        self.name.selectAll()
+        if not self.win.is_full:
+            self.name.setFocus()
+            self.name.selectAll()
+
+    def _pick_hero(self) -> None:
+        if not self.win.is_full:
+            self.hero.showPopup()
+
+    def _save_name(self) -> bool:
+        """Save a name you're still typing. False if that didn't work."""
+        it, name = self.current(), self.name.text().strip()
+        if not it or not name or name == it.title:
+            return True
+        self.rename()
+        return self.current().title == name
 
     def rename(self) -> None:
         it, name = self.current(), self.name.text().strip()
@@ -1755,6 +1774,7 @@ class LibraryPage(QStackedWidget):
         self._clips: list[ClipItem] = []
         self._facts: dict[Path, tuple[datetime, int]] = {}  # each clip's own date, and its size
         self._seen = 0
+        self._stale = False  # read again, for another page perhaps, but not shown here yet
         self.setObjectName("page")
         self.heroes, self.grid, self.clip = HeroGrid(self), ClipGrid(self), ClipPage(self)
         self.deleted, self.storage = DeletedPage(self), StoragePage(self)
@@ -1792,7 +1812,7 @@ class LibraryPage(QStackedWidget):
         if self._dirty:
             self._clips = self.win.store.saved_clips()
             self._facts.clear()
-            self._dirty = False
+            self._dirty, self._stale = False, True
         self._clips = [c for c in self._clips if c.path.exists()]  # deleted or moved in Explorer
         return self._clips
 
@@ -1829,7 +1849,7 @@ class LibraryPage(QStackedWidget):
     # ---- which view
     def showEvent(self, e) -> None:
         super().showEvent(e)
-        if self._dirty or self._stamp() != self._seen or self.currentIndex() in (DELETED, STORAGE):
+        if self._dirty or self._stale or self._stamp() != self._seen or self.currentIndex() in (DELETED, STORAGE):
             self.refresh()
 
     def refresh(self) -> None:
@@ -1841,6 +1861,7 @@ class LibraryPage(QStackedWidget):
             self.deleted.populate()
         elif self.currentIndex() == STORAGE:
             self.storage.populate()
+        self._stale = False
 
     def reload(self) -> None:
         self._dirty = True

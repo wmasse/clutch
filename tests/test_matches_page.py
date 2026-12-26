@@ -216,3 +216,76 @@ def test_recording_deleted_outside_the_app(page):
 
 def test_long_times():
     assert [M.clock(s) for s in (5, 65, 3725)] == ["0:05", "1:05", "1:02:05"]
+
+
+# ---- keys and clicks sent to the window, like the real ones
+def press(win, k, held=0):  # noqa: F811
+    for i in range(held + 1):
+        QTest.simulateEvent(win.windowHandle(), True, k, Qt.NoModifier, "", i > 0, 0)
+        QApplication.processEvents()
+    QTest.simulateEvent(win.windowHandle(), False, k, Qt.NoModifier, "", False, 0)
+    QApplication.processEvents()
+
+
+def test_c_twice_makes_one_clip(page, win, cuts):  # noqa: F811
+    v = opened(page)
+    v.player.slider.set_trim(5000, 20000)
+    v.setFocus()
+    for _ in range(2):
+        press(win, Qt.Key_C)
+        until(lambda: not page.running)
+    assert len(cuts) == 1 and "already a clip" in page.notice.text()
+    v.player.slider.set_trim(5000, 30000)  # another end is another clip
+    press(win, Qt.Key_C)
+    until(lambda: not page.running)
+    assert len(cuts) == 2
+    press(win, Qt.Key_Down)  # a moment from the list
+    for _ in range(2):
+        press(win, Qt.Key_C)
+        until(lambda: not page.running)
+    assert len(cuts) == 3
+    page.notice.action.click()  # "Make again", said out loud
+    until(lambda: not page.running)
+    assert len(cuts) == 4
+
+
+def test_the_list_has_the_keyboard_once_it_is_loaded(page, win):  # noqa: F811
+    win.pages.setCurrentIndex(0)
+    page.items = []
+    page.list.clear()
+    win.pages.setCurrentWidget(page)
+    page.setFocus()  # as the window does: there's no list yet
+    until(lambda: page.start.currentIndex() == M.LIST)
+    assert page.list.hasFocus()
+    press(win, Qt.Key_Down)
+    assert page.list.currentRow() == 1
+    press(win, Qt.Key_Return)
+    assert page.match.rec.path.stem == "old"
+
+
+def test_double_click_only_opens_the_match(page, win, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(QApplication, "doubleClickInterval", staticmethod(lambda: 150))
+    at = page.list.viewport().mapTo(win, page.list.visualItemRect(page.list.item(0)).center())
+    QTest.mouseClick(win.windowHandle(), Qt.LeftButton, Qt.NoModifier, at)
+    assert page.match.rec
+    video = page.match.player.video
+    for where in (video, page.match.folder_btn):  # the second click lands on what's there now
+        folder = []
+        monkeypatch.setattr(M, "show_in_folder", folder.append)
+        QTest.mouseDClick(win.windowHandle(), Qt.LeftButton, Qt.NoModifier, where.mapTo(win, where.rect().center()))
+        assert not page.match._full and not folder
+    QTest.mouseDClick(video, Qt.LeftButton)  # on Windows the video hears of it directly
+    assert not page.match._full
+    QTest.qWait(250)
+    QTest.mouseDClick(video, Qt.LeftButton)
+    assert page.match._full
+
+
+def test_holding_escape_takes_one_step(page, win):  # noqa: F811
+    v = opened(page)
+    v.player.slider.set_trim(5000, 9000)
+    v.setFocus()
+    press(win, Qt.Key_F)
+    assert v._full
+    press(win, Qt.Key_Escape, held=6)
+    assert not v._full and v.player.slider.has_trim() and page.views.currentWidget() is v

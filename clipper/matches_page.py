@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Optional
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QHBoxLayout, QListWidget, QListWidgetItem, QStackedWidget, QStyle,
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QListWidget, QListWidgetItem, QStackedWidget, QStyle,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import controls as K, sessions, theme as T
@@ -318,7 +318,7 @@ class MatchView(QWidget):
         self.list.setFocusPolicy(Qt.StrongFocus)
         self.setFocusPolicy(Qt.StrongFocus)
         p = self.player
-        once = (self.make_range, self.toggle_fullscreen, p.toggle, p.toggle_mute)
+        once = (self.make_range, self.escape, self.toggle_fullscreen, p.toggle, p.toggle_mute)
         for keys, fn in ((("Space",), p.toggle), (("Left",), lambda: p.seek(-2000)), (("Right",), lambda: p.seek(2000)),
                          (("Up",), lambda: self.step(-1)), (("Down",), lambda: self.step(1)),
                          ((",",), lambda: p.jump_marker(-1)), ((".",), lambda: p.jump_marker(1)),
@@ -474,8 +474,14 @@ class MatchView(QWidget):
             "Choose a moment, or mark Start and End first")
 
     def make_range(self) -> None:
-        if self.make_btn.isEnabled() and (m := self._range()):
-            self.page.make(self.rec, [m])
+        if not self.make_btn.isEnabled() or not (m := self._range()):
+            return
+        same = any(abs(a - m.start) < 0.5 and abs(b - m.end) < 0.5 for a, b in self.rec.meta.get("clips") or [])
+        if not self.page.state_of(self.rec, m) and (
+                same or (m is self._chosen and sessions.already_clip(self.rec, m))):
+            self.page.say_made(self.rec, m)
+            return
+        self.page.make(self.rec, [m])
 
     def _make_one(self, m: sessions.Moment) -> None:
         self.page.make(self.rec, [m])
@@ -506,7 +512,13 @@ class MatchView(QWidget):
         self.win.set_fullscreen(self._full)
         self.setFocus() if self._full or not self.list.count() else self.list.setFocus()
 
+    def ignore_mouse(self, on: bool) -> None:
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, on)
+
     def eventFilter(self, obj, e) -> bool:
+        if obj is self.player.video and self.testAttribute(Qt.WA_TransparentForMouseEvents) and e.type() in (
+                QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick):
+            return True  # the video is a window of its own to Windows, so it hears of the mouse all the same
         if obj is self.player.video and e.type() == QEvent.MouseButtonDblClick:
             self.toggle_fullscreen()
             return True
@@ -559,7 +571,7 @@ class MatchesPage(QWidget):
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.verticalScrollBar().setSingleStep(24)
         self.list.viewport().setCursor(Qt.PointingHandCursor)
-        self.list.itemClicked.connect(self._open_item)
+        self.list.itemClicked.connect(self._click_item)
         self.list.itemActivated.connect(self._open_item)
         self.start.addWidget(self.list)
         self.views.addWidget(self.start)
@@ -568,6 +580,7 @@ class MatchesPage(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self._look = None
         self._full = self._said = False
+        self._second = QTimer(self, singleShot=True, timeout=lambda: self.match.ignore_mouse(False))
         self._fit()
 
     # ---- layout
@@ -678,6 +691,8 @@ class MatchesPage(QWidget):
         if self.items:
             sub = sub or f"{count(len(self.items), 'recording')} · {fmt_size(total)}"
             self.start.setCurrentIndex(LIST)
+            if self.hasFocus():  # it was given to the page while the list was loading
+                self.list.setFocus(Qt.ShortcutFocusReason)
         elif not self._reading:
             self._say_empty()
             self.start.setCurrentIndex(EMPTY)
@@ -717,6 +732,12 @@ class MatchesPage(QWidget):
             QTimer.singleShot(0, self.list.viewport(), self.list.viewport().update)
 
     # ---- opening and closing one
+    def _click_item(self, it: QListWidgetItem) -> None:
+        """One click opens a match. If you double-click, the second one must not press what's there now."""
+        self.match.ignore_mouse(True)
+        self._second.start(QApplication.doubleClickInterval())
+        self._open_item(it)
+
     def _open_item(self, it: QListWidgetItem) -> None:
         self.list.setCurrentItem(it)
         self.open_match(it.data(Qt.UserRole))
@@ -757,6 +778,13 @@ class MatchesPage(QWidget):
             self._total += 1
             self.cutter.add(rec, m)
         self._progress()
+
+    def say_made(self, rec: ClipItem, m: sessions.Moment) -> None:
+        """You asked for a clip you already have."""
+        self.notice.show_message("That's already a clip.", "info", ("Make again", lambda: self.make(rec, [m])))
+        if self._full:
+            self._said = True
+            self.notice.hide()
 
     def cancel(self) -> None:
         self.cutter.cancel()

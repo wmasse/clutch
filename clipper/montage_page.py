@@ -316,7 +316,8 @@ class ClipPreview(QDialog):
         v.addWidget(self.player, 1)
         row = QHBoxLayout()
         row.setSpacing(T.S2)
-        row.addWidget(label("Space plays and pauses", "caption", T.MUTED), 1)
+        keys = "Space plays and pauses" + ". Press . for the next kill" * bool(item.meta.get("markers"))
+        row.addWidget(label(keys, "caption", T.MUTED), 1)
         row.addWidget(button("Close", self.reject))
         self.yes = button("Take out of montage" if chosen else "Add to montage", self.accept,
                           "" if chosen else "primary")
@@ -332,8 +333,10 @@ class ClipPreview(QDialog):
     def keyPressEvent(self, e) -> None:
         if e.key() == Qt.Key_Space:  # a focused button has already taken its own
             self.player.toggle()
-            return
-        super().keyPressEvent(e)
+        elif e.text() in (".", ","):
+            self.player.jump_marker(1 if e.text() == "." else -1)
+        else:
+            super().keyPressEvent(e)
 
     def done(self, result: int) -> None:  # every way of closing ends here
         self.player.release()
@@ -1206,8 +1209,10 @@ class MontagePage(QStackedWidget):
         hidden = n - len(self.clips.selected_rows())
         self.tally.setText((f"{n} chosen" + (f", {hidden} not shown" if hidden else "")) if n else "None chosen")
         self.clear_btn.setEnabled(n > 0)
-        why = ("Add a song and choose a clip first." if not self.song and not n else
-               "Add a song first." if not self.song else
+        have = self.songs.count() > 0
+        why = (("Choose a song and a clip first." if have else "Add a song and choose a clip first.")
+               if not self.song and not n else
+               ("Choose a song first." if have else "Add a song first.") if not self.song else
                "Choose at least one clip first." if not n else "")
         self.make_btn.setEnabled(not why)
         self.why_icon.setVisible(bool(why))

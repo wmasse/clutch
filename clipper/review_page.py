@@ -15,7 +15,7 @@ from .combo import ASSIST_REASON
 from .common import bin_clip, retry as _retry, run_with_progress
 from .settings import DATA_DIR
 from .store import ClipItem, details
-from .widgets import Player, TrimRow, UploadDialog, fill_hero_combo, hero_color
+from .widgets import Player, TrimRow, UploadDialog, fill_hero_combo, hero_color, own_keys, why_not
 
 if TYPE_CHECKING:
     from .gui import MainWindow
@@ -177,10 +177,12 @@ class ReviewPage(QWidget):
         cv.addWidget(self.tools)
         self.stack.addWidget(content)
         K.no_wheel(self)
+        own_keys(self.player)  # no_wheel lets a click give the lists the keyboard; the player's never keep it
 
         p = self.player
         once = (self.keep, self.discard, self._keep_upload, self.toggle_fullscreen, self.toggle_fav,
-                self.copy_for_discord, self.export, p.toggle, p.toggle_mute)  # holding X mustn't bin them all
+                self.copy_for_discord, self.export, self.escape, p.toggle,
+                p.toggle_mute)  # holding X mustn't bin them all
         # Fields you type in claim the letters first (see eventFilter), so these never fire mid-word.
         for keys, fn in ((("K", "Return", "Enter"), self.keep), (("X", "Delete"), self.discard),
                          (("U",), self._keep_upload), (("Space",), p.toggle),
@@ -197,6 +199,8 @@ class ReviewPage(QWidget):
 
         self.items: list[ClipItem] = []
         self._loaded = None
+        self._names: dict[Path, str] = {}  # typed, but not kept yet
+        self.rename.textChanged.connect(self._name_typed)
         self._draft = None  # (clip, trim) while the player is closed because you went into the game
         self._busy = False  # trimming/moving: don't let anything reopen (and lock) the file
         self._full = False
@@ -287,6 +291,11 @@ class ReviewPage(QWidget):
             self.hero.addItem(hero)
         self.hero.setCurrentText(hero)
 
+    def _name_typed(self, text: str) -> None:
+        """Remember it, for when you look at another clip and come back."""
+        if it := self.current():
+            self._names[it.path] = text
+
     def _describe(self, it: ClipItem) -> None:
         """Everything on the page that only shows the clip's details."""
         self.title.setText(it.title)
@@ -314,7 +323,7 @@ class ReviewPage(QWidget):
         fill_hero_combo(self.hero, self.win.s)
         self._set_hero(it.hero)
         self._chosen = False
-        self.rename.clear()
+        self.rename.setText(self._names.get(it.path, ""))
         self._loaded = self._draft = None
         self.load_current()
         self._trim_changed()
@@ -511,7 +520,11 @@ class ReviewPage(QWidget):
                 trimmed = run_with_progress(self, "Trimming…", lambda cb: E.export_trim(it.path, tmp, a, b, cb,
                                                                                             all_tracks=True))
             except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, "Couldn't trim clip", f"{e}\n\nThe clip is still in Review, untouched.")
+                there = it.path.exists()
+                QMessageBox.warning(self, "Couldn't trim clip", why_not(e, it.path) + (
+                    "\n\nThe clip is still in Review, untouched." if there else ""))
+                if not there:
+                    self.refresh(keep_row=row)
                 return None
         try:
             dst = _retry(lambda: self.win.store.keep(it, hero, name, chosen))
@@ -519,8 +532,11 @@ class ReviewPage(QWidget):
             if trimmed:
                 dst = self.win.store.swap_in_trim(dst, trimmed, duration, a, b if b is not None else duration)
         except OSError as e:
-            QMessageBox.warning(self, "Couldn't keep clip", str(e))
+            QMessageBox.warning(self, "Couldn't keep clip", why_not(e, it.path))
+            if not it.path.exists():
+                self.refresh(keep_row=row)
             return None
+        self._names.pop(it.path, None)
         self.win.toast.pop("Saved", f"{hero}  ·  {dst.name}", T.GOOD, 1800)
         self.refresh(keep_row=row)
         self.win.library.dirty = True

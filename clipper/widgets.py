@@ -1174,6 +1174,13 @@ def copy_file_to_clipboard(path: Path) -> bool:
     return now is not None and url in now.urls()
 
 
+def why_not(e: Exception, clip: Path) -> str:
+    """Why something couldn't be done with a clip, in words. A file that's gone has its own, not Windows'."""
+    if store.drive_there(clip) and not clip.exists():
+        return "The clip's file isn't there any more."
+    return str(e)
+
+
 def show_in_folder(path: Path) -> None:
     import subprocess
     subprocess.Popen(["explorer", "/select,", str(path)])

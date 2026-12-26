@@ -632,6 +632,107 @@ def test_joining_survives_a_locked_details_file(lib, win, monkeypatch):
     assert [bool(c.montages) for c in lib.grid.shown()] == [False, True, True, False]
 
 
+# ---- real keys, sent to the window like the keyboard's
+def press(win, k, mod=None, held=0):
+    """held: how many times the key repeats before it's let go."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    to, mod = (QApplication.activeModalWidget() or win).windowHandle(), mod or Qt.NoModifier
+    text = chr(k.value).lower() if 32 <= k.value < 127 else ""
+    for i in range(held + 1):
+        QTest.simulateEvent(to, True, k, mod, text, i > 0, 0)
+        QApplication.processEvents()
+    QTest.simulateEvent(to, False, k, mod, text, False, 0)
+    QApplication.processEvents()
+
+
+@pytest.fixture
+def clip(win, monkeypatch):
+    """The first of two saved clips, open, with the keyboard."""
+    monkeypatch.setattr(win.toast, "pop", lambda *a: None)
+    win.activateWindow()
+    win.library.grid.watch(0)
+    page = win.library.clip
+    assert wait(lambda: page.player.slider.max > 3000 and QApplication.activeWindow() is win)
+    page.setFocus()
+    return page
+
+
+def test_library_shows_clips_that_montage_read_first(win):
+    from PySide6.QtCore import Qt
+    win.activateWindow()
+    assert wait(win.isActiveWindow) and len(names(win.library)) == 2
+    win._go(2)
+    add(win, "kept")
+    win.library.dirty = True
+    win.library.clips()  # Montage lists them, and nothing looks changed any more
+    press(win, Qt.Key_2, Qt.ControlModifier)
+    assert win.pages.currentWidget() is win.library
+    assert "kept" in names(win.library)
+
+
+def test_full_screen_keys_never_reach_what_is_hidden(clip, win):
+    from PySide6.QtCore import Qt
+    before = clip.current().path
+    press(win, Qt.Key_F)
+    assert win.is_full
+    for k in (Qt.Key_F2, Qt.Key_X, Qt.Key_T, Qt.Key_X, Qt.Key_N, Qt.Key_X, Qt.Key_H):
+        press(win, k)
+        assert clip.hasFocus() and not clip.hero.view().isVisible()
+    press(win, Qt.Key_Return)
+    press(win, Qt.Key_Escape)
+    assert not win.is_full and clip.current().path == before and before.exists()
+    assert clip.name.text() == clip.current().title and not clip.details.tags and not clip.details.note.toPlainText()
+
+
+def test_arrows_save_the_name_you_are_typing(clip, win):
+    from PySide6.QtCore import Qt
+    first = clip.current().path
+    press(win, Qt.Key_F2)
+    for k in (Qt.Key_A, Qt.Key_C, Qt.Key_E):
+        press(win, k)
+    assert clip.name.text() == "ace"
+    press(win, Qt.Key_Down)
+    assert clip.i == 1 and not first.exists() and first.with_name("ace.mp4").exists()
+    press(win, Qt.Key_Up)
+    assert clip.i == 0 and clip.current().title == "ace"
+
+
+def test_holding_escape_takes_one_step(clip, win):
+    from PySide6.QtCore import Qt
+    press(win, Qt.Key_A)
+    press(win, Qt.Key_F)
+    press(win, Qt.Key_Escape, held=6)
+    assert not win.is_full and clip.player.slider.has_trim() and win.library.currentIndex() == 2
+    press(win, Qt.Key_Escape, held=6)
+    assert not clip.player.slider.has_trim() and win.library.currentIndex() == 2
+    press(win, Qt.Key_Escape)
+    assert win.library.currentIndex() == 1
+
+
+def test_undo_on_the_clip_page_puts_the_clip_back_in_line(clip, win):
+    from PySide6.QtCore import Qt
+    order = [c.path for c in clip.items]
+    press(win, Qt.Key_Delete)
+    assert clip.pos.text() == "1 of 1"
+    press(win, Qt.Key_Z, Qt.ControlModifier)
+    assert [c.path for c in clip.items] == order and clip.pos.text() == "2 of 2"  # you stay where you are
+    press(win, Qt.Key_Up)
+    assert clip.current().path == order[0] and clip.pos.text() == "1 of 2"
+
+
+def test_renaming_a_clip_whose_file_is_gone(clip, win, monkeypatch):
+    from PySide6.QtCore import Qt
+    said = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: said.append(a[2]))
+    clip.player.release()
+    clip.current().path.unlink()
+    press(win, Qt.Key_F2)
+    press(win, Qt.Key_A)
+    press(win, Qt.Key_Return)
+    assert said == ["The clip's file isn't there any more."]
+
+
 def test_filtering_300_clips_is_quick(lib, win):
     for i in range(300):
         add(win, f"n{i:03}", "Genji" if i % 2 else "Ana", i / 10, tags=["clutch"] * (i % 3 == 0), note="n" * 300)
