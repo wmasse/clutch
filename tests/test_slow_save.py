@@ -1,5 +1,7 @@
 """Saving takes seconds. What ends meanwhile isn't in that clip, and nothing is saved twice because of the wait."""
 import copy
+import threading
+import time
 import queue
 from types import SimpleNamespace
 
@@ -115,3 +117,72 @@ def test_the_moment_noted_is_right_before_obs_is_asked(clock, tmp_path, monkeypa
     monkeypatch.setattr(recorder, "_about", lambda *a, **k: {})
     r.save(play(clock.now), "Mei")
     assert [r.asked_at] == asked == [1003.0]
+
+
+# ---------------------------------------------------------------- quitting, with the real threads
+@pytest.fixture
+def running(tmp_path, monkeypatch):
+    """A runner that watches (but sees nothing) and whose recorder waits for `go` before a clip is there."""
+    from clipper import winutil
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(winutil, "foreground_process_name", lambda: "")
+    s = copy.deepcopy(settings.DEFAULTS)
+    s["recorder"].update(review_dir=str(tmp_path / "Review"), save_dir=str(tmp_path / "Saved"), backend="none")
+
+    class Rec:
+        go, saved, closed, begun = threading.Event(), [], [], threading.Event()
+
+        def save(self, req, hero):
+            self.begun.set()
+            assert self.go.wait(10) and not self.closed, "the connection was closed under it"
+            self.saved.append(req)
+            return tmp_path / "clip.mp4"
+
+        def close(self):
+            self.closed.append(1)
+    rec, events = Rec(), []
+    monkeypatch.setattr(recorder, "make_recorder", lambda cfg: rec)
+    r = engine.LiveRunner(s, lambda kind, d: events.append((kind, d)))
+    monkeypatch.setattr(r, "_hero_from_clip", lambda p: "")
+    r.start()
+    for _ in range(500):
+        if r._saver:
+            break
+        time.sleep(0.01)
+    yield SimpleNamespace(r=r, rec=rec, events=events)
+    rec.go.set()
+    r.stop()
+    assert r.finish_saves(5)
+
+
+@pytest.mark.parametrize("stop_first", [False, True])
+def test_quitting_waits_for_the_clip(running, stop_first):
+    r, rec = running.r, running.rec
+    r.clip_now()
+    assert rec.begun.wait(5)
+    r._saves.put(play(time.monotonic() + 1))  # another play is waiting its turn
+    if stop_first:
+        began = time.monotonic()
+        r.stop()  # what saving settings does, on the UI thread: it doesn't wait for the clip
+        assert time.monotonic() - began < 3
+    assert not r.finish_saves(0.8) and not rec.closed
+    rec.go.set()
+    assert r.finish_saves(5) and len(rec.saved) == 2 and rec.closed == [1]
+    assert r.finish_saves(0) and not [e for e in running.events if e[0] == "error"]
+
+
+@pytest.mark.parametrize("kills, clips", [(3, 1), (1, 0)])
+def test_quitting_in_the_middle_of_a_play(running, kills, clips):
+    r, rec = running.r, running.rec
+    rec.go.set()
+    now = time.monotonic()
+    for i in range(kills):
+        r.engine.combo.add_kill(now - 0.1 * i)
+    r.engine.combo.tick(now)
+    assert r.finish_saves(5)
+    assert [q.kills for q in rec.saved] == [3] * clips
+
+
+def test_nothing_to_wait_for(tmp_path):
+    s = copy.deepcopy(settings.DEFAULTS)
+    assert engine.LiveRunner(s, lambda *a: None).finish_saves(0)

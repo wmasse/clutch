@@ -294,6 +294,10 @@ class Engine:
             self.stats["clips"] += 1
         return req
 
+    def finish(self, t: float) -> Optional[ClipRequest]:
+        """CLUTCH is closing: the play that is still going on, if it already makes a clip."""
+        return self.tick_idle(t + 60)  # as if nothing more happened
+
     def debug_scores(self) -> dict:
         out = {"kill_banner": round(self.bars.last_best, 2)}
         if self.hs:
@@ -328,6 +332,7 @@ class LiveRunner:
         self.paused = False
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._saver: Optional[threading.Thread] = None
         self._saves: "queue.Queue[Optional[ClipRequest]]" = queue.Queue()
         self.engine: Optional[Engine] = None
         self.recorder = None
@@ -347,11 +352,32 @@ class LiveRunner:
         self._thread.start()
 
     def stop(self) -> None:
+        """Stop watching. A clip that is being saved goes on in the background: see finish_saves."""
         self._stop.set()
-        self._saves.put(None)
         self.session.stop()
-        if self._thread:
-            self._thread.join(timeout=5)
+        self._watching_over(5)
+
+    def finish_saves(self, timeout: float) -> bool:
+        """For quitting: stop watching, and wait until every clip that was asked for is in Review, a play that was
+        still going on included. False if that takes longer than `timeout` seconds; call it again to wait on.
+        Works before or after stop(), from any thread."""
+        self._stop.set()
+        until = time.monotonic() + timeout
+        if not self._watching_over(timeout):
+            return False
+        if self._saver:
+            self._saver.join(max(0.0, until - time.monotonic()))
+            return not self._saver.is_alive()
+        return True
+
+    def _watching_over(self, timeout: float) -> bool:
+        if not self._thread:
+            return True
+        self._thread.join(max(0.0, timeout))
+        if self._thread.is_alive():
+            return False
+        self._saves.put(None)  # nothing can ask for a clip any more, so the saving ends after the last one
+        return True
 
     def clip_now(self) -> None:
         now = time.monotonic()
@@ -388,6 +414,14 @@ class LiveRunner:
         self._reload_heroes.set()
 
     # ---- threads --------------------------------------------------------
+    def _save_all(self) -> None:
+        """Only this thread closes the recorder: it may still be saving when the watching has stopped."""
+        try:
+            self._save_worker()
+        finally:
+            if self.recorder:
+                self.recorder.close()
+
     def _save_worker(self) -> None:
         from .combo import SaveGate
         last_health = ""
@@ -563,7 +597,8 @@ class LiveRunner:
             self.recorder = None
             self.emit("recorder", {"ok": False, "msg": str(e)})
 
-        threading.Thread(target=self._save_worker, name="clipper-save", daemon=True).start()
+        self._saver = threading.Thread(target=self._save_all, name="clipper-save", daemon=True)
+        self._saver.start()
 
         import mss
         g = self.s["general"]
@@ -604,8 +639,8 @@ class LiveRunner:
                     # idle states poll slowly: no point burning cycles while you're in menus / alt-tabbed
                     wait = period if state == "watching" else 0.5
                     self._stop.wait(max(0.0, wait - (time.monotonic() - t0)))
+            req = self.engine.finish(time.monotonic())
+            if req:
+                self._saves.put(req)
         except Exception:  # noqa: BLE001
             self.emit("error", {"msg": "Capture crashed:\n" + traceback.format_exc(), "fatal": True})
-        finally:
-            if self.recorder:
-                self.recorder.close()
