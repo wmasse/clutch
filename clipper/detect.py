@@ -1,8 +1,10 @@
 """Screen-reading detection: template watchers, count-rise detection, hero fingerprinting."""
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -10,6 +12,9 @@ from typing import Optional
 import cv2
 import numpy as np
 
+from .settings import write_bytes
+
+log = logging.getLogger("clutch.detect")
 _QUIET = 0x08004000 if sys.platform == "win32" else 0  # no console window, below-normal priority
 
 
@@ -26,11 +31,30 @@ def imread(path, flags=cv2.IMREAD_COLOR) -> Optional[np.ndarray]:
 
 
 def imwrite(path, img: np.ndarray, params=None) -> bool:
-    """cv2.imwrite that works with accented paths on Windows."""
+    """cv2.imwrite that works with accented paths on Windows, and never leaves half a picture behind."""
     ok, buf = cv2.imencode(Path(path).suffix or ".png", img, params or [])
     if ok:
-        buf.tofile(str(path))
+        write_bytes(Path(path), buf.tobytes())
     return bool(ok)
+
+
+def whole_png(path) -> bool:
+    """False for a PNG that was cut short or damaged. cv2 opens many of those, with the rest left black."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return False
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return False
+    at = 8
+    while at + 12 <= len(data):
+        n, kind = int.from_bytes(data[at:at + 4], "big"), data[at + 4:at + 8]
+        if zlib.crc32(data[at + 4:at + 8 + n]) != int.from_bytes(data[at + 8 + n:at + 12 + n], "big"):
+            return False
+        if kind == b"IEND":
+            return True
+        at += 12 + n
+    return False
 
 
 def frac_to_px(region, w: int, h: int) -> tuple[int, int, int, int]:
@@ -305,10 +329,15 @@ class HeroDetector:
         fix_garbled_names(self.folder)
         real = {safe_name(n): n for names in all_heroes().values() for n in names}  # "Soldier 76" -> "Soldier: 76"
         for p in self.folder.glob("*.png"):
-            img = imread(p, cv2.IMREAD_GRAYSCALE)
-            if img is None:
+            try:
+                img = imread(p, cv2.IMREAD_GRAYSCALE) if whole_png(p) else None
+                if img is None:
+                    raise ValueError("cut short or damaged")
+                parts = self.icons(img)
+            except (cv2.error, ValueError) as e:
+                log.warning("skipped the picture of %s, teach this hero again: %s", p.stem, e)
+                self.unusable.append(real.get(p.stem, p.stem))
                 continue
-            parts = self.icons(img)
             if parts:
                 self.prints[real.get(p.stem, p.stem)] = parts
             else:
