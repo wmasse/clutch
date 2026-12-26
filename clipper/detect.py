@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
+import time
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,15 @@ from .settings import write_bytes
 
 log = logging.getLogger("clutch.detect")
 _QUIET = 0x08004000 if sys.platform == "win32" else 0  # no console window, below-normal priority
+
+
+class Interrupted(Exception):
+    """A scan was told to stop before it was done."""
+
+
+def _check(stop) -> None:
+    if stop and stop():
+        raise Interrupted()
 
 
 ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets"
@@ -422,32 +432,51 @@ class HeroDetector:
         best = max(total, key=total.get)
         return best if total[best] >= cls.NEEDED and total[best] > 0.6 * sum(total.values()) else None
 
-    def identify_clip(self, video, samples: int = 14) -> Optional[str]:
-        """Work out the hero from a recorded clip. May run while you play, so it stays on one processor core."""
+    def identify_clip(self, video, samples: int = 14, stop=None) -> Optional[str]:
+        """Work out the hero from a recorded clip, on one processor core. stop() is asked a few times a second;
+        when it says yes, this raises Interrupted."""
+        votes = []
         try:
-            votes = [self.look(g)[0::2] for g in self._keyframes(video)]
+            for g in self._keyframes(video, stop):
+                votes.append(self.look(g)[0::2])
+                _check(stop)
         except (OSError, subprocess.SubprocessError):
             votes = []
-        return self.verdict(votes) or self._search_clip(video, samples)
+        return self.verdict(votes) or self._search_clip(video, samples, stop)
 
-    def _keyframes(self, video) -> np.ndarray:
+    def _keyframes(self, video, stop=None) -> np.ndarray:
         """The hero area from the frames that are stored whole, which are the quick ones to read."""
         from .editing import ffmpeg_exe
         x0, y0, x1, y1 = self.region
         w, h = self.W, self.H
-        out = subprocess.run(
+        p = subprocess.Popen(
             [ffmpeg_exe(), "-v", "error", "-nostdin", "-threads", "1", "-skip_frame", "nokey", "-i", str(video), "-an",
              "-vf", f"crop=iw*{x1 - x0:.6f}:ih*{y1 - y0:.6f}:iw*{x0:.6f}:ih*{y0:.6f},scale={w}:{h}:flags=area,format=gray",
              "-fps_mode", "passthrough", "-f", "rawvideo", "-"],
-            capture_output=True, timeout=60, creationflags=_QUIET).stdout
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=_QUIET)
+        end = time.monotonic() + 60
+        try:
+            while True:
+                try:
+                    out = p.communicate(timeout=0.3)[0]
+                    break
+                except subprocess.TimeoutExpired:
+                    _check(stop)
+                    if time.monotonic() > end:
+                        raise
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.communicate()  # it lets go of the clip
         return np.frombuffer(out[:len(out) // (w * h) * w * h], np.uint8).reshape(-1, h, w)
 
-    def _search_clip(self, video, samples: int) -> Optional[str]:
+    def _search_clip(self, video, samples: int, stop=None) -> Optional[str]:
         cap = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, 1])
         votes = []
         try:
             n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             for f in np.linspace(0.97, 0.05, samples) if n > 0 else ():  # the play is near the end
+                _check(stop)
                 cap.set(cv2.CAP_PROP_POS_FRAMES, int(n * f))
                 ok, frame = cap.read()
                 if ok:

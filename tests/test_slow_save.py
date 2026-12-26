@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from clipper import engine, recorder, settings
-from clipper.combo import ClipRequest
+from clipper.combo import ClipRequest, SaveGate
 
 
 class Clock:
@@ -38,7 +38,6 @@ def saver(clock, tmp_path, monkeypatch):
     events = []
     r = engine.LiveRunner(s, lambda kind, d: events.append((kind, d)))
     monkeypatch.setattr(r.session, "sync", lambda: None)
-    monkeypatch.setattr(r, "_hero_from_clip", lambda p: "")
 
     def run(first, takes, during):
         saved = []
@@ -84,7 +83,25 @@ def test_play_already_in_the_file_is_not_saved_again(saver, clock):
 
 @pytest.mark.parametrize("takes", [0.4, 6, 14])
 def test_clip_key_right_after_an_auto_clip(saver, clock, takes):
-    assert len(saver(play(clock.now - 3), takes, saver.runner.clip_now)) == 1
+    pressed = clock.now + 1  # it waits until the first clip is done
+    key = ClipRequest(start=pressed, end=pressed, kills=0, headshots=0, score=0.0, manual=True)
+    assert len(saver(play(clock.now - 3), takes, lambda: saver.runner._saves.put(key))) == 1
+
+
+def test_clip_key_for_something_after_the_last_clip(saver, clock):
+    """What happened in those 3 seconds isn't in the clip before."""
+    assert len(saver(play(clock.now - 3), 6, saver.runner.clip_now)) == 2
+
+
+def test_gate_for_a_held_key():
+    g = SaveGate()
+    press = lambda t: g.check(ClipRequest(start=t, end=t, kills=0, headshots=0, score=0.0, manual=True), t)
+    g.mark_saved(100)
+    assert press(99) and press(101)  # asked before that save, and right after it
+    assert not press(102.5)
+    g.mark_saved(102.5)
+    assert all(press(102.5 + i / 30) for i in range(1, 300))  # held for 10 s: one clip
+    assert not press(114)  # let go, and pressed again
 
 
 @pytest.mark.parametrize("takes", [0.4, 6, 14])
@@ -143,7 +160,6 @@ def running(tmp_path, monkeypatch):
     rec, events = Rec(), []
     monkeypatch.setattr(recorder, "make_recorder", lambda cfg: rec)
     r = engine.LiveRunner(s, lambda kind, d: events.append((kind, d)))
-    monkeypatch.setattr(r, "_hero_from_clip", lambda p: "")
     r.start()
     for _ in range(500):
         if r._saver:

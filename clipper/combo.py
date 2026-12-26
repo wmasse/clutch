@@ -182,14 +182,17 @@ class SaveGate:
     after a manual save. Times are on the same clock as the kills (time.monotonic()).
     """
 
-    def __init__(self, manual_gap: float = 8.0):
-        self.manual_gap = manual_gap
-        self.last_save = float("-inf")
+    HELD = 0.7  # a key that is held down repeats faster than this
+
+    def __init__(self, manual_gap: float = 2.0):
+        self.manual_gap = manual_gap  # longer, and a kill since that save would be lost
+        self.last_save = self.last_no = float("-inf")
 
     def check(self, req: ClipRequest, now: float) -> str:
         """'' if this request should be saved, else why not."""
         if req.manual:
-            if now - self.last_save < self.manual_gap:
+            if now - self.last_save <= self.manual_gap or now - self.last_no < self.HELD:
+                self.last_no = now
                 return "Already saved: that moment is in the clip you just saved."
         elif req.end <= self.last_save:
             return "Already saved: this combo is in the clip you just saved."

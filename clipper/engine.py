@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import sys
 import threading
 import time
 import traceback
@@ -19,7 +20,7 @@ import numpy as np
 
 from . import ultkill
 from .combo import STREAK_GAP, ClipRequest, ComboTracker
-from .detect import HeroDetector, KillBarCounter, KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px
+from .detect import HeroDetector, Interrupted, KillBarCounter, KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px
 from .envkill import EnvKillWatcher
 from .hero_profiles import ProfileWatcher
 from .killfeed import KillFeed
@@ -324,6 +325,32 @@ def teach_hero_from_screen(settings: dict, hero: str) -> str:
     return str(hd.learn(hero, img))
 
 
+def _low_priority() -> None:
+    """This thread only gets the time nobody else wants."""
+    if sys.platform == "win32":
+        import ctypes
+        k = ctypes.WinDLL("kernel32")
+        k.GetCurrentThread.restype = ctypes.c_void_p
+        k.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        k.SetThreadPriority(k.GetCurrentThread(), -2)
+
+
+def _name_clip(path: Path, hero: str) -> bool:
+    """Write down what the hero scan found ("" = nothing). False if the clip was moved, kept or deleted meanwhile,
+    or has a hero by now: then nothing is written."""
+    from .recorder import write_sidecar
+    from .store import details
+    try:
+        with open(path, "rb"):  # while it's open Windows won't let it be moved, so its details can't be left behind
+            meta = details(path, {})
+            if meta.get("hero", "Unknown") != "Unknown":
+                return False
+            write_sidecar(path, {**meta, "hero": hero or "Unknown", "hero_scanned": HERO_SCAN})
+            return True
+    except FileNotFoundError:
+        return False
+
+
 class LiveRunner:
     """Background thread: grab regions -> engine -> recorder. Talks to the UI only via emit()."""
 
@@ -334,6 +361,7 @@ class LiveRunner:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._saver: Optional[threading.Thread] = None
+        self._scan = threading.Event()  # a clip in Review has no hero yet
         self._saves: "queue.Queue[Optional[ClipRequest]]" = queue.Queue()
         self.engine: Optional[Engine] = None
         self.recorder = None
@@ -375,10 +403,7 @@ class LiveRunner:
         if not self._thread:
             return True
         self._thread.join(max(0.0, timeout))
-        if self._thread.is_alive():
-            return False
-        self._saves.put(None)  # nothing can ask for a clip any more, so the saving ends after the last one
-        return True
+        return not self._thread.is_alive()
 
     def clip_now(self) -> None:
         now = time.monotonic()
@@ -428,7 +453,6 @@ class LiveRunner:
         last_health = ""
         gate, last_skip_note = SaveGate(), float("-inf")
         self.session.sync()  # CLUTCH was closed during a recording: carry on with it, or finish it
-        self._relabel_unknown()
         while True:
             try:
                 req = self._saves.get(timeout=15)
@@ -461,37 +485,62 @@ class LiveRunner:
                     gate.mark_saved(asked)  # not now: a play that ended while OBS was writing isn't in this clip
                     self.session.clip(asked, buf)
                     if hero == "Unknown":
-                        hero = self._hero_from_clip(Path(path)) or hero
+                        self._scan.set()
                 self.emit("clip", {"req": req, "hero": hero, "path": str(path) if path else ""})
             except Exception as e:  # noqa: BLE001
                 self.emit("error", {"msg": f"Saving clip failed: {e}"})
 
-    def _hero_from_clip(self, path: Path) -> str:
-        """The live scan didn't know the hero: look at the recording itself and tag the clip."""
-        from .recorder import write_sidecar
-        from .store import details
-        try:
-            if not self.engine or not self.engine.hero_det.prints:
-                return ""
-            name = self.engine.hero_det.identify_clip(path) or ""
-            if path.exists():  # you may have kept or binned it meanwhile
-                write_sidecar(path, {**details(path, {}), "hero": name or "Unknown", "hero_scanned": HERO_SCAN})
-            return name
-        except Exception as e:  # noqa: BLE001
-            print(f"hero scan of {path.name} failed: {e}")
-            return ""
+    # ---- naming the hero afterwards --------------------------------------
+    SCAN_WAIT = 5.0  # seconds between looks at whether you're still playing; only while a clip has no hero
 
-    def _relabel_unknown(self) -> None:
-        """Once per clip: name the hero on review clips an earlier scan left as Unknown."""
+    def _scan_worker(self) -> None:
+        """The live scan didn't always know the hero: look at those clips themselves. That takes seconds for each,
+        so it has its own thread, and it waits while you play."""
+        _low_priority()
+        self._scan.set()  # clips an earlier version, or an evening that ended early, left as Unknown
+        failed: set[Path] = set()
+        while True:
+            self._scan.wait()
+            while not self._stop.is_set() and self._playing():
+                self._stop.wait(self.SCAN_WAIT)
+            if self._stop.is_set():
+                return
+            self._scan.clear()
+            try:
+                self._name_heroes(failed)
+            except Interrupted:  # you're playing again, or CLUTCH closes
+                self._scan.set()
+            except Exception:  # noqa: BLE001 - the clips are fine without
+                log.exception("looking for heroes in clips")
+
+    def _playing(self) -> bool:
+        from .winutil import foreground_process_name
+        return foreground_process_name().lower() in {p.lower() for p in self.s["general"]["process_names"]}
+
+    def _busy(self) -> bool:
+        return self._stop.is_set() or self._playing()
+
+    def _name_heroes(self, failed: set) -> None:
+        """Once per clip in Review. Raises Interrupted when there's something better to do."""
         from .store import ClipStore
-        fixed = 0
+        if not self.engine or not self.engine.hero_det.prints:
+            return
         for it in ClipStore(self.s).review_clips():
-            if self._stop.is_set() or not self._saves.empty():
-                break  # saving a new clip comes first; the rest wait for the next start
-            if it.hero == "Unknown" and it.meta.get("hero_scanned") != HERO_SCAN:
-                fixed += bool(self._hero_from_clip(it.path))
-        if fixed:
-            self.emit("relabeled", {"count": fixed})
+            if it.hero != "Unknown" or it.meta.get("hero_scanned") == HERO_SCAN or it.path in failed:
+                continue
+            if self._busy():
+                raise Interrupted()
+            try:
+                hero = self.engine.hero_det.identify_clip(it.path, stop=self._busy) or ""
+                named = _name_clip(it.path, hero)
+            except Interrupted:
+                raise
+            except Exception as e:  # noqa: BLE001
+                log.warning("hero scan of %s: %s", it.path.name, e)
+                failed.add(it.path)  # not again until CLUTCH restarts
+                continue
+            if named and hero:
+                self.emit("relabeled", {"count": 1, "clips": [{"path": str(it.path), "hero": hero}]})
 
     def _obs_autolaunch(self) -> bool:
         rc = self.s["recorder"]
@@ -608,6 +657,16 @@ class LiveRunner:
         return problem
 
     def _run(self) -> None:
+        self._saver = None
+        try:
+            self._connect_and_watch()
+        finally:  # also when it's stopped while still connecting
+            self._saves.put(None)  # nothing can ask for a clip any more, so the saving ends after the last one
+            self._scan.set()
+            if not self._saver and self.recorder:
+                self.recorder.close()
+
+    def _connect_and_watch(self) -> None:
         try:
             self.engine = Engine(self.s, self.emit)
             self.engine.snapshots = getattr(self, "_snapshots", False)
@@ -623,6 +682,7 @@ class LiveRunner:
 
         self._saver = threading.Thread(target=self._save_all, name="clipper-save", daemon=True)
         self._saver.start()
+        threading.Thread(target=self._scan_worker, name="clipper-heroes", daemon=True).start()
 
         try:
             self._watch()

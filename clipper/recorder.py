@@ -202,6 +202,8 @@ class OBSRecorder:
 
     def _connect(self) -> None:
         import obsws_python as obs
+        # it logs a whole traceback each time OBS isn't there, and the password at INFO; we say what's wrong ourselves
+        logging.getLogger("obsws_python").setLevel(logging.CRITICAL)
         try:
             self.cl = obs.ReqClient(host=self.cfg["obs_host"], port=int(self.cfg["obs_port"]),
                                     password=self.cfg["obs_password"] or None, timeout=4)
