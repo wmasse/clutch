@@ -27,6 +27,7 @@ class Line:
     final_blow: bool = False      # counted
     x: int | None = None          # where your name starts (720p)
     hits: int = 1                 # frames it was seen in
+    back: float = 0.0             # when it was last seen again after being out of sight
     solo: bool = False            # may count without a banner
     banner: bool = False          # a banner confirmed it
     kill: object = field(default=None, repr=False)
@@ -50,6 +51,8 @@ class KillFeed:
     PAIR = 1.5                 # a banner and its feed line appear within this many seconds
     SOLO_HITS, SOLO_AGE = 5, 0.35  # a line this steady counts without a banner
     DEATH_HITS = 4             # frames your name has to be on the victim's side
+    DEAD = 3                   # while you wait to respawn the whole list sits this many lines lower
+    BLINK = 0.1                # not seen for longer than this: it was out of sight
     BREAK = 1.5                # not looking for this long (paused, alt-tabbed): what's there may be old
 
     def __init__(self, name_png: Path, region):
@@ -65,7 +68,7 @@ class KillFeed:
         self._watching_since = 0.0
         self._banners: list[float] = []
         self._died = 0            # frames in a row with you as the victim
-        self._death_at = float("-inf")
+        self._death_at = self._death_born = float("-inf")
         self.unmatched = 0        # banners in a row without one of your lines
 
     @property
@@ -139,14 +142,19 @@ class KillFeed:
 
     def _alive(self, ln: Line, t: float) -> bool:
         """Could this line still be on screen (or just hidden by something bright)?"""
-        if t - ln.born >= self.LIFE:
-            return t - ln.seen <= 0.3
-        return ln.x is not None or t - ln.seen <= self.LOST
+        if ln.x is None:
+            return t - ln.seen <= (0.3 if t - ln.born >= self.LIFE else self.LOST)
+        if t - ln.born < self.GONE:
+            return True
+        # Too old to be the same line. If it went out of sight as it faded, what's here now is another kill
+        # with a victim's name just as long; if it never did, it isn't a feed line at all.
+        return t - ln.seen <= 0.3 and ln.back < ln.born + self.LIFE
 
     def update(self, slots: list[int], banners: int, t: float) -> list[Line]:
         """Feed it this frame's lines and new banners; returns the lines that are new final blows."""
         if self._last_t is None or t - self._last_t > self.BREAK:
             self._watching_since = t
+        blink = max(self.BLINK, 1.5 * (t - (self._last_t or t)))  # missing one frame isn't being out of sight
         self._last_t = t
         xs = {s: self._name_x.get(s) for s in slots}
         cand = {}
@@ -156,7 +164,8 @@ class KillFeed:
         self._cand = cand
 
         self.lines = [ln for ln in self.lines if self._alive(ln, t)]
-        shift = max(range(6), key=lambda k: (self._fit(slots, k, t), -k))
+        was = {id(ln): ln.slot for ln in self.lines}
+        shift = max((0, 1, 2, 3, 4, 5, -self.DEAD), key=lambda k: self._fit(slots, k, t))  # the first of equals
         here: dict[int, Line] = {}
         if self._fit(slots, shift, t) > 0:
             for ln in self.lines:
@@ -165,12 +174,14 @@ class KillFeed:
                     here[ln.slot] = ln
         for s in slots:  # a line that was hidden while others came in: find it again by its name's place
             if s not in here and xs[s] is not None:
-                old = [ln for ln in self.lines if ln.x is not None and ln.slot <= s and self._same(ln.x, xs[s])
+                old = [ln for ln in self.lines if ln.x is not None and was[id(ln)] <= s and self._same(ln.x, xs[s])
                        and all(ln is not h for h in here.values())]
                 if old:
                     here[s] = max(old, key=lambda ln: ln.slot)
                     here[s].slot = s
         for s, ln in here.items():
+            if t - ln.seen > blink:
+                ln.back = t
             ln.seen = t
             ln.hits += 1
             if ln.x is None:
@@ -201,8 +212,10 @@ class KillFeed:
         """True once when the feed says you died. The line stays up 7.5 s, longer than a respawn takes."""
         if self._died < self.DEATH_HITS:
             return False
-        new = t - self._death_at > 2.0
+        new = t - self._death_at > 2.0 and t - self._death_born > self.GONE  # not the same line, hidden for a while
         self._death_at = t
+        if new:
+            self._death_born = t
         return new
 
     @staticmethod
