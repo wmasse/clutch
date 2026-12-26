@@ -12,7 +12,8 @@ function Get-Size($dir) {
 
 New-Item -ItemType Directory -Force $App | Out-Null
 $in = "$App\_new"
-$aside = "$Previous-$(Get-Date -Format yyyyMMdd-HHmmss)"
+$aside = "$Previous-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
+if (Test-Path -LiteralPath $aside) { throw "Not installed: $aside already exists. The version you had is still in place." }
 if (Test-Path -LiteralPath $in) { Remove-Item -LiteralPath $in -Recurse -Force }  # from an install that was cut off
 $moves = New-Object System.Collections.ArrayList
 function Move-Noted($from, $to) {
@@ -29,9 +30,9 @@ try {
         if (Test-Path -LiteralPath $from) {
             $done = $false
             foreach ($try in 1..5) {  # a virus scanner may hold a file for a moment
-                try { Move-Noted $from "$aside\$part"; $done = $true; break } catch { Start-Sleep -Milliseconds 400 }
+                try { Move-Noted $from "$aside\$part"; $done = $true; break } catch { $last = $_; Start-Sleep -Milliseconds 400 }
             }
-            if (-not $done) { throw "$part is in use by another program" }
+            if (-not $done) { throw "$part could not be moved, probably because another program is using it ($($last.Exception.Message))" }
         }
         Move-Noted "$in\$part" $from
     }
@@ -41,7 +42,8 @@ try {
         $from, $to = $moves[$i]
         if (Test-Path -LiteralPath $to -PathType Container) { [IO.Directory]::Move($to, $from) } else { [IO.File]::Move($to, $from) }
     }
-    foreach ($d in $in, $aside) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
+    Remove-Item -LiteralPath $in -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $aside) { try { [IO.Directory]::Delete($aside, $false) } catch { } }  # only when it's empty
     throw "Not installed: $why. The version you had is still in place."
 }
 Remove-Item -LiteralPath $in -Recurse -Force -ErrorAction SilentlyContinue
