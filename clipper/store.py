@@ -4,17 +4,18 @@ from __future__ import annotations
 import errno
 import hashlib
 import os
-import json
 import shutil
+import sys
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
 from .detect import safe_name
-from .recorder import read_sidecar, write_sidecar
-from .settings import DATA_DIR
+from .recorder import read_sidecar
+from .settings import DATA_DIR, Damaged, read_json, set_aside, write_json
 
 VIDEO_EXT = {".mp4", ".mkv", ".mov", ".flv", ".webm"}
 THUMBS = DATA_DIR / "thumbs"
@@ -46,15 +47,32 @@ class ClipItem:
     def when(self) -> datetime:
         try:
             return datetime.fromisoformat(self.meta["captured_at"])
-        except (KeyError, ValueError):
-            return datetime.fromtimestamp(self.path.stat().st_mtime)
+        except (KeyError, TypeError, ValueError):
+            return datetime.fromtimestamp(_mtime(self.path))
 
 
 def _videos(folder: Path, recursive: bool = False) -> list[Path]:
-    if not folder.exists():
-        return []
-    it = folder.rglob("*") if recursive else folder.glob("*")
-    return [p for p in it if p.suffix.lower() in VIDEO_EXT and p.is_file()]
+    out = []
+    try:
+        for p in folder.rglob("*") if recursive else folder.glob("*"):
+            if p.suffix.lower() in VIDEO_EXT and p.is_file():
+                out.append(p)
+    except OSError:
+        pass  # the drive went away meanwhile: what was found so far
+    return out
+
+
+def _mtime(p: Path) -> float:
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0  # it went away while the list was being made
+
+
+def _age(p: Path) -> float:
+    """Seconds since anything happened to this file."""
+    s = p.stat()
+    return time.time() - max(s.st_mtime, s.st_ctime)
 
 
 def move_file(src: Path, dst: Path) -> None:
@@ -66,13 +84,35 @@ def move_file(src: Path, dst: Path) -> None:
     except OSError as e:
         if getattr(e, "winerror", None) != 17 and e.errno != errno.EXDEV:  # 17: another drive
             raise
+    part = dst.with_name(f"{dst.name}.moving")  # not a video name: half a copy never looks like a clip
     try:
-        shutil.copy2(src, dst)
+        shutil.copy2(src, part)
+        with open(part, "rb+") as f:
+            os.fsync(f.fileno())  # really on the other drive before the original goes
+        if part.stat().st_size != src.stat().st_size:
+            raise OSError(errno.EIO, "The copy isn't complete", str(dst))
+        os.rename(part, dst)
+    except OSError:
+        _drop(part)
+        raise
+    try:
         src.unlink()
     except OSError:
         if src.exists():
             dst.unlink(missing_ok=True)
         raise
+
+
+# ---- names -----------------------------------------------------------------------------
+RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$", *(f"{d}{n}" for d in ("com", "lpt") for n in "0123456789¹²³")}
+
+
+def fit_name(stem: str, folder: Path) -> str:
+    """A name Windows takes in this folder: no device names, no dot or space at the end, not too long."""
+    room = max(12, min(120, 238 - len(str(folder))))  # 260 for the whole path, less the file type and " (12)"
+    stem = stem[:room].rstrip(". ") or "Clip"
+    head, dot, rest = stem.partition(".")
+    return f"{head.rstrip()}_{dot}{rest}" if head.strip().lower() in RESERVED else stem
 
 
 def free_path(folder: Path, stem: str, suffix: str, mine: Optional[Path] = None) -> Path:
@@ -82,11 +122,54 @@ def free_path(folder: Path, stem: str, suffix: str, mine: Optional[Path] = None)
         if mine and p.stem.lower() == mine.stem.lower() and p.parent == mine.parent:
             return False
         return any(p.with_name(f"{p.name[:-len(suffix)]}{x}").exists() for x in (*VIDEO_EXT, suffix, ".json"))
+    stem = fit_name(stem, folder)
     dst, n = folder / f"{stem}{suffix}", 1
     while taken(dst):
         dst = folder / f"{stem} ({n}){suffix}"
         n += 1
     return dst
+
+
+# ---- drives ----------------------------------------------------------------------------
+def drive_there(path: Path) -> bool:
+    try:
+        return not path.anchor or os.path.exists(path.anchor)
+    except OSError:
+        return False
+
+
+class DriveAway(OSError):
+    """The clip isn't gone: the drive it's on isn't connected."""
+
+    def __init__(self, path: Path):
+        super().__init__(errno.ENODEV, "Drive not connected", str(path))
+        self.drive = path.drive or path.anchor
+
+    def __str__(self) -> str:
+        return f"Drive {self.drive} isn't connected. Connect it and try again."
+
+
+def recycle_room(path: Path) -> int:
+    """The biggest file, in bytes, that Windows puts in the Recycle Bin from this drive. 0: it would delete it for
+    good (USB sticks, network drives, or the bin turned off)."""
+    if sys.platform != "win32":
+        return 1 << 62
+    import ctypes
+    import winreg
+    k = ctypes.windll.kernel32
+    if k.GetDriveTypeW(path.anchor) != 3:  # DRIVE_FIXED
+        return 0
+    name = ctypes.create_unicode_buffer(64)
+    if not k.GetVolumeNameForVolumeMountPointW(path.anchor, name, 64):
+        return 0
+    key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume" + "\\" + name.value[10:].strip("\\")
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as h:
+            if winreg.QueryValueEx(h, "NukeOnDelete")[0]:
+                return 0
+            return int(winreg.QueryValueEx(h, "MaxCapacity")[0]) << 20
+    except (OSError, ValueError, TypeError):
+        return 1 << 62  # never changed on this drive: Windows uses its own defaults
 
 
 def folder_problem(folder: Path) -> str:
@@ -99,10 +182,13 @@ def folder_problem(folder: Path) -> str:
 
 
 def _drop(side: Path) -> None:
-    try:
-        side.unlink(missing_ok=True)
-    except OSError:
-        pass  # held by another program for a moment; free_path won't let a new clip inherit it
+    for wait in (0.02, 0.1, None):
+        try:
+            side.unlink(missing_ok=True)
+            return
+        except OSError:  # held by another program for a moment; free_path won't let a new clip inherit it
+            if wait:
+                time.sleep(wait)
 
 
 def _move_thumb(old: Path, new: Path) -> None:
@@ -110,6 +196,56 @@ def _move_thumb(old: Path, new: Path) -> None:
         os.replace(thumb_path(old), thumb_path(new))
     except OSError:
         pass  # made again when needed
+
+
+def details(path: Path, known: dict) -> dict:
+    """A clip's details. What's on disk beats `known`, the copy in memory: the hero scan and the montage maker
+    write there while a list is open. OSError if they can't be read now: writing would lose them."""
+    side = path.with_suffix(".json")
+    try:
+        return {**known, **read_json(side)}
+    except FileNotFoundError:
+        return dict(known)
+    except Damaged:
+        set_aside(side, move=True)
+        return dict(known)
+
+
+def _relocate(src: Path, dst: Path, meta: dict, anyway: bool = False) -> None:
+    """Move a clip and its details. The details go first, so whenever this is interrupted they're next to the
+    video. `anyway`: with no room for new details, move the clip with the ones it has."""
+    old, new = src.with_suffix(".json"), dst.with_suffix(".json")
+    if src.parent == dst.parent and src.stem.lower() == dst.stem.lower():  # the same details file
+        if src.name != dst.name:
+            os.rename(src, dst)
+            if old.exists():
+                os.rename(old, new)
+            _move_thumb(src, dst)
+        write_json(new, meta)
+        return
+    try:
+        write_json(new, meta, new=True)
+        wrote = True
+    except FileExistsError:
+        raise
+    except OSError:
+        if not anyway:
+            raise
+        wrote = False
+    try:
+        move_file(src, dst)
+    except OSError:
+        if wrote:
+            _drop(new)
+        raise
+    if wrote:
+        _drop(old)
+    else:
+        try:
+            os.rename(old, new)
+        except OSError:
+            pass  # none, or on another drive: it stays where it was
+    _move_thumb(src, dst)
 
 
 class InUse(OSError):
@@ -128,47 +264,66 @@ class ClipStore:
     def _free(self, path: Path) -> None:
         if path in self.in_montage:
             raise InUse()
+        if not drive_there(path):
+            raise DriveAway(path)
+
+    @staticmethod
+    def folders(settings: dict) -> tuple[Path, Path, Path]:
+        """Review, Saved and Recently deleted."""
+        review = Path(settings["recorder"]["review_dir"])
+        return review, Path(settings["recorder"]["save_dir"]), review.parent / "Recently deleted"
 
     def update(self, settings: dict) -> None:
-        self.review_dir = Path(settings["recorder"]["review_dir"])
-        self.save_dir = Path(settings["recorder"]["save_dir"])
-        self.bin_dir = self.review_dir.parent / "Recently deleted"
-        self.problem = folder_problem(self.review_dir) or folder_problem(self.save_dir)
+        self.review_dir, self.save_dir, self.bin_dir = self.folders(settings)
+        problems = [folder_problem(d) for d in (self.review_dir, self.save_dir)]  # makes both if it can
+        self.problem = self.offline() or problems[0] or problems[1]
+
+    def offline(self) -> str:
+        """'' or, in words, that a clip drive isn't connected now. Its clips aren't gone, only out of sight."""
+        away = {d.drive or d.anchor for d in (self.review_dir, self.save_dir) if not drive_there(d)}
+        return (f"Drive {' and '.join(sorted(away))} isn't connected, so the clips on it aren't shown. They'll be back "
+                "when you connect it.") if away else ""
+
+    @staticmethod
+    def _items(videos: list[Path]) -> list[ClipItem]:
+        out = []
+        for p in videos:
+            meta = read_sidecar(p)
+            out.append(ClipItem(p, meta if isinstance(meta, dict) else {}))
+        return sorted(out, key=lambda c: _mtime(c.path), reverse=True)
 
     def review_clips(self) -> list[ClipItem]:
-        items = [ClipItem(p, read_sidecar(p)) for p in _videos(self.review_dir)]
-        return sorted(items, key=lambda c: c.path.stat().st_mtime, reverse=True)
+        return self._items(_videos(self.review_dir))
 
     def saved_clips(self) -> list[ClipItem]:
-        items = [ClipItem(p, read_sidecar(p)) for p in _videos(self.save_dir, recursive=True)]
+        # the other two folders can be inside this one, and their clips aren't saved clips
+        inside = [d for d in (self.review_dir, self.bin_dir) if self.save_dir in d.parents]
+        items = self._items([p for p in _videos(self.save_dir, recursive=True)
+                             if not any(d in p.parents for d in inside)])
         for it in items:  # folder name is the source of truth for the hero
             if it.path.parent != self.save_dir:
                 it.meta.setdefault("hero", it.path.parent.name)
-        return sorted(items, key=lambda c: c.path.stat().st_mtime, reverse=True)
+        return items
 
     def keep(self, item: ClipItem, hero: str, title: str = "") -> Path:
         self._free(item.path)
         hero = hero or "Unknown"
-        folder = self.save_dir / safe_name(hero)
+        folder = self.save_dir / fit_name(safe_name(hero), self.save_dir)
         folder.mkdir(parents=True, exist_ok=True)
         stem = safe_name(title) if title.strip() else item.path.stem
-        dst = free_path(folder, stem, item.path.suffix)
-        if "montages" in (tag := read_sidecar(item.path)):  # may have been tagged since it was loaded
-            item.meta["montages"] = tag["montages"]
-        move_file(item.path, dst)
-        meta = {**item.meta, "hero": hero, "kept_at": datetime.now().isoformat(timespec="seconds")}
+        dst = free_path(folder, stem, item.path.suffix, item.path)
+        meta = {**details(item.path, item.meta), "hero": hero,
+                "kept_at": datetime.now().isoformat(timespec="seconds")}
         if title.strip():
             meta["title"] = title.strip()
-        write_sidecar(dst, meta)
-        _drop(item.path.with_suffix(".json"))  # only once the details are safe in their new place
-        _move_thumb(item.path, dst)
+        _relocate(item.path, dst, meta)
         return dst
 
     def swap_in_trim(self, kept: Path, trimmed: Path, full_dur: float, start: float, end: float) -> Path:
         """Replace a just-kept clip with its trimmed version. The untrimmed original goes to Recently
         deleted, and kill markers are shifted to the new end. If anything fails the original stays."""
         self._free(kept)
-        meta = read_sidecar(kept)
+        meta = details(kept, {})
         new = kept if kept.suffix.lower() == ".mp4" else free_path(kept.parent, kept.stem, ".mp4", kept)
         ready = kept.with_name(f"{kept.stem}.trimming")  # not a video name, so no list picks it up
         shutil.move(str(trimmed), str(ready))            # may cross drives: do the slow part first
@@ -177,18 +332,19 @@ class ClipStore:
         except OSError:
             ready.unlink(missing_ok=True)
             raise
-        try:
-            os.rename(ready, new)
-        except OSError:
-            self.restore(binned)
-            ready.unlink(missing_ok=True)
-            raise
         shift, length = full_dur - end, end - start
         meta["markers"] = [{**m, "t_from_end": round(m["t_from_end"] + shift, 3)}
                            for m in meta.get("markers", []) if -length <= m["t_from_end"] + shift <= 0]
         meta["trimmed"] = True
+        try:
+            write_json(new.with_suffix(".json"), meta)  # first: recover() can finish the rest after a crash
+            os.rename(ready, new)
+        except OSError:
+            _drop(new.with_suffix(".json"))
+            self.restore(binned)
+            _drop(ready)
+            raise
         thumb_path(new).unlink(missing_ok=True)  # made again from the shorter clip
-        write_sidecar(new, meta)
         return new
 
     def rename(self, item: ClipItem, title: str) -> Path:
@@ -197,15 +353,9 @@ class ClipStore:
         title = title.strip()
         old, stem = item.path, safe_name(title).rstrip(". ") or item.path.stem
         dst = free_path(old.parent, stem, old.suffix, old)
-        if dst.name != old.name:
-            os.rename(old, dst)
-            for src, new in ((old.with_suffix(".json"), dst.with_suffix(".json")), (thumb_path(old), thumb_path(dst))):
-                try:
-                    os.replace(src, new)
-                except OSError:
-                    pass  # the details are written again below, and a thumbnail is remade when needed
-        item.meta["title"] = title
-        write_sidecar(dst, item.meta)
+        meta = {**details(old, item.meta), "title": title}
+        _relocate(old, dst, meta)
+        item.meta.update(meta)
         return dst
 
     def retag(self, item: ClipItem, hero: str) -> Path:
@@ -218,61 +368,83 @@ class ClipStore:
     def _bin(self, item: ClipItem, reason: str) -> ClipItem:
         """Move a clip and its details to Recently deleted. The video goes first: it's what matters."""
         self._free(item.path)
+        if not drive_there(self.bin_dir):
+            raise DriveAway(self.bin_dir)
         self.bin_dir.mkdir(parents=True, exist_ok=True)
         dst = free_path(self.bin_dir, item.path.stem, item.path.suffix)
-        meta = {**item.meta, **read_sidecar(item.path)}
+        meta = details(item.path, item.meta)
         meta["binned"] = {"at": datetime.now().isoformat(timespec="seconds"), "from": str(item.path), "reason": reason}
-        move_file(item.path, dst)
-        write_sidecar(dst, meta)
-        _drop(item.path.with_suffix(".json"))
-        _move_thumb(item.path, dst)
+        _relocate(item.path, dst, meta, anyway=True)
         return ClipItem(dst, meta)
 
     def discard(self, item: ClipItem) -> Optional[ClipItem]:
-        """Clip to Recently deleted; returns it there. None if it was already gone, which is fine."""
+        """Clip to Recently deleted; returns it there. None if it was already gone, which is fine. A clip on a
+        drive that isn't connected isn't gone: DriveAway."""
         try:
             return self._bin(item, "deleted")
         except FileNotFoundError:
             if item.path.exists():
                 raise
+            self._free(item.path)  # the drive may have gone just now
             return None
 
     def binned_clips(self) -> list[ClipItem]:
-        items = [ClipItem(p, read_sidecar(p)) for p in _videos(self.bin_dir)]
-        return sorted(items, key=binned_at, reverse=True)
+        return sorted(self._items(_videos(self.bin_dir)), key=binned_at, reverse=True)
 
     def restore(self, item: ClipItem) -> Path:
         """Put a binned clip back where it was. Never replaces a clip that has taken its name."""
-        info = item.meta.get("binned") or {}
-        want = Path(info["from"]) if info.get("from") else self.review_dir / item.path.name
+        self._free(item.path)
+        meta = details(item.path, item.meta)
+        info = meta.pop("binned", None) or item.meta.get("binned")
+        info = info if isinstance(info, dict) else {}
+        want = Path(info["from"]) if isinstance(info.get("from"), str) else self.review_dir / item.path.name
         if want.parent != self.review_dir and self.save_dir not in want.parents:
             want = self.review_dir / want.name  # the folders were changed since
+        if not drive_there(want):
+            raise DriveAway(want)
         want.parent.mkdir(parents=True, exist_ok=True)
         stem = f"{want.stem} (full)" if info.get("reason") == "trimmed" and want.exists() else want.stem
         dst = free_path(want.parent, stem, item.path.suffix)
-        move_file(item.path, dst)
-        meta = {k: v for k, v in {**item.meta, **read_sidecar(item.path)}.items() if k != "binned"}
-        write_sidecar(dst, meta)
-        _drop(item.path.with_suffix(".json"))
-        _move_thumb(item.path, dst)
+        if time.time() - _mtime(item.path) > 86400:  # or the clean-up of old review clips takes it again
+            meta["restored_at"] = datetime.now().isoformat(timespec="seconds")
+        _relocate(item.path, dst, meta, anyway=True)
         return dst
 
     def purge_binned(self, days: float) -> int:
-        """Clips binned more than `days` ago go to the Windows Recycle Bin. Never deleted for good here."""
-        from send2trash import send2trash
+        """Clips binned more than `days` ago go to the Windows Recycle Bin. Never deleted for good here, and only
+        clips CLUTCH put there: anything without the date it was deleted stays."""
         done = 0
         for it in self.binned_clips():
-            if (datetime.now() - binned_at(it)).total_seconds() < days * 86400:
+            at = _stamp(it)
+            if at is None or (datetime.now() - at).total_seconds() < days * 86400 or it.path in self.in_montage:
                 continue
-            for p in (it.path, it.path.with_suffix(".json")):
+            try:
+                if not all(_recycle(p) for p in (it.path, it.path.with_suffix(".json"))):
+                    continue
+            except OSError:
+                continue  # in use: next time
+            thumb_path(it.path).unlink(missing_ok=True)
+            done += 1
+        return done
+
+    def recover(self) -> int:
+        """Finish what a crash or power cut interrupted; returns how many clips that brought back. Call it at
+        start-up, off the UI thread. Leaves anything younger than an hour alone: it may still be busy."""
+        done = 0
+        for folder in (self.review_dir, self.save_dir, self.bin_dir):
+            try:
+                left = [p for p in folder.rglob("*") if p.suffix in (".trimming", ".moving") and _age(p) > 3600]
+            except OSError:
+                continue
+            for p in left:
                 try:
-                    if p.exists():
-                        send2trash(str(p))
+                    if p.suffix == ".trimming" and not any(p.with_suffix(x).exists() for x in VIDEO_EXT):
+                        os.rename(p, p.with_suffix(".mp4"))  # the original was already in Recently deleted
+                        done += 1
+                    else:
+                        _recycle(p)  # an unfinished copy: the clip itself is still where it was
                 except OSError:
-                    break  # in use: next time
-            else:
-                thumb_path(it.path).unlink(missing_ok=True)
-                done += 1
+                    pass
         return done
 
     def hero_counts(self) -> dict[str, int]:
@@ -282,11 +454,26 @@ class ClipStore:
         return out
 
 
-def binned_at(item: ClipItem) -> datetime:
+def _stamp(item: ClipItem) -> Optional[datetime]:
     try:
-        return datetime.fromisoformat(item.meta["binned"]["at"])
+        return datetime.fromisoformat(item.meta["binned"]["at"]).replace(tzinfo=None)
     except (KeyError, TypeError, ValueError):
-        return datetime.fromtimestamp(item.path.stat().st_ctime)
+        return None
+
+
+def binned_at(item: ClipItem) -> datetime:
+    """When it was deleted. Now, if that isn't known: such a clip stays until you do something with it."""
+    return _stamp(item) or datetime.now()
+
+
+def _recycle(p: Path) -> bool:
+    """To the Windows Recycle Bin. False if this drive has none, and the file stays."""
+    from send2trash import send2trash
+    if p.exists():
+        if p.stat().st_size >= recycle_room(p):
+            return False
+        send2trash(str(p))
+    return True
 
 
 def thumb_path(video: Path) -> Path:
@@ -340,6 +527,10 @@ def old_review_clips(store: "ClipStore", days: int) -> list[ClipItem]:
     """Review clips you never got to, older than `days` (0 = never clean up)."""
     if days <= 0:
         return []
-    import time
-    cutoff = time.time() - days * 86400
-    return [c for c in store.review_clips() if c.path.stat().st_mtime < cutoff]
+    def last(c: ClipItem) -> float:
+        try:
+            return max(_mtime(c.path), datetime.fromisoformat(c.meta["restored_at"]).timestamp())
+        except (KeyError, TypeError, ValueError, OSError):
+            return _mtime(c.path)
+    now = time.time()
+    return [c for c in store.review_clips() if 0 < last(c) < now - days * 86400]

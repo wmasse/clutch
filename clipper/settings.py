@@ -4,7 +4,10 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import sys
+import threading
+import time
 from pathlib import Path
 
 FROZEN = getattr(sys, "frozen", False)  # running as the built CLUTCH.exe
@@ -96,46 +99,140 @@ DEFAULTS: dict = {
 }
 
 
+# ---- small files that must survive a crash ------------------------------------------------
+class Damaged(ValueError):
+    """The file is there, but what's in it can't be used."""
+
+
+def read_json(path: Path) -> dict:
+    """What's in the file. FileNotFoundError: there is none. Damaged: it can't be used. Any other OSError: it's
+    there but can't be read now, so nothing may be written over it."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, RecursionError) as e:
+        raise Damaged(f"{path.name} is damaged: {e}") from e
+    if not isinstance(data, dict):
+        raise Damaged(f"{path.name} is damaged")
+    return data
+
+
+def write_bytes(path: Path, data: bytes, new: bool = False) -> None:
+    """All of it or none of it, also when the power goes or the disk is full. `new`: fail if the file exists."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"~{os.getpid():x}-{threading.get_ident():x}.tmp")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())  # or the new name can reach the disk before what's in the file does
+        for wait in (0.02, 0.05, 0.1, 0.2, None):  # OneDrive and virus scanners hold a file for a moment
+            try:
+                (os.rename if new else os.replace)(tmp, path)
+                return
+            except PermissionError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def write_json(path: Path, data: dict, indent: int = 2, new: bool = False) -> None:
+    write_bytes(path, json.dumps(data, indent=indent).encode("utf-8"), new)
+
+
+def set_aside(path: Path, move: bool = False) -> Path:
+    """Keep a damaged file as "name.broken.json", next to where it was. Never replaces an earlier one."""
+    raw, n = path.read_bytes(), 0
+    while True:
+        dst = path.with_name(f"{path.stem}.broken{f' ({n})' if n else ''}{path.suffix}")
+        if not dst.exists():
+            break
+        if dst.read_bytes() == raw:  # this one was set aside before
+            if move:
+                path.unlink()
+            return dst
+        n += 1
+    if move:  # needs no room on the disk
+        os.rename(path, dst)
+    else:
+        shutil.copy2(path, dst)
+    return dst
+
+
 def _merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _merge(out[k], v)
+        if isinstance(out.get(k), dict):
+            if isinstance(v, dict):  # anything else can't be a section: keep ours
+                out[k] = _merge(out[k], v)
         else:
             out[k] = v
     return out
 
 
-def load_settings() -> dict:
-    data = {}
-    if SETTINGS_PATH.exists():
+def _read_patiently(path: Path) -> dict:
+    """{} if there's no file or it's damaged (then it's set aside). OSError if it stays locked."""
+    for wait in (0.1, 0.2, 0.4, None):
         try:
-            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            data = {}
-    s = _merge(DEFAULTS, data)
-    cal = load_calibration()
-    if cal.get("regions"):  # the kill-banner area is fixed; old calibrations of it are ignored
-        s["detection"]["regions"].update({k: v for k, v in cal["regions"].items() if k != "elim"})
-    return s
-
-
-def save_settings(s: dict) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = SETTINGS_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(s, indent=2), encoding="utf-8")
-    tmp.replace(SETTINGS_PATH)
-
-
-def load_calibration() -> dict:
-    if CALIBRATION_PATH.exists():
-        try:
-            return json.loads(CALIBRATION_PATH.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            pass
+            return read_json(path)
+        except FileNotFoundError:
+            return {}
+        except Damaged:
+            try:
+                set_aside(path)
+            except OSError:
+                pass  # it's still in its own place, and saving sets it aside first
+            return {}
+        except OSError:
+            if wait is None:
+                raise
+            time.sleep(wait)
     return {}
 
 
+def read_raw() -> dict:
+    """What's in settings.json, without the defaults. OSError if it can't be read now: don't save then, or
+    everything you ever set would go back to its default."""
+    return _read_patiently(SETTINGS_PATH)
+
+
+def load_settings() -> dict:
+    try:
+        data = read_raw()
+    except OSError:
+        data = {}
+    s = _merge(DEFAULTS, data)
+    regions = load_calibration().get("regions")
+    if isinstance(regions, dict):  # the kill-banner area is fixed; old calibrations of it are ignored
+        s["detection"]["regions"].update({k: v for k, v in regions.items() if k != "elim"})
+    return s
+
+
+def _save(path: Path, data: dict) -> None:
+    try:
+        read_json(path)
+    except FileNotFoundError:
+        pass
+    except Damaged:
+        set_aside(path)
+    write_json(path, data)
+
+
+def save_settings(s: dict) -> None:
+    """OSError if it can't be saved, or if the file that's there can't be read now. That file is then unchanged."""
+    _save(SETTINGS_PATH, s)
+
+
+def load_calibration() -> dict:
+    try:
+        return _read_patiently(CALIBRATION_PATH)
+    except OSError:
+        return {}
+
+
 def save_calibration(cal: dict) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    CALIBRATION_PATH.write_text(json.dumps(cal, indent=2), encoding="utf-8")
+    _save(CALIBRATION_PATH, cal)
