@@ -40,6 +40,13 @@ if ($code -ne 0) { throw "PyInstaller failed (exit $code). The installed app was
 foreach ($f in 'CLUTCH.exe', '_internal\python312.dll', '_internal\base_library.zip', '_internal\assets') {
     if (-not (Test-Path "$new\$f")) { throw "Build is missing $f. The installed app was not changed." }
 }
+# the new CLUTCH.exe opens every page, cuts a clip and plays it, in a folder of its own and without being seen
+$check = "$work\check"
+Remove-Item -Recurse -Force $check -ErrorAction SilentlyContinue
+$run = Start-Process "$new\CLUTCH.exe" -ArgumentList '--check', "`"$check`"" -PassThru
+if (-not $run.WaitForExit(120000)) { Stop-Process -Id $run.Id -Force -Confirm:$false; throw "The new CLUTCH.exe hangs. The installed app was not changed." }
+$said = if (Test-Path "$check\check.txt") { (Get-Content "$check\check.txt" -Raw).Trim() } else { 'it closed without a word' }
+if ($said -ne 'OK') { throw "The new CLUTCH.exe doesn't work: $said. The installed app was not changed." }
 if ($NoInstall) { Write-Host "Built and checked $new. Nothing was installed."; return }
 if ($ClosePid -and (Get-Process -Id $ClosePid -ErrorAction SilentlyContinue).ProcessName -eq 'CLUTCH') {
     Stop-Process -Id $ClosePid -Confirm:$false; Start-Sleep 2

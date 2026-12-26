@@ -3,6 +3,7 @@
   CLUTCH.exe                 open the app (or bring the running one to the front)
   CLUTCH.exe --tray          start hidden in the tray (used by "start with Windows")
   CLUTCH.exe --calibrate ... run the calibration tool
+  CLUTCH.exe --check FOLDER  try out this build without showing or changing anything (see tools/build.ps1)
 """
 import os
 import sys
@@ -19,6 +20,9 @@ def run() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--calibrate":
         from clipper.calibrate import main as calibrate
         return calibrate(sys.argv[2:])
+    if len(sys.argv) == 3 and sys.argv[1] == "--check":
+        from clipper.selfcheck import main as check
+        return check(sys.argv[2])
     from clipper.gui import main
     return main()
 
