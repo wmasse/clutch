@@ -14,8 +14,8 @@
          "text": "Press D on a clip, then Ctrl+V in Discord. A clip that's too big gets a smaller copy first."},
         {"icon": "undo", "title": "Deleted clips come back", "show": "deleted",
          "text": "They wait in Recently deleted for 7 days before they go to the Windows Recycle Bin."},
-        {"icon": "tick", "title": "It checks the recording", "show": "settings:Recording",
-         "text": "While you play, CLUTCH checks every 15 seconds that OBS records a real, moving picture."},
+        {"icon": "record", "title": "Your whole matches", "show": "matches",
+         "text": "Record a full match and see your plays marked on it. Press C to make a clip from any part."},
         {"icon": "stats", "title": "Deaths and ultimate kills", "show": "stats",
          "text": "Counted from now on, with your best life. This is new, so check the numbers after a few games."}
       ],
@@ -35,6 +35,11 @@
           "Recently deleted, where you can restore clips",
           "Ctrl+Z brings back clips you deleted together in one press"
         ],
+        "Matches": [
+          "A new page with your full recordings, and your kills and deaths marked on the timeline",
+          "The best moments of each match are listed, ready to become clips",
+          "Clips are made after you leave the game, so they never slow it down"
+        ],
         "Montage": [
           "Make another montage is now the big button when one is done",
           "Watch a clip before you choose it",
@@ -42,6 +47,9 @@
           "Accented names like Lúcio and Torbjörn work, and so does their hashtag"
         ],
         "Player": [
+          "Step one picture at a time with [ and ], and jump between kills with comma and full stop",
+          "The camera button saves the picture you're looking at",
+          "A volume for each sound when you export, and faster exports on your graphics card",
           "The timeline uses the full width, and the trim handles are easier to grab",
           "Trim to the action cuts the quiet parts with one key (A)",
           "Exporting a trim can be instant, and it says how early the clip then starts",
@@ -57,6 +65,7 @@
           "Optional: an assist can count towards a multi-kill (off unless you turn it on)"
         ],
         "Backups and safety": [
+          "Quitting waits a moment for a clip that's still being saved",
           "A backup every day of your clip names, favorites, stats, taught heroes and settings. Videos aren't in it",
           "Restore one in Settings, Backups. It only fills in what's missing, unless you choose to replace",
           "If the settings file is damaged or gone, CLUTCH offers your last backup before it saves anything",
@@ -64,6 +73,7 @@
           "When a clip drive isn't connected it says so, and your clips come back when you connect it"
         ],
         "Recording": [
+          "While you play, CLUTCH checks every 15 seconds that OBS records a real, moving picture",
           "A warning when OBS records a black or frozen picture, or skips frames",
           "The sidebar shows when the recording was last seen working",
           "A warning when the drive with your clips is almost full"
@@ -71,7 +81,7 @@
         "Whole app": [
           "New colors, type, icons and buttons, and pop-ups you can read",
           "A slim sidebar that shrinks to icons in a small window",
-          "Ctrl+1 to 5 changes page, Ctrl+F searches, and ? lists every shortcut"
+          "Ctrl+1 to 6 changes page, Ctrl+F searches, and ? lists every shortcut"
         ],
         "Speed": [
           "Filtering 300 clips takes about 13 ms. It was 1.1 seconds",

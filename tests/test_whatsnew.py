@@ -120,7 +120,7 @@ def test_every_show_me_goes_somewhere(win):  # noqa: F811
         page, _, section = where.partition(":")
         at = {"deleted": 1, "shortcuts": win.pages.currentIndex()}.get(page)
         if at is None:
-            at = [icon for _, icon in win.PAGES].index(page)
+            at = win.page_at(page)
         assert win.pages.currentIndex() == at
         if section:
             assert gui.FIELDS[win.settings_page._section][0] == section

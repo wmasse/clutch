@@ -74,6 +74,9 @@ class Game:
         self.log: list[tuple[float, str]] = []
         self.film = None             # (when it began, frames a second, {region: [pictures]}) of a real recording
         self.grabs = 0
+        self.shown: dict[int, list[float]] = {}  # kill -> when its banner was really on a picture CLUTCH took
+        self.film_seen: list[tuple[float, int]] = []  # (when, which picture of the film) CLUTCH took
+        self.stalls: list[tuple[float, float]] = []  # (when, how long) the PC is too busy to give a picture
         skull = cv2.resize(KillBarCounter().skull, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
         self._skull = np.clip((skull.astype(np.float32) - 85) / 150, 0, 1)[..., None]
         self._name = cv2.cvtColor(cv2.resize(name_picture(), None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC),
@@ -93,6 +96,8 @@ class Game:
     # what mss gives back
     def grab(self, box: dict) -> np.ndarray:
         self.grabs += 1
+        while self.stalls and self.clock.monotonic() >= self.stalls[0][0]:
+            self.clock.sleep(self.stalls.pop(0)[1])
         now = self.clock.monotonic()
         x, y, w, h = box["left"], box["top"], box["width"], box["height"]
         if self.film:
@@ -101,9 +106,15 @@ class Game:
             for r, pics in regions.items():
                 x1, y1, x2, y2 = frac_to_px(REGIONS[r], self.size[0], self.size[1])
                 if (x, y, w, h) == (x1, y1, x2 - x1, y2 - y1):
+                    if r == "elim" and i >= 0:
+                        self.film_seen.append((now, i))
                     img = pics[i] if 0 <= i < len(pics) else np.zeros_like(pics[0])
                     return cv2.cvtColor(img, cv2.COLOR_BGR2BGRA)
             raise AssertionError(f"grabbed something else: {box}")
+        if (x, y) == frac_to_px(REGIONS["elim"], W, H)[:2]:
+            for i, (t, kind) in enumerate(self.log):
+                if kind != "died" and 0 <= now - t < 2.7:
+                    self.shown.setdefault(i, []).append(now)
         return cv2.cvtColor(self._frame(now)[y:y + h, x:x + w], cv2.COLOR_BGR2BGRA)
 
     size = (W, H)
@@ -175,6 +186,7 @@ class OBS:
         folder.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.replays: list[Path] = []
+        self.ended: list[float] = []  # when each of them ends
         self.recordings: list[Path] = []
         self.launches = 0
         self.hold = 0.0              # keep each new replay open this long, as a slow disk or virus scanner does
@@ -246,6 +258,7 @@ class Client:
             f = open(p, "rb")  # noqa: SIM115 - on Windows nobody can move it meanwhile
             threading.Timer(o.hold, f.close).start()
         o.replays.append(p)
+        o.ended.append(o.clock.monotonic())
 
     def get_last_replay_buffer_replay(self, o):
         return NS(saved_replay_path=str(o.replays[-1]) if o.replays else "")

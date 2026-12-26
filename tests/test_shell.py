@@ -60,7 +60,7 @@ def win(tmp_path, monkeypatch, looked):
     app.setActiveWindow(w)
     app.processEvents()
     yield w
-    w._quitting = True
+    w._quitting, w.runner = True, None  # its threads belong to the test
     w.close()
     w.deleteLater()
     app.sendPostedEvents(None, QEvent.DeferredDelete)  # or every later test restyles this window too
@@ -73,7 +73,7 @@ def press(win, key, mod=Qt.NoModifier):
 
 
 def test_keys_change_page_and_mark_it(win):
-    for i, key in enumerate((Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4, Qt.Key_5)):
+    for i, key in enumerate((Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4, Qt.Key_5, Qt.Key_6)):
         press(win, key, Qt.ControlModifier)
         assert win.pages.currentIndex() == i and win.nav_btns[i].isChecked()
         assert win.pages.currentWidget().isAncestorOf(QApplication.focusWidget())
@@ -252,3 +252,168 @@ def test_clip_while_paused_still_says_paused(win):
     req = SimpleNamespace(kills=0, headshots=0, label="Manual")
     win.on_event("clip", {"req": req, "hero": "Ana", "path": ""})
     assert win.state_lbl.text() == "Paused" and win.rail_dot.state == "paused"
+
+
+# ---------------------------------------------------------------- lost clips, and closing
+def test_message_about_a_lost_clip_goes_away_when_it_no_longer_holds(win, monkeypatch):
+    monkeypatch.setattr(winutil, "beep", lambda *a: None)
+    away = "Saving clip failed: Can't reach OBS. Make sure OBS is open."
+    full = "Saving clip failed: The clip couldn't be moved to D: No space left on device."
+    ok, lost = {"ok": True}, {"ok": False, "msg": "Can't reach OBS."}
+    win.on_event("error", {"msg": away})  # noticed before the 15 s check did
+    win.on_event("recorder", ok)
+    assert win.banner.isHidden()
+    win.on_event("recorder", lost)
+    win.on_event("error", {"msg": away})
+    win.on_event("recorder", ok)
+    assert win.banner.isHidden()
+    win.on_event("error", {"msg": full})
+    win.on_event("recorder", ok)
+    win.on_event("recorder", ok)
+    assert not win.banner.isHidden()  # OBS was never the problem
+    req = SimpleNamespace(kills=0, headshots=0, label="Manual")
+    win.on_event("clip", {"req": req, "hero": "Ana", "path": ""})
+    assert not win.banner.isHidden()
+    win.on_event("clip", {"req": req, "hero": "Ana", "path": "a.mp4"})
+    assert win.banner.isHidden()
+
+
+class Runner:
+    """Saves its last clip `busy` seconds after you quit."""
+    paused, engine, recording_ok_at = False, None, 0.0
+
+    def __init__(self, win, busy):
+        self.win, self.busy, self.asked, self.order = win, busy, [], []
+
+    def finish_saves(self, timeout):
+        self.asked.append(timeout)
+        time.sleep(min(self.busy, 6))
+        if self.busy >= 6:
+            return False  # by now the window is gone
+        self.win._emit("clip", {"req": SimpleNamespace(kills=3, headshots=1, label="Triple"), "hero": "Ana", "path": "a"})
+        self.order.append("saved")
+        return True
+
+    def stop(self):
+        self.order.append("stop")
+
+
+@pytest.fixture
+def closing(win, monkeypatch):
+    import threading
+    monkeypatch.setattr(gui, "threading", threading)
+    monkeypatch.setattr(gui.MainWindow, "_unhook_hotkeys", lambda self: None)
+    monkeypatch.setattr(winutil, "beep", lambda *a: None)
+    ended, notes = [], []
+    monkeypatch.setattr(gui.QApplication, "quit", lambda: ended.append(1))
+    real = gui.SavingNote.showEvent
+    monkeypatch.setattr(gui.SavingNote, "showEvent", lambda self, e: (notes.append(self), real(self, e)))
+
+    def go(busy):
+        win.runner = Runner(win, busy)
+        return win.runner, ended, notes
+    return go
+
+
+def test_quitting_lets_the_last_clip_arrive(win, closing):
+    runner, ended, notes = closing(.1)
+    win.quit()
+    assert ended == [1] and not notes and runner.asked == [gui.SAVE_WAIT] and runner.order == ["saved", "stop"]
+    assert stats.Stats(stats.STATS_PATH).total("clips") == 1  # it's in the stats that were written
+    win.about_to_quit()
+    win.quit()
+    assert len(runner.asked) == 1  # once is enough
+
+
+def test_quitting_says_what_it_waits_for(win, closing):
+    runner, ended, notes = closing(.9)
+    gui.QTimer.singleShot(700, win.quit)  # impatient
+    gui.QTimer.singleShot(750, win.close)
+    win.quit()
+    assert len(notes) == 1 and not win.isVisible() and ended == [1] and len(runner.asked) == 1
+
+
+def test_quitting_never_hangs(win, closing, monkeypatch):
+    runner, ended, notes = closing(6)
+    monkeypatch.setattr(gui, "SAVE_WAIT", .6)
+    t = time.monotonic()
+    win.quit()
+    assert time.monotonic() - t < 3 and ended == [1] and "stop" in runner.order
+    seen = []
+    win.bridge.event.connect(lambda *a: seen.append(a))
+    win._emit("clip", {})  # the one that was still busy: too late to touch the window
+    assert not seen
+
+
+def test_an_error_while_closing_does_not_stop_the_rest(win, closing, monkeypatch):
+    runner, ended, notes = closing(0)
+    monkeypatch.setattr(win.stats, "flush", lambda: 1 / 0)
+    monkeypatch.setattr(win.montage_page, "shutdown", lambda: 1 / 0)
+    win.s["general"]["minimize_to_tray"] = False
+    win.close()
+    assert ended == [1] and runner.order == ["saved", "stop"] and not win.tray.isVisible()
+
+
+# ---------------------------------------------------------------- the Matches page
+def test_matches_sits_after_library_and_keeps_the_other_numbers(win):
+    lay = win.nav_btns[0].parentWidget().layout()
+    shown = sorted(win.nav_btns, key=lay.indexOf)
+    assert [b.name for b in shown] == ["REVIEW", "LIBRARY", "MATCHES", "MONTAGE", "STATS", "SETTINGS"]
+    assert win.pages.widget(5) is win.matches and win.page_at("matches") == 5
+    win.matches.badge_changed.emit("2 left")
+    assert "2 left" in win.nav_btns[5].text()
+
+
+def test_matches_rests_during_a_game_and_in_the_tray(win, monkeypatch):
+    told, pops = [], []
+    monkeypatch.setattr(win.matches, "set_gaming", lambda on: told.append(on))
+    monkeypatch.setattr(win.matches, "unload", lambda: told.append("unload"))
+    monkeypatch.setattr(win.matches, "refresh", lambda: told.append("refresh"))
+    monkeypatch.setattr(win.toast, "pop", lambda *a: pops.append(a))
+    win.on_event("state", {"state": "watching"})
+    win.on_event("recording", {"path": "x.mp4"})
+    win.on_event("state", {"state": "waiting"})
+    assert told == [True, "refresh", False] and not pops and win.banner.isHidden()
+    win.s["general"]["minimize_to_tray"] = True
+    win.close()
+    assert told[-1] == "unload" and not win.isVisible()
+
+
+def test_quitting_asks_first_when_clips_are_being_made(win, closing, monkeypatch):
+    runner, ended, notes = closing(0)
+    win.matches._jobs["x"] = "waiting"
+    asked, answer = [], [gui.QMessageBox.No]
+    monkeypatch.setattr(gui.QMessageBox, "question", lambda *a: (asked.append(a[2]), answer[0])[1])
+    win.quit()
+    assert "from a match" in asked[0] and not ended and not runner.asked
+    answer[0] = gui.QMessageBox.Yes
+    win.quit()
+    assert ended == [1]
+
+
+def test_leaving_matches_ends_full_screen(win):
+    win._go(5)
+    win.matches.match.rec = object()  # a match is open
+    win.matches.toggle_fullscreen()
+    assert win.is_full
+    win.matches.match.rec = None
+    win._go(0)
+    assert not win.is_full and not win.matches.match._full and win.pages.currentWidget() is win.review
+
+
+def test_windows_shutting_down_is_not_held_up(win, closing):
+    runner, ended, notes = closing(6)
+    win.stats.add("kills", "Ana")
+    win.windows_ends()
+    assert not win.stats.dirty and win.isVisible() and not runner.asked  # it may still be called off
+    t = time.monotonic()
+    win.about_to_quit()
+    assert time.monotonic() - t < 4 and runner.asked[0] < 3 and not notes and "stop" in runner.order
+
+
+def test_quitting_later_waits_as_usual_when_the_shutdown_was_called_off(win, closing):
+    runner, ended, notes = closing(0)
+    win.windows_ends()
+    win._session_end -= 61
+    win.quit()
+    assert runner.asked == [gui.SAVE_WAIT]

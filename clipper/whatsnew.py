@@ -2,7 +2,7 @@
 
 To add something, edit assets/whatsnew.json; no code needed. The newest release comes first and its "version" is
 CLUTCH's version. A new version number makes the screen open by itself once more. A highlight's "show" is a page
-(review, library, montage, stats), "deleted", "shortcuts" or "settings:<section>"; leave it out for no button.
+(review, library, matches, montage, stats), "deleted", "shortcuts" or "settings:<section>"; leave it out for no button.
 """
 from __future__ import annotations
 

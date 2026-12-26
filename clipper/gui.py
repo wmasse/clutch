@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import ctypes
+import logging
 import os
 import shutil
 import sys
@@ -23,6 +24,7 @@ from .common import bin_clip, retry as _retry
 from .controls import Elided, KeyCap, NavButton, Notice, button, card, confirm, label
 from .engine import LiveRunner
 from .library import LibraryPage
+from .matches_page import MatchesPage
 from .montage_page import MontagePage
 from .recordcheck import BLACK, FROZEN as FROZEN_PICTURE
 from .review_page import ReviewPage
@@ -31,6 +33,9 @@ from .settings_page import FIELDS, SettingsPage, file_state
 from .store import ClipItem, ClipStore, fmt_size
 from .widgets import ThumbHub, hero_color
 
+log = logging.getLogger("clutch.gui")
+NOT_SAVED = "Saving clip failed"  # how the message about a lost clip starts (engine.py)
+SAVE_WAIT = 25.0            # seconds to let a clip finish when you quit
 LOW_SPACE = 5 * 1024 ** 3   # warn when the clip drive has less than this free
 SIDE, RAIL = 216, 64        # the sidebar's width, and what's left of it in a narrow window
 COMPACT_UNDER = 1120
@@ -84,15 +89,32 @@ class NoticeArea(QWidget):
         return super().eventFilter(obj, e)
 
 
+class SavingNote(QDialog):
+    """Shown when quitting has to wait for a clip."""
+
+    def __init__(self):
+        super().__init__(None, Qt.Dialog | Qt.CustomizeWindowHint | Qt.WindowTitleHint | Qt.WindowStaysOnTopHint)
+        self.setWindowTitle("CLUTCH")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(T.S5, T.S5, T.S5, T.S5)
+        v.setSpacing(T.S1)
+        v.addWidget(label("Saving your clip…", "strong"))
+        v.addWidget(label("CLUTCH closes when it's done.", "caption", T.TEXT_2))
+        self.setMinimumWidth(300)
+
+
 class ShortcutsDialog(QDialog):
     """Every key CLUTCH listens to. The ones that work in the game come from your settings."""
     WINDOW = [("Ctrl+1, 2, 3…", "Change page"), ("Ctrl+F", "Search your clips"), ("Ctrl+Z", "Undo delete"),
               ("?", "This list")]
     CLIP = [("Space", "Play or pause"), ("← →", "Back or forward 2 seconds"), (", .", "Previous or next kill"),
+            ("[ ]", "One picture back or forward"),
             ("I", "Trim: start here"), ("O", "Trim: end here"), ("A", "Trim to the action"),
             ("Home", "Back to the start"), ("D", "Copy for Discord"), ("E", "Export"), ("F", "Full screen"), ("M", "Mute"),
             ("F2", "Rename"), ("H", "Change hero"), ("B", "Favorite"),
             ("T", "Add a tag, in the Library"), ("N", "Write a note, in the Library")]
+    MATCH = [("↑ ↓", "Previous or next moment"), ("I O", "Start and end of your clip"), ("C", "Make a clip"),
+             ("Esc", "Back to your matches")]
     REVIEW = [("K", "Keep"), ("U", "Keep and upload"), ("X", "Delete"), ("↑ ↓", "Previous or next clip")]
     GAME = {"clip": "Save a clip now", "record": "Start or stop a full recording", "keep": "Keep the newest clip",
             "delete": "Delete the newest clip", "toggle": "Pause or resume"}
@@ -109,8 +131,9 @@ class ShortcutsDialog(QDialog):
         cols = QHBoxLayout()
         cols.setSpacing(T.S7)
         v.addLayout(cols)
-        for groups in ((("While you play", game), ("Anywhere in this window", self.WINDOW), ("In Review", self.REVIEW)),
-                       (("Watching a clip", self.CLIP),)):
+        for groups in ((("While you play", game), ("Anywhere in this window", self.WINDOW), ("In Review", self.REVIEW),
+                        ("In Matches", self.MATCH)),
+                       (("Watching a clip or a match", self.CLIP),)):
             grid = QGridLayout()
             grid.setHorizontalSpacing(T.S3)
             grid.setVerticalSpacing(6)
@@ -165,6 +188,8 @@ class MainWindow(QMainWindow):
         self.runner: LiveRunner | None = None
         self.gaming = False
         self._quitting = False
+        self._ending = False        # closing down: files are being finished
+        self._session_end = -1e9    # when Windows last said it's shutting down
         self._binned: list[list[ClipItem]] = []  # what you deleted since CLUTCH started, one list per undo
         self._session = {"kills": 0, "headshots": 0, "clips": 0}
 
@@ -205,7 +230,9 @@ class MainWindow(QMainWindow):
         self.settings_page = SettingsPage(self)
         from .statspage import StatsPage
         self.stats_page = StatsPage(self)
-        for p in (self.review, self.library, self.montage_page, self.stats_page, self.settings_page):
+        self.matches = MatchesPage(self)
+        self.matches.badge_changed.connect(self.nav_btns[self.page_at("matches")].set_badge)
+        for p in (self.review, self.library, self.montage_page, self.stats_page, self.settings_page, self.matches):
             self.pages.addWidget(p)
         right.addWidget(self.pages, 1)
         h.addLayout(right, 1)
@@ -236,7 +263,8 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- layout bits
     PAGES = (("REVIEW", "review"), ("LIBRARY", "library"), ("MONTAGE", "montage"), ("STATS", "stats"),
-             ("SETTINGS", "settings"))
+             ("SETTINGS", "settings"), ("MATCHES", "record"))
+    ORDER = (0, 1, 5, 2, 3, 4)  # how the sidebar shows them; the numbers themselves stay as they are
 
     def _sidebar(self) -> QWidget:
         side = QWidget()
@@ -260,9 +288,10 @@ class MainWindow(QMainWindow):
             b = NavButton(name, icon)
             self.nav.addButton(b, i)
             self.nav_btns.append(b)
-            if icon == "settings":
+        for i in self.ORDER:
+            if self.PAGES[i][1] == "settings":
                 v.addStretch()
-            v.addWidget(b)
+            v.addWidget(self.nav_btns[i])
         self.nav_btns[0].setChecked(True)
         self.nav.idClicked.connect(self._go)
         v.addSpacing(T.S2)
@@ -419,8 +448,8 @@ class MainWindow(QMainWindow):
         self.library.focus_search()
 
     def page_at(self, name: str) -> int:
-        """Where a page is in the sidebar, by its name in PAGES."""
-        return [icon for _, icon in self.PAGES].index(name)
+        """A page's number, by its name in PAGES."""
+        return [page.lower() for page, _ in self.PAGES].index(name)
 
     def open_settings(self, section: str) -> None:
         self._go(self.page_at("settings"))
@@ -659,6 +688,8 @@ class MainWindow(QMainWindow):
 
     def _emit(self, kind: str, data: dict) -> None:
         """Called from worker threads; harmless no-op once the window is gone."""
+        if self._shut:
+            return  # one that's still busy after CLUTCH closed must not touch the window
         try:
             self.bridge.event.emit(kind, data)
         except RuntimeError:
@@ -986,11 +1017,13 @@ class MainWindow(QMainWindow):
             self.review.unload()
             self.library.unload()
             self.montage_page.unload()
+            self.matches.set_gaming(True)
         else:  # back from the game: pick up clips saved meanwhile and load the one you're on
             self.review.refresh()
             self.review.load_current()
             self.library.load_current()
             self.montage_page.load_current()
+            self.matches.set_gaming(False)
             self._show_check()
             if self._space_due:
                 self._check_space(new_clip=True)
@@ -1002,6 +1035,7 @@ class MainWindow(QMainWindow):
             self.review.load_current()
             self.library.load_current()
             self.montage_page.load_current()
+            self.matches.load_current()
             self._show_check()
 
     def showEvent(self, e) -> None:
@@ -1027,7 +1061,8 @@ class MainWindow(QMainWindow):
     def _leave_fullscreen(self) -> None:
         if not self.is_full:
             return
-        page = self.review if self.pages.currentWidget() is self.review else self.library.clip
+        now = self.pages.currentWidget()
+        page = now if now in (self.review, self.matches) else self.library.clip
         getattr(page, "toggle_fullscreen", lambda: None)()
         if self.is_full:
             self.set_fullscreen(False)
@@ -1057,6 +1092,7 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- events
     def on_event(self, kind: str, d: dict) -> None:
+        self.matches.on_event(kind, d)
         if kind == "state":
             st = d["state"]
             self._show_state(st)
@@ -1079,6 +1115,8 @@ class MainWindow(QMainWindow):
             self._session["clips"] += 1
             if d.get("path"):
                 self.stats.clip(hero, req.kills, req.headshots, req.label)
+                if self.banner.text().startswith(NOT_SAVED):
+                    self.banner.hide()  # clips save again
             self.stat_lbls["clips"].setText(str(self._session["clips"]))
             self._show_state(self._state)  # the combo is over
             self._check_space(new_clip=True)
@@ -1098,9 +1136,11 @@ class MainWindow(QMainWindow):
                 self._recorder_msg = d["msg"]
                 picture = d["msg"] in (BLACK, FROZEN_PICTURE) or "skipping frames" in d["msg"]  # OBS does answer
                 self.show_banner(d["msg"], None if picture else ("Test connection", self._test_obs))
-            elif getattr(self, "_recorder_msg", None) and self.banner.text() == self._recorder_msg:
-                self._recorder_msg = None
-                self.banner.hide()  # OBS problem fixed itself (e.g. you opened OBS)
+            else:  # it comes every 15 s, so a clip that failed for another reason, like a full drive, stays on screen
+                was, self._recorder_msg = getattr(self, "_recorder_msg", None), None
+                said = self.banner.text()
+                if said and (said == was or said.startswith(NOT_SAVED) and (was or "Can't reach OBS" in said)):
+                    self.banner.hide()  # OBS problem fixed itself (e.g. you opened OBS)
         elif kind == "space":
             self._show_space(d["drive"], d["free"])
         elif kind == "backup":
@@ -1113,7 +1153,7 @@ class MainWindow(QMainWindow):
             if d.get("fatal"):
                 self._show_state("error")
             self.show_banner(d["msg"])
-            if d["msg"].startswith("Saving clip failed"):
+            if d["msg"].startswith(NOT_SAVED):
                 # you're probably in game: say so on screen, not just in the app window
                 self.toast.pop("Clip not saved", d["msg"].split(": ", 1)[-1], T.DANGER, 6000)
         elif kind == "relabeled":
@@ -1147,12 +1187,16 @@ class MainWindow(QMainWindow):
         self.library.load_current()
 
     def closeEvent(self, e) -> None:
+        if self._ending:
+            e.ignore()  # it closes by itself in a moment
+            return
         if self.s["general"]["minimize_to_tray"] and not self._quitting:
             e.ignore()
             self._leave_fullscreen()
             self.review.unload()
             self.library.unload()
             self.montage_page.unload()
+            self.matches.unload()
             self.hide()
             self.tray.showMessage("CLUTCH is still clipping", "Right-click the tray icon to quit.",
                                   QSystemTrayIcon.Information, 2500)
@@ -1169,30 +1213,86 @@ class MainWindow(QMainWindow):
         if common.working:
             QMessageBox.information(self, "Quit CLUTCH", "CLUTCH is still finishing a video. Quit when it's done.")
             return False
+        if self.matches.running and QMessageBox.question(
+                self, "Quit CLUTCH", "Clips are still being made from a match. Quit without them?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return False
         return not self.montage_page.running or QMessageBox.question(
             self, "Quit CLUTCH", "A montage is still being made. Quit and lose it?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
     def quit(self) -> None:
-        if not self._ok_to_quit():
+        if self._ending or not self._ok_to_quit():
             return
         self._quitting = True
         self._shutdown()
         QApplication.quit()
 
-    def _shutdown(self) -> None:
+    def windows_ends(self, *_a) -> None:
+        """Windows asks whether it may shut down. Another program can still stop that, so CLUTCH goes on."""
+        self._session_end = time.monotonic()
         try:
             self.stats.flush()
         except OSError:
-            pass
-        self.montage_page.shutdown()
-        if self.runner:
-            self.runner.stop()
+            log.exception("writing the stats")
+
+    def about_to_quit(self) -> None:
+        """Also when Windows ends the program without asking the window to close. It allows about 5 s."""
+        if not self._shut:
+            self._quitting = True
+            self._shutdown()
+
+    _shut = False
+
+    def _shutdown(self) -> None:
+        if self._ending or self._shut:
+            return
+        self._ending = True
         try:
-            self._unhook_hotkeys()
-        except Exception:  # noqa: BLE001
-            pass
-        self.tray.hide()
+            self._close_down()
+        finally:
+            self._ending, self._shut = False, True
+
+    def _close_down(self) -> None:
+        hurry = time.monotonic() - self._session_end < 60
+        for step in (self.stats.flush, self._unhook_hotkeys, self.matches.shutdown,
+                     lambda: self._finish_saves(2.5 if hurry else SAVE_WAIT, quiet=hurry),
+                     self.stats.flush,  # that clip counts too
+                     self.montage_page.shutdown, lambda: self.runner and self.runner.stop(), self.tray.hide):
+            try:
+                step()
+            except Exception:  # noqa: BLE001 - an error that leaves closeEvent can crash Qt, and the rest must be done
+                log.exception("closing")
+
+    def _finish_saves(self, most: float, quiet: bool = False) -> bool:
+        """Let a clip that is being saved arrive in Review. False if it took longer than `most` seconds: OBS's own
+        file is then still in its folder."""
+        if not self.runner:
+            return True
+        out, done = [], threading.Event()
+
+        def work() -> None:
+            try:
+                out.append(self.runner.finish_saves(most))
+            except Exception:  # noqa: BLE001 - never a reason not to close
+                log.exception("waiting for the last clip")
+            done.set()
+        threading.Thread(target=work, name="clutch-last-clip", daemon=True).start()
+        began, note = time.monotonic(), None
+        while not done.wait(0.02) and (waited := time.monotonic() - began) < most + 0.5:
+            if waited > 0.5 and not note and not quiet:
+                self.hide()
+                note = SavingNote()
+                note.show()
+            QApplication.processEvents()
+        if note:
+            note.close()
+            note.deleteLater()
+        QApplication.processEvents()  # its "clip" message, for the stats
+        ok = bool(out and out[0])
+        if not ok:
+            log.warning("closed before the last clip was saved; OBS's own file is still in its folder")
+        return ok
 
 
 INSTANCE_KEY = "clutch-ow-clipper-single-instance"
@@ -1200,7 +1300,6 @@ INSTANCE_KEY = "clutch-ow-clipper-single-instance"
 
 def _setup_logging() -> Path:
     """No console in the installed app: send output and crashes to data/clutch.log."""
-    import logging
     import traceback
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     log = DATA_DIR / "clutch.log"
@@ -1257,6 +1356,8 @@ def main() -> int:
     app.setStyleSheet(T.stylesheet())
     w = MainWindow()
     w.tells_news = True
+    app.commitDataRequest.connect(w.windows_ends, Qt.DirectConnection)
+    app.aboutToQuit.connect(w.about_to_quit, Qt.DirectConnection)
     server.newConnection.connect(lambda: (server.nextPendingConnection(), w.show_normal()))
     if "--tray" not in sys.argv:
         w.show()

@@ -6,7 +6,6 @@ import copy
 import json
 import os
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -18,6 +17,7 @@ import cv2  # noqa: E402
 import send2trash  # noqa: E402
 from PySide6.QtCore import QEvent, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from shiboken6 import isValid  # noqa: E402
 
 import evening as V  # noqa: E402
 from clipper import (backup, detect, engine, gui, library, montage_page as M, recorder, review_page,  # noqa: E402
@@ -86,6 +86,7 @@ class Evening:
         mp.setattr(engine, "time", self.clock)
         mp.setattr(recorder, "time", self.clock)
         mp.setattr(engine, "queue", V.quick_queue(0.4))
+        mp.setattr(sessions.Cutter, "WAIT", 0.3)
         mp.setattr(winutil, "foreground_process_name", lambda: "Overwatch.exe" if self.game.front else "explorer.exe")
         mp.setattr(winutil, "process_running", lambda n: self.obs.running if n == "obs64.exe" else self.game.front)
         mp.setattr(winutil, "launch_obs_hidden", self.obs.launch)
@@ -132,11 +133,11 @@ class Evening:
         w.bridge.event.disconnect()
 
         def listen(kind, d):
-            if not w._quitting:
+            if isValid(w):
                 self.events.append((kind, d))
                 real(kind, d)
         w.bridge.event.connect(listen)
-        for page in (w.review, w.library.clip):
+        for page in (w.review, w.library.clip, w.matches.match):
             page.player.audio.setMuted(True)
         w.show()
         assert until(lambda: w.runner.recorder and self.obs.buffer and self.saw("recorder", ok=True)), self.events
@@ -198,9 +199,19 @@ def check_light(e):
     w = e.win
     assert not e.heavy, e.heavy
     assert w.review._loaded is None and w.review.player.player.source().isEmpty()
-    assert w.library.clip.player.player.source().isEmpty()
+    assert w.library.clip.player.player.source().isEmpty() and w.matches.match.player.player.source().isEmpty()
     ticking = sorted(t.interval() for t in w.findChildren(QTimer) if t.isActive() and not t.isSingleShot())
     assert ticking == [5000, 15000, 3600_000], ticking  # look for new clips (skipped), write the stats, clean up
+
+
+def check_marks(marks, shown):
+    """Each kill is marked when it was really on screen: CLUTCH believes a banner on the 2nd picture of it, or the
+    3rd. Compared with the pictures it got, not with the script: a busy PC gives them late."""
+    assert len(marks) == len(shown)
+    for at, seen in zip(marks, shown):
+        assert seen[0] - .05 <= at <= seen[2] + .05, (at, seen[:4])
+    for (a, sa), (b, sb) in zip(zip(marks, shown), list(zip(marks, shown))[1:]):
+        assert sb[0] - sa[2] - .01 <= b - a <= sb[2] - sa[0] + .01  # whatever the end of the clip was taken to be
 
 
 # =============================================================================== the whole evening
@@ -211,7 +222,8 @@ def test_the_whole_evening(pc):
     w._go(1)
     w._go(0)
     e.in_game()
-    e.game.play(*TRIPLE, (4.4, "assist"), (9.0, "died"))
+    began = e.game.play(*TRIPLE, (4.4, "assist"), (9.0, "died"))
+    e.game.stalls = [(began + 2.2, .9)]  # the PC is too busy just when you get the second one
     for n in (1, 2, 3):
         assert until(lambda: len(e.saw("kill")) == n)
         check_light(e)
@@ -237,7 +249,8 @@ def test_the_whole_evening(pc):
     assert m["score"] == 3.75 and [k["hs"] for k in m["markers"]] == [False, True, False]
     ago = [k["t_from_end"] for k in m["markers"]]
     assert all(-8.5 < t < -3 for t in ago)
-    assert ago[1] - ago[0] == pytest.approx(1.3, abs=.6) and ago[2] - ago[1] == pytest.approx(1.5, abs=.6)
+    check_marks([e.obs.ended[0] + t for t in ago], [e.game.shown[i] for i in range(3)])
+    assert ago[1] - ago[0] > 1.8  # that kill was on screen 0.8 s late, and so is its mark
 
     # ---- back at the desk: trim, keep
     e.leave_game()
@@ -340,8 +353,8 @@ def _real_play():
         hits = []
         for i, img in enumerate(pics["elim"]):
             n = eng.kills.update(eng.bars.count(img, *size), i / 15)
-            hits += [first + i / 15 - length] * n
-        if len(hits) == len(ago) and all(abs(a - b) < .6 for a, b in zip(sorted(hits), sorted(ago))):
+            hits += [(i, first + i / 15 - length)] * n
+        if len(hits) == len(ago) and all(abs(a - b) < .6 for a, b in zip(sorted(h for _, h in hits), sorted(ago))):
             return size, pics, m, hits
     return None
 
@@ -376,8 +389,9 @@ def test_a_real_recording(pc):
     (it,) = e.clips()
     assert it.meta["kills"] == len(hits) == m["kills"] and it.hero == m["hero"]
     ago = [k["t_from_end"] for k in it.meta["markers"]]
-    real = sorted(k["t_from_end"] for k in m["markers"])
-    assert [b - a for a, b in zip(ago, ago[1:])] == pytest.approx([b - a for a, b in zip(real, real[1:])], abs=.6)
+    # the kill was believed on picture i, so the one before it showed the banner too
+    check_marks([e.obs.ended[0] + t for t in ago],
+                [[t for t, n in e.game.film_seen if n >= i - 1] for i, _ in hits])
     assert e.titles().count(f"{it.meta['label']} kill") == 1 and not e.problems
 
 
@@ -397,8 +411,7 @@ def test_obs_closes_and_comes_back_mid_match(pc):
     e.game.play(*TRIPLE)
     assert until(lambda: [d for d in e.saw("clip") if d["path"]])
     assert len(e.clips()) == 1 and len(e.saw("kill")) == 6 and e.titles().count("Triple kill") == 1
-    if not w.banner.isHidden():
-        pytest.xfail(f"gui.py: this stays up though OBS is back and clips save again: {w.banner.text()}")
+    assert w.banner.isHidden()  # nor does it still say that OBS can't be reached
 
 
 def test_obs_is_opened_again_by_itself(pc):
@@ -472,10 +485,9 @@ def test_closing_or_saving_settings_while_a_clip_is_saved(pc, how):
         assert until(lambda: e.saw("clip")) and not e.saw("error")
         return
     w.quit()  # after this the program ends, and its threads with it
-    left = [t.name for t in threading.enumerate() if t.name == "clipper-save"]
-    if left and not e.clips():
-        pytest.xfail("engine.py: LiveRunner.stop doesn't wait for a clip that is being saved")
-    assert len(e.clips()) == 1
+    (it,) = e.clips()
+    assert it.meta["kills"] == 3 and len(it.meta["markers"]) == 3 and it.hero == "Ana"
+    assert stats.Stats(e.data / "stats.json").total("clips") == 1
 
 
 def test_pausing(pc):
@@ -507,12 +519,37 @@ def test_a_full_recording(pc):
     w.toggle_record()
     assert until(lambda: e.saw("record", on=True)) and until(lambda: w.runner.session.live)
     began = e.obs.recording[1]
-    at = e.game.play((.6, ""), (1.4, "hs"), (2.2, "")) - began
+    e.game.play((.6, ""), (1.4, "hs"), (2.2, ""))
     assert until(lambda: e.saw("clip"))
     w.toggle_record()
     assert until(lambda: e.saw("recording")), e.events[-5:]
     (rec,) = sessions.list_recordings()
     assert rec.path == e.obs.recordings[0] and rec.meta["kills"] == 3 and rec.meta["hero"] == "Ana"
     assert [m["hs"] for m in rec.meta["markers"]] == [False, True, False]
-    assert [m["t"] for m in rec.meta["markers"]] == pytest.approx([at + .6, at + 1.4, at + 2.2], abs=.35)
+    check_marks([began + m["t"] for m in rec.meta["markers"]], [e.game.shown[i] for i in range(3)])
     assert len(e.clips()) == 1 and not e.problems  # the clip of it was saved as always
+
+    # ---- the Matches page: quiet while you play, there when you're back
+    assert w.pages.currentIndex() == 0
+    w._go(5)
+    page = w.matches
+    until(lambda: False, .3)
+    assert not page.items and not page._reading and w.gaming
+    assert w.banner.isHidden()
+    e.leave_game()
+    assert until(lambda: [r.path for r in page.items] == [rec.path])
+    assert until(lambda: page.moments_of(page.items[0]))
+    page.open_match(page.items[0])
+    v = page.match
+    assert until(lambda: v.player.player.duration() > 0)
+    v.player.slider.set_trim(300, 1700)  # part of it: the whole play was a clip already
+    e.game.front = True  # you go back in right away: it waits
+    v.make_range()
+    assert until(lambda: w.gaming) and v.player.player.source().isEmpty()
+    until(lambda: False, .7)
+    assert page.running and len(e.clips()) == 1
+    e.leave_game()
+    assert until(lambda: not page.running and len(e.clips()) == 2)
+    (cut,) = [c for c in e.clips() if c.meta.get("from_recording")]
+    assert cut.meta["from_recording"]["file"] == rec.path.name and cut.meta["duration"] == pytest.approx(1.4, abs=.5)
+    assert rec.path.exists() and not e.problems and w.nav_btns[5].text() == "MATCHES"
