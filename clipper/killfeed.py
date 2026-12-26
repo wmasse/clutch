@@ -51,6 +51,7 @@ class KillFeed:
     PAIR = 1.5                 # a banner and its feed line appear within this many seconds
     SOLO_HITS, SOLO_AGE = 5, 0.35  # a line this steady counts without a banner
     DEATH_HITS = 4             # frames your name has to be on the victim's side
+    DEATH_AGAIN = 9.5          # you can't normally respawn and die again sooner; a repeat shows up about 8 s after
     DEAD = 3                   # while you wait to respawn the whole list sits this many lines lower
     BLINK = 0.1                # not seen for longer than this: it was out of sight
     BREAK = 1.5                # not looking for this long (paused, alt-tabbed): what's there may be old
@@ -209,10 +210,11 @@ class KillFeed:
         return new
 
     def death(self, t: float) -> bool:
-        """True once when the feed says you died. The line stays up 7.5 s, longer than a respawn takes."""
+        """True once when the feed says you died. The same death can show again about 8 s later, just after its
+        line is due to fade (seen in real matches on Dec 26), so nothing counts until DEATH_AGAIN has passed."""
         if self._died < self.DEATH_HITS:
             return False
-        new = t - self._death_at > 2.0 and t - self._death_born > self.GONE  # not the same line, hidden for a while
+        new = t - self._death_at > 2.0 and t - self._death_born > self.DEATH_AGAIN  # not the same death again
         self._death_at = t
         if new:
             self._death_born = t

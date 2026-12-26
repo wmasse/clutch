@@ -80,6 +80,29 @@ def test_one_death_hidden_for_a_while_is_one_death():
     assert n == 2
 
 
+def deaths(*spans):
+    """When a death is counted, if your name is the victim's during these spans."""
+    k, out = feed(), []
+    for i in range(80 * 15):
+        t = i * DT
+        k._died = k._died + 1 if any(a <= t < b for a, b in spans) else 0
+        if k.death(t):
+            out.append(round(t))
+    return out
+
+
+@pytest.mark.parametrize("gap", [7.7, 7.9, 8.0, 8.5, 9.0])
+@pytest.mark.parametrize("up", [0.5, 2, 5])
+def test_the_same_death_shown_again_is_one_death(gap, up):
+    # real matches, Dec 26: four deaths were each counted again 7.9-8.0 s later
+    assert deaths((5, 5 + up), (5 + gap, 5 + gap + up)) == [5]
+
+
+def test_dying_again_after_a_respawn_counts():
+    # the shortest real gap that day was 21.5 s
+    assert deaths((5, 12.4), (15.5, 22.9), (37, 44.4)) == [5, 16, 37]
+
+
 def test_random_fights_with_everything_going_wrong():
     wrong = own = 0
     for seed in range(120):
