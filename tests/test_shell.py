@@ -10,7 +10,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -61,6 +61,8 @@ def win(tmp_path, monkeypatch, looked):
     yield w
     w._quitting = True
     w.close()
+    w.deleteLater()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)  # or every later test restyles this window too
     app.processEvents()
 
 
