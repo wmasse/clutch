@@ -47,8 +47,9 @@ def test_x_pressed_again_while_the_file_is_locked(st, monkeypatch):
         class win:
             store = st
             note_binned = staticmethod(lambda it: calls.append("deleted") if it else None)
-        list = type("L", (), {"currentRow": staticmethod(lambda: 0)})
+        list = type("L", (), {"current_row": staticmethod(lambda: 0)})
         unload = staticmethod(lambda: None)
+        _offer_undo = staticmethod(lambda gone: calls.append("undo offered"))
 
         def current(self):
             return self.items[0]
@@ -69,7 +70,7 @@ def test_x_pressed_again_while_the_file_is_locked(st, monkeypatch):
     monkeypatch.setattr(common.QApplication, "processEvents", lambda *a: page.discard())  # X again
     monkeypatch.setattr(review_page.QMessageBox, "warning", lambda *a: errors.append(a))
     page.discard()
-    assert calls == ["deleted"] and not errors and len(st.review_clips()) == 2
+    assert calls == ["deleted", "undo offered"] and not errors and len(st.review_clips()) == 2
 
 
 def _clip(st, name="0"):

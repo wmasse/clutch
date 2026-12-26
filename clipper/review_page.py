@@ -4,26 +4,55 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from . import theme as T
-from .common import bin_clip, page_header as _page_header, retry as _retry, run_with_progress
+from . import controls as K, icons, theme as T
+from .cards import ClipView
+from .combo import ASSIST_REASON
+from .common import bin_clip, retry as _retry, run_with_progress
 from .settings import DATA_DIR
 from .store import ClipItem
-from .widgets import ClipCard, Player, TrimRow, UploadDialog, fill_hero_combo, hero_color, lbl
+from .widgets import Player, TrimRow, UploadDialog, fill_hero_combo, hero_color
 
 if TYPE_CHECKING:
     from .gui import MainWindow
 
+UNDO_MS = 6000
+EMPTY, CLIP = 0, 1
 
-class _Queue(QListWidget):
-    """Review queue: prefers 370px, but gives way (to 300) before the player's buttons do."""
 
-    def sizeHint(self) -> QSize:
-        return QSize(370, 400)
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def facts(it: ClipItem) -> str:
+    """The one line under a clip's name."""
+    m, parts = it.meta, []
+    if m.get("kills"):
+        secs = m.get("combo_seconds") or 0
+        parts.append(_count(m["kills"], "kill") + (f" in {secs:.1f} s" if m["kills"] > 1 and secs else ""))
+    if m.get("headshots"):
+        parts.append(_count(m["headshots"], "headshot"))
+    parts.append(f"{it.when:%a %b} {it.when.day}, {it.when:%H:%M}")
+    return "  ·  ".join(parts)
+
+
+def badges(meta: dict) -> list[str]:
+    """What's special about a clip, in words."""
+    out = []
+    for key, one in (("ult_kills", "Ultimate kill"), ("env_kills", "Environmental kill")):
+        if n := meta.get(key):
+            out.append(one if n == 1 else f"{n} {one.lower()}s")
+    why = meta.get("reason") or ""
+    if why == ASSIST_REASON:
+        out.append("With assists")
+    elif why and not why[0].isdigit() and why not in out:  # "2 kills in 5 s" says nothing new
+        if not (meta.get("env_kills") and why == "Environmental kill"):
+            out.append(why)
+    return out
 
 
 class ReviewPage(QWidget):
@@ -31,178 +60,323 @@ class ReviewPage(QWidget):
         super().__init__()
         self.win = win
         self.setObjectName("page")
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 24, 28, 24)
-        outer.setSpacing(16)
-        outer.addLayout(_page_header("REVIEW", "Keep the bangers. Bin the rest."))
+        self.outer = QVBoxLayout(self)
+        self.head = K.PageHeader("REVIEW")
+        self.outer.addWidget(self.head)
         root = QHBoxLayout()
-        root.setSpacing(24)
-        outer.addLayout(root, 1)
+        self.root = root
+        self.outer.addLayout(root, 1)
 
-        self.list = _Queue()  # 370 wide when there's room, down to 300 in a small window
-        self.list.setMinimumWidth(300)
-        self.list.setMaximumWidth(370)
-        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.list.currentRowChanged.connect(self._select)
-        root.addWidget(self.list)
+        # ---- the clips waiting
+        self.side = QWidget()
+        sv = QVBoxLayout(self.side)
+        sv.setContentsMargins(0, 0, 0, 0)
+        sv.setSpacing(T.S2)
+        self.list = ClipView("row", win.s, win.thumbs)
+        self.list.setAccessibleName("Clips waiting for review")
+        self.list.current_changed.connect(self._select)
+        self.list.menu_requested.connect(self._menu)
+        sv.addWidget(self.list, 1)
+        root.addWidget(self.side)
+        self.undo = K.Notice()
+        self.undo.action.setToolTip("Bring the clip back (Ctrl+Z)")
 
         self.stack = QStackedWidget()
         root.addWidget(self.stack, 1)
 
         empty = QWidget()
-        ev = QVBoxLayout(empty)
-        ev.addStretch()
-        big = lbl("ALL CAUGHT UP", font=T.Fonts.disp(44))
-        big.setAlignment(Qt.AlignCenter)
-        ev.addWidget(big)
-        sub = lbl("New clips land here the moment they're captured. Go frag.", "muted")
-        sub.setAlignment(Qt.AlignCenter)
-        ev.addWidget(sub)
-        ev.addStretch()
+        self.empty_box = QVBoxLayout(empty)
+        self.empty_box.setContentsMargins(0, 0, 0, 0)
+        self.empty_box.addWidget(K.EmptyState(
+            "tick", "ALL CAUGHT UP", "New clips land here when you play.", ("Open library", lambda: self._page(1)),
+            ("Clip now", win.clip_now), big=True), 1)
         self.stack.addWidget(empty)
 
+        # ---- the clip you're on
         content = QWidget()
         cv = QVBoxLayout(content)
         cv.setContentsMargins(0, 0, 0, 0)
-        cv.setSpacing(12)
+        cv.setSpacing(T.S2)
+        self.cv = cv
+        self.about = QWidget()
+        av = QVBoxLayout(self.about)
+        av.setContentsMargins(0, 0, 0, 0)
+        av.setSpacing(T.S1)
         top = QHBoxLayout()
-        self.title = lbl("", font=T.Fonts.disp(36))
-        top.addWidget(self.title)
-        top.addStretch()
+        top.setSpacing(T.S2)
+        self.title = K.Elided("", "title")
+        top.addWidget(self.title, 1)
+        self.fav_btn = K.button("", self.toggle_fav, "quiet", "star", "Favorite (B)")
+        self.copy_btn = K.button("", self.copy_for_discord, "quiet", "copy", "Copy for Discord (D)")
+        top.addWidget(self.fav_btn)
+        top.addWidget(self.copy_btn)
+        av.addLayout(top)
+        line = QHBoxLayout()
+        line.setSpacing(T.S2)
         self.chip = T.HeroChip("", T.MUTED)
-        top.addWidget(self.chip)
-        cv.addLayout(top)
-        self.meta = lbl("", "muted")
-        self.meta.setWordWrap(True)  # wraps in a narrow window instead of forcing it wider
-        cv.addWidget(self.meta)
-        self.player = Player()
+        line.addWidget(self.chip)
+        line.addSpacing(T.S1)
+        self.meta = K.Elided("", "body")
+        self.meta.setObjectName("sub")
+        line.addWidget(self.meta)
+        self.badge_row = QHBoxLayout()
+        self.badge_row.setSpacing(6)
+        line.addSpacing(T.S1)
+        line.addLayout(self.badge_row)
+        line.addStretch(1)
+        av.addLayout(line)
+        cv.addWidget(self.about)
+
+        self.player = Player(fullscreen=self.toggle_fullscreen)
+        self.player.video.setMinimumHeight(min(180, self.player.video.minimumHeight()))
+        self.player.video.installEventFilter(self)
         cv.addWidget(self.player, 1)
 
-        cv.addLayout(TrimRow(self.player, self.export))
+        self.tools = QWidget()
+        tv = QVBoxLayout(self.tools)
+        tv.setContentsMargins(0, 0, 0, 0)
+        tv.setSpacing(T.S2)
+        tv.addLayout(TrimRow(self.player, self.export))
         self.player.slider.trimChanged.connect(self._trim_changed)
 
         edit = QHBoxLayout()
-        edit.addWidget(lbl("HERO", "h2"))
+        edit.setSpacing(T.S2)
         self.hero = QComboBox()
-        self.hero.setMinimumWidth(180)
+        self.hero.setAccessibleName("Hero")
+        self.hero.setToolTip("Who you were playing (H)")
+        self.hero.setMinimumWidth(170)
         self.hero.setMaxVisibleItems(18)
         edit.addWidget(self.hero)
-        edit.addSpacing(12)
-        edit.addWidget(lbl("NAME", "h2"))
         self.rename = QLineEdit()
-        self.rename.setPlaceholderText("Optional, e.g. 'Nano blade 5k on Lijiang'")
+        self.rename.setAccessibleName("Name")
+        self.rename.setPlaceholderText("Name (optional)")
+        self.rename.setMaxLength(100)
+        self.rename.setToolTip("Name this clip (F2). Enter keeps it.")
         edit.addWidget(self.rename, 1)
-        cv.addLayout(edit)
+        tv.addLayout(edit)
+        self._hero_keys = (self.hero, self.hero.view(), self.hero.view().parentWidget())  # the last is its popup
+        for w in self._hero_keys:
+            w.installEventFilter(self)
 
         actions = QHBoxLayout()
-        actions.setSpacing(14)
-        self.del_btn = T.SlantButton("Delete", T.DANGER, filled=False, hint="X  ·  Del")
-        self.up_btn = T.SlantButton("Keep + Upload", T.ACCENT_2, filled=False, hint="U")
-        self.keep_btn = T.SlantButton("Keep", T.ACCENT, hint="K  ·  Enter")
-        for b in (self.del_btn, self.up_btn, self.keep_btn):
-            b.setMinimumHeight(58)
-            actions.addWidget(b, 1)
+        actions.setContentsMargins(0, T.S1, 0, 0)
+        actions.setSpacing(T.S3)
+        self.del_btn = T.SlantButton("Delete", T.DANGER, filled=False, hint="X")
+        self.up_btn = T.SlantButton("Keep + upload", T.ACCENT_2, filled=False, hint="U")
+        self.keep_btn = T.SlantButton("Keep", T.ACCENT, hint="K")
+        self.del_btn.setToolTip("Goes to Recently deleted, so you can undo it (X or Delete)")
+        self.up_btn.setToolTip("Keep it, then upload it to YouTube (U)")
+        self.keep_btn.setToolTip("Move it to your Library (K or Enter)")
+        for b, share in ((self.del_btn, 2), (self.up_btn, 2), (self.keep_btn, 3)):
+            actions.addWidget(b, share)
         self.del_btn.clicked.connect(self.discard)
         self.up_btn.clicked.connect(lambda: self.keep(upload=True))
-        self.keep_btn.clicked.connect(self.keep)
-        cv.addLayout(actions)
+        self.keep_btn.clicked.connect(lambda: self.keep())
+        tv.addLayout(actions)
+        cv.addWidget(self.tools)
         self.stack.addWidget(content)
+        K.no_wheel(self)
 
-        # QLineEdit claims plain letters/Delete while typing, so these never fire mid-rename.
+        p = self.player
+        once = (self.keep, self.discard, self._keep_upload, self.toggle_fullscreen, self.toggle_fav,
+                self.copy_for_discord, self.export, p.toggle, p.toggle_mute)  # holding X mustn't bin them all
+        # Fields you type in claim the letters first (see eventFilter), so these never fire mid-word.
         for keys, fn in ((("K", "Return", "Enter"), self.keep), (("X", "Delete"), self.discard),
-                         (("U",), lambda: self.keep(upload=True)), (("Space",), self.player.toggle),
-                         (("Left",), lambda: self.player.seek(-2000)), (("Right",), lambda: self.player.seek(2000)),
-                         (("I",), self.player.mark_in), (("O",), self.player.mark_out),
-                         (("Escape",), self.player.clear_trim), (("E",), self.export),
-                         (("Period",), lambda: self.player.jump_marker(1)),
-                         (("Comma",), lambda: self.player.jump_marker(-1))):
+                         (("U",), self._keep_upload), (("Space",), p.toggle),
+                         (("Left",), lambda: p.seek(-2000)), (("Right",), lambda: p.seek(2000)),
+                         (("I",), p.mark_in), (("O",), p.mark_out), (("A",), p.trim_to_action),
+                         (("Home",), p.to_start), (("Escape",), self.escape), (("E",), self.export),
+                         (("Period",), lambda: p.jump_marker(1)), (("Comma",), lambda: p.jump_marker(-1)),
+                         (("Down",), lambda: self._step(1)), (("Up",), lambda: self._step(-1)),
+                         (("D",), self.copy_for_discord), (("F",), self.toggle_fullscreen), (("M",), p.toggle_mute),
+                         (("F2",), self.edit_name), (("H",), self.pick_hero), (("B",), self.toggle_fav)):
             for k in keys:
                 QShortcut(QKeySequence(k), self, activated=fn, context=Qt.WidgetWithChildrenShortcut,
-                          autoRepeat=fn not in (self.keep, self.discard))  # holding X mustn't bin them all
-        QShortcut(QKeySequence("Down"), self, activated=lambda: self._step(1), context=Qt.WidgetWithChildrenShortcut)
-        QShortcut(QKeySequence("Up"), self, activated=lambda: self._step(-1), context=Qt.WidgetWithChildrenShortcut)
+                          autoRepeat=fn not in once)
 
         self.items: list[ClipItem] = []
         self._loaded = None
         self._draft = None  # (clip, trim) while the player is closed because you went into the game
         self._busy = False  # trimming/moving: don't let anything reopen (and lock) the file
+        self._full = False
+        self._binned: ClipItem | None = None  # what the Undo button is about
+        self._roomy: tuple | None = None
+        self._fit()
 
+    # ---- layout
+    def _fit(self) -> None:
+        """Margins and the queue's width for this much room."""
+        w, h = self.width(), self.height()
+        look = (self._full, w < 940, w >= 1500, h < 700)
+        if look == self._roomy:
+            return
+        self._roomy = look
+        full, narrow, wide, low = look
+        if full:
+            self.outer.setContentsMargins(0, 0, 0, T.S2)
+        else:
+            x = T.MARGIN_COMPACT if narrow else T.MARGIN
+            y = T.S3 if low else T.MARGIN
+            self.outer.setContentsMargins(x, y, x, y)
+        self.outer.setSpacing(0 if full else T.S2 if low else T.S4)
+        self.root.setSpacing(0 if full else T.S4 if narrow else T.S5)
+        self.side.setFixedWidth(264 if narrow else 360 if wide else 300)
+        self.cv.setSpacing(T.S2 if low else T.S3)
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._fit()
+
+    def _page(self, i: int) -> None:
+        self.win._go(i)
+        self.win.nav_btns[i].setChecked(True)
+
+    # ---- the queue
     def _step(self, d: int) -> None:
-        if self.items:
-            self.list.setCurrentRow(max(0, min(len(self.items) - 1, self.list.currentRow() + d)))
+        if self.items and not self._typing():
+            self.list.set_current_row(max(0, min(len(self.items) - 1, self.list.current_row() + d)))
 
     def refresh(self, keep_row: int | None = None) -> None:
         cur = self.current()
         cur_path = cur.path if cur else None
         self.items = self.win.store.review_clips()
-        self.list.blockSignals(True)
-        self.list.clear()
-        row_to_select = 0
-        for i, it in enumerate(self.items):
-            card = ClipCard(it, self.win.s)
-            li = QListWidgetItem()
-            li.setSizeHint(card.sizeHint())
-            self.list.addItem(li)
-            self.list.setItemWidget(li, card)
-            self.win.thumbs.request(it.path, card.set_thumb)
-            if it.path == cur_path:
-                row_to_select = i
-        self.list.blockSignals(False)
-        if keep_row is not None:
-            row_to_select = min(keep_row, len(self.items) - 1)
+        self.list.set_items(self.items)
+        for m in self.findChildren(QMenu, options=Qt.FindDirectChildrenOnly):
+            m.close()  # it was about a clip that may no longer be the current one
         self.win.set_review_count(len(self.items))
-        if cur_path and keep_row is None and self.items and self.items[row_to_select].path == cur_path:
+        self.head.set_sub(f"{_count(len(self.items), 'clip')} waiting" if self.items else "")
+        if self._binned and not self._binned.path.exists():
+            self.undo.dismiss()  # brought back some other way, such as Ctrl+Z
+        self._place_undo()
+        if not self.items:
+            self._leave_fullscreen()
+            self.unload()
+            self.side.hide()  # empty state uses the full width so it sits centred
+            self.stack.setCurrentIndex(EMPTY)
+            return
+        self.side.setVisible(not self._full)
+        self.stack.setCurrentIndex(CLIP)
+        row = self.list.row_of(cur_path) if cur_path else -1
+        if row >= 0 and keep_row is None:
             # still on the same clip: leave the name, hero and trim you're working on alone
-            self.list.blockSignals(True)
-            self.list.setCurrentRow(row_to_select)
-            self.list.blockSignals(False)
-            it = self.items[row_to_select]
+            self.list.set_current_row(row, emit=False)
+            it = self.items[row]
             if it.hero != cur.hero:  # found out who you were playing meanwhile
-                self.chip.set(it.hero, hero_color(it.hero, self.win.s))
                 if self.hero.currentText() == cur.hero:
-                    self.hero.setCurrentText(it.hero)
+                    self._set_hero(it.hero)
+            self._describe(it)
             self.load_current()
             return
-        if not self.items:
-            self.unload()
-            self.list.hide()  # empty state uses the full width so it sits centred
-            self.stack.setCurrentIndex(0)
-            return
-        self.list.show()
-        self.stack.setCurrentIndex(1)
-        if self.list.currentRow() != row_to_select:
-            self.list.setCurrentRow(row_to_select)
-        else:
-            self._select(row_to_select)
+        row = max(0, min(keep_row or 0, len(self.items) - 1))
+        self.list.set_current_row(row, emit=False)
+        self._select(row)
 
     def current(self) -> ClipItem | None:
-        r = self.list.currentRow()
+        r = self.list.current_row()
         return self.items[r] if 0 <= r < len(self.items) else None
 
-    def _select(self, row: int) -> None:
+    def _set_hero(self, hero: str) -> None:
+        if self.hero.findText(hero) < 0:  # or keeping the clip would file it under Unknown
+            self.hero.addItem(hero)
+        self.hero.setCurrentText(hero)
+
+    def _describe(self, it: ClipItem) -> None:
+        """Everything on the page that only shows the clip's details."""
+        self.title.setText(it.title)
+        self.chip.set(it.hero, hero_color(it.hero, self.win.s))
+        self.meta.setText(facts(it))
+        while self.badge_row.count():
+            w = self.badge_row.takeAt(0).widget()
+            w.hide()
+            w.deleteLater()
+        for text in badges(it.meta):
+            b = QLabel(text)
+            b.setFont(T.Fonts.role("caption"))
+            b.setStyleSheet(f"color:{T.TEXT}; background:{T.LINE}; border-radius:4px; padding:3px 8px;")
+            self.badge_row.addWidget(b)
+        fav = bool(it.meta.get("fav"))
+        self.fav_btn.setIcon(icons.icon("star-filled" if fav else "star", T.ACCENT if fav else T.TEXT_2))
+        self.fav_btn.setToolTip("Remove from favorites (B)" if fav else "Favorite (B)")
+        self.fav_btn.setAccessibleName("Favorite, on" if fav else "Favorite")
+
+    def _select(self, _row: int) -> None:
         it = self.current()
         if not it:
             return
-        self.title.setText(it.title)
-        self.chip.set(it.hero, hero_color(it.hero, self.win.s))
-        m = it.meta
-        parts = []
-        if m.get("kills"):
-            parts.append(f"{m['kills']} kills in {m.get('combo_seconds', 0):.1f}s")
-        if m.get("headshots"):
-            parts.append(f"{m['headshots']} lethal headshot{'s' if m['headshots'] != 1 else ''}")
-        parts.append(it.when.strftime("%a %b %d, %H:%M"))
-        if m.get("markers"):
-            parts.append("◆ press , and . to jump between kills")
-        self.meta.setText("   ·   ".join(parts))
+        self._describe(it)
         fill_hero_combo(self.hero, self.win.s)
-        self.hero.setCurrentText(it.hero)
+        self._set_hero(it.hero)
         self.rename.clear()
         self._loaded = self._draft = None
         self.load_current()
         self._trim_changed()
         self.list.setFocus()
 
+    def _menu(self, row: int, pos: QPoint) -> None:
+        if self._busy:
+            return
+        self.list.set_current_row(row)
+        it = self.current()
+        if not it:
+            return
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        for words, key, fn in self._menu_rows(it):
+            if not words:
+                m.addSeparator()
+                continue
+            # After the tab is only a hint. The keys themselves belong to the page.
+            m.addAction(f"{words}\t{key}" if key else words).triggered.connect(lambda *_, f=fn: f())
+        m.popup(pos)
+
+    def _menu_rows(self, it: ClipItem) -> tuple:
+        line = ("", "", None)
+        return (("Keep", "K", self.keep), ("Keep and upload…", "U", self._keep_upload), line,
+                ("Copy for Discord", "D", self.copy_for_discord), ("Export…", "E", self.export), line,
+                ("Remove from favorites" if it.meta.get("fav") else "Favorite", "B", self.toggle_fav),
+                ("Name this clip", "F2", self.edit_name), ("Show in Explorer", "", self.show_in_folder), line,
+                ("Delete", "X", self.discard))
+
+    # ---- typing
+    def _typing(self) -> bool:
+        return self.rename.hasFocus() or self.hero.view().isVisible()
+
+    def edit_name(self) -> None:
+        if self.current() and not self._full:
+            self.rename.setFocus(Qt.ShortcutFocusReason)
+            self.rename.selectAll()
+
+    def pick_hero(self) -> None:
+        if self.current() and not self._full:
+            self.hero.setFocus(Qt.ShortcutFocusReason)
+            self.hero.showPopup()
+
+    def eventFilter(self, obj, e) -> bool:
+        kind = e.type()
+        if kind == QEvent.MouseButtonDblClick and obj is self.player.video:
+            self.toggle_fullscreen()
+            return True
+        if kind == QEvent.Hide and obj is self._hero_keys[-1]:  # chosen: K keeps again, rather than finding Kiriko
+            QTimer.singleShot(0, self, self.list.setFocus)
+        if kind == QEvent.ShortcutOverride and obj in self._hero_keys:
+            # Letters find a hero here, and Enter chooses one: neither may keep or delete the clip.
+            open_ = self.hero.view().isVisible()
+            if (e.text().isprintable() and e.text() and not e.modifiers() & Qt.ControlModifier) or (
+                    open_ and e.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End, Qt.Key_Return, Qt.Key_Enter,
+                                          Qt.Key_Escape, Qt.Key_Delete, Qt.Key_Left, Qt.Key_Right)):
+                e.accept()
+                return True
+        return super().eventFilter(obj, e)
+
+    def escape(self) -> None:
+        if self._full:
+            self.toggle_fullscreen()
+        elif self.rename.hasFocus() or self.hero.hasFocus():
+            self.list.setFocus()
+        else:
+            self.player.clear_trim()
+
+    # ---- the player
     def showEvent(self, e) -> None:
         super().showEvent(e)
         self.load_current()
@@ -210,6 +384,21 @@ class ReviewPage(QWidget):
     def hideEvent(self, e) -> None:
         super().hideEvent(e)
         self.player.player.pause()  # no sound from a page you can't see
+        self._leave_fullscreen()
+
+    def toggle_fullscreen(self) -> None:
+        if not self._full and not self.current():
+            return
+        self._full = not self._full
+        for w in (self.head, self.side, self.about, self.tools):
+            w.setVisible(not self._full)
+        self._fit()
+        self.win.set_fullscreen(self._full)
+        self.list.setFocus() if not self._full else self.setFocus()
+
+    def _leave_fullscreen(self) -> None:
+        if self._full:
+            self.toggle_fullscreen()
 
     def load_current(self) -> None:
         """Load the selected clip into the player, unless you're in game (saves memory) or the
@@ -231,15 +420,53 @@ class ReviewPage(QWidget):
         self._loaded = None
 
     def _trim_changed(self) -> None:
-        self.keep_btn.hint = "K  ·  trimmed" if self.player.slider.has_trim() else "K  ·  Enter"
+        self.keep_btn.hint = "K  ·  trimmed" if self.player.slider.has_trim() else "K"
         self.keep_btn.updateGeometry()
         self.keep_btn.update()
+
+    # ---- what you can do with a clip
+    def toggle_fav(self) -> None:
+        from .recorder import read_sidecar, write_sidecar
+        it = self.current()
+        if self._busy or not it:
+            return
+        it.meta["fav"] = not it.meta.get("fav")
+        try:
+            write_sidecar(it.path, {**read_sidecar(it.path), "fav": it.meta["fav"]})
+        except OSError as e:
+            it.meta["fav"] = not it.meta["fav"]
+            QMessageBox.warning(self, "Couldn't change favorite", str(e))
+        self.list.refresh(it.path)
+        self._describe(it)
+
+    def copy_for_discord(self) -> None:
+        from . import widgets
+        it = self.current()
+        if self._busy or not it:
+            return
+        self.player.player.pause()
+        self._busy = True  # the clip must stay where it is while the copy is made
+        try:
+            widgets.copy_for_discord(self.win, it,
+                                     self.player.trim_seconds() if self.player.slider.has_trim() else None)
+        finally:
+            self._busy = False
+        self.refresh()
+
+    def show_in_folder(self) -> None:
+        from .widgets import show_in_folder
+        if it := self.current():
+            show_in_folder(it.path)
 
     def export(self) -> None:
         from .widgets import ExportDialog
         it = self.current()
-        if it:
+        if it and not self._busy:
+            self.player.player.pause()
             ExportDialog(it, self.win.s, self.player.trim_seconds(), self.win).exec()
+
+    def _keep_upload(self) -> None:
+        self.keep(upload=True)
 
     def keep(self, upload: bool = False) -> None:
         if self._busy:
@@ -258,7 +485,7 @@ class ReviewPage(QWidget):
         it = self.current()
         if not it:
             return None
-        row = self.list.currentRow()
+        row = self.list.current_row()
         a, b = self.player.trim_seconds()
         duration = self.player.player.duration() / 1000
         hero, name = self.hero.currentText(), self.rename.text()  # now: new clips may arrive while it trims
@@ -292,14 +519,39 @@ class ReviewPage(QWidget):
         it = self.current()
         if self._busy or not it:  # X again while this clip is still being deleted
             return
-        row = self.list.currentRow()
+        row = self.list.current_row()
         self._busy = True
         try:
             self.unload()
-            self.win.note_binned(bin_clip(self.win.store, it))
+            gone = bin_clip(self.win.store, it)
+            self.win.note_binned(gone)
         except OSError as e:
             QMessageBox.warning(self, "Couldn't delete clip", str(e))
             return
         finally:
             self._busy = False
         self.refresh(keep_row=row)
+        if gone:
+            self._offer_undo(gone)
+
+    # ---- undo
+    def _offer_undo(self, gone: ClipItem) -> None:
+        self._binned = gone
+        self.undo.show_message("Deleted", "info", ("Undo", self.undo_delete), closable=False, ms=UNDO_MS)
+        self._place_undo()
+
+    def _place_undo(self) -> None:
+        """Under the queue, where it moves neither the video nor the buttons. With no clips left, under the
+        empty page's words."""
+        if self.items:
+            self.side.layout().addWidget(self.undo)
+        else:
+            self.empty_box.addWidget(self.undo, 0, Qt.AlignHCenter)
+        self.undo.setMinimumWidth(0 if self.items else 300)
+
+    def undo_delete(self) -> None:
+        self.undo.dismiss()
+        idle = not self.rename.text() and not self.player.slider.has_trim()
+        path = self.win.undo_delete()
+        if path and idle and (row := self.list.row_of(path)) >= 0:
+            self.list.set_current_row(row)  # unless you've started on the next clip, show the one that's back

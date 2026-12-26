@@ -74,7 +74,7 @@ def win(tmp_path, monkeypatch):
     gui.T.Fonts.init()
     monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
     monkeypatch.setattr(stats, "STATS_PATH", tmp_path / "stats.json", raising=False)
-    for m in (library, gui, review_page):
+    for m in (S, library, gui, review_page):
         monkeypatch.setattr(m, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(winutil, "foreground_process_name", lambda: "")
     monkeypatch.setattr(gui.QMessageBox, "warning", lambda *a: pytest.fail(str(a[2:])))
