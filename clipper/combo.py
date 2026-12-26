@@ -145,7 +145,8 @@ class ComboTracker:
                 self.active = {"start": min(times), "last": max(times),
                                "kills": list(self.recent), "bonuses": list(self.bonuses), "reason": ""}
             elif (c.get("count_assists") and now >= self.cooldown_until and len(streak) >= 2
-                  and self.streak_elims >= c["min_kills"]):
+                  and self.streak_elims >= c["min_kills"]
+                  and sum(k.headshot for k in streak) >= c["min_headshots"]):
                 # the game calls it a triple, but an assist is one of the three
                 self.active = {"start": streak[0].t, "last": max(streak[-1].t, self.streak_last),
                                "kills": list(streak), "bonuses": [], "reason": ASSIST_REASON}

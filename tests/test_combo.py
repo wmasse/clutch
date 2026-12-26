@@ -85,3 +85,25 @@ def test_save_gate_blocks_duplicates():
     assert g.check(late, 112)                   # all its kills were before the last save
     new = ClipRequest(start=109, end=115, kills=3, headshots=1, score=4)
     assert g.check(new, 119) == ""              # kills after the last save: a new clip
+
+
+def test_assists_keep_the_headshot_rule():
+    """With assists counted too, a play still needs the headshots you asked for."""
+    def play(headshots, need):
+        c = ComboTracker({**CFG, "count_assists": True, "min_headshots": need})
+        out = []
+        for i in range(200):
+            t = i / 10
+            if t in (1.0, 5.0):
+                c.add_kill(t)
+                c.add_elim(t)
+                if headshots:
+                    c.mark_headshot(t)
+            if t == 3.0:
+                c.add_elim(t)  # the assist
+            if r := c.tick(t):
+                out.append(r)
+        return out
+    assert play(headshots=False, need=2) == []
+    assert len(play(headshots=True, need=2)) == 1
+    assert len(play(headshots=False, need=0)) == 1
