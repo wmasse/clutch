@@ -70,6 +70,8 @@ HERO_PROFILE = {_key(h): k for k, names in _HEROES.items() for h in names.split(
 def profile_for(hero: str, settings: Optional[dict] = None) -> Profile:
     """settings["profiles"] may hold:
         enabled: false                          only the global rule, for every hero
+        sniper: false (or any profile key)      that profile adds nothing
+        flicks: false                           no single-flick clips
         heroes: {"Widowmaker": "standard"}      another profile for one hero
         tweaks: {"sniper": {"flick_min": 0.7}}  other numbers for one profile
     Anything unreadable in there is ignored."""
@@ -78,6 +80,10 @@ def profile_for(hero: str, settings: Optional[dict] = None) -> Profile:
         return PROFILES["standard"]
     chosen = {_key(h): k for h, k in _dict(cfg.get("heroes")).items()}.get(_key(hero))
     p = PROFILES.get(chosen if isinstance(chosen, str) else "") or PROFILES[HERO_PROFILE.get(_key(hero), "standard")]
+    if cfg.get(p.key, True) is False:
+        return PROFILES["standard"]
+    if cfg.get("flicks", True) is False:
+        p = replace(p, rules=tuple(r for r in p.rules if not r.flick))
     tweaks = {}
     for name in ("before", "after", "flick_min"):
         try:

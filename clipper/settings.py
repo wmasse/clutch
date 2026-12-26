@@ -49,6 +49,10 @@ DEFAULTS: dict = {
         "max_combo_seconds": 30.0,    # never wait longer than this from the first kill
         "cooldown_seconds": 2.0,
     },
+    "profiles": {                     # extra clips for some heroes, on top of the rule above
+        "sniper": True, "precision": True, "burst": False, "support": False, "teamfight": False,
+        "flicks": False,              # not ready: the flick score still has to be tuned on real Widowmaker clips
+    },
     "detection": {
         "kill_min_saturation": 110,   # how vivid the red kill banners must be (lower = more sensitive)
         "headshot_threshold": 0.75,

@@ -313,6 +313,13 @@ FIELDS = [
         ("combo", "post_roll_seconds", "Keep recording after last kill (s)", "float", (0, 15)),
         ("combo", "max_combo_seconds", "Max combo length (s)", "float", (5, 120)),
     ]),
+    ("EXTRA CLIPS BY HERO", [
+        ("profiles", "sniper", "Widowmaker, Hanzo, Ashe: 2 kills, 1 headshot", "bool", None),
+        ("profiles", "precision", "Cassidy, Kiriko, Sojourn…: 2 headshots", "bool", None),
+        ("profiles", "burst", "Genji, Tracer, Echo…: 2 fast kills", "bool", None),
+        ("profiles", "support", "Ana, Mercy, Lúcio…: 2 kills", "bool", None),
+        ("profiles", "teamfight", "Tanks, Reaper, Pharah…: 3 kills in 12 s", "bool", None),
+    ]),
     ("DETECTION", [
         ("detection", "kill_min_saturation", "Kill banner color strictness", "int", (40, 230)),
         ("detection", "headshot_threshold", "Headshot icon threshold", "float", (0.3, 0.99)),

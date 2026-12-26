@@ -19,6 +19,7 @@ import numpy as np
 
 from .combo import STREAK_GAP, ClipRequest, ComboTracker
 from .detect import HeroDetector, KillBarCounter, KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px
+from .hero_profiles import ProfileWatcher
 from .killfeed import KillFeed
 from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration
 
@@ -75,6 +76,7 @@ class Engine:
         self._name_warned = False
         self.rises = {w.name: RiseDetector(cf) for w in [self.hs] + [b[0] for b in self.bonus] if w}
         self.combo = ComboTracker({**settings["combo"], "headshot_link_seconds": det["headshot_link_seconds"]})
+        self.extra = ProfileWatcher(settings)  # smaller plays that matter for some heroes
         self.hero_det = HeroDetector(DATA_DIR / "heroes", self.regions["hero"], det["hero_min_score"])
         self.manual_hero = settings["heroes"].get("manual_hero", "")
         self.auto_hero: str = ""
@@ -143,6 +145,7 @@ class Engine:
             self._elim_at = t
         for i in range(new_kills):
             kill = self.combo.add_kill(t)
+            self.extra.add_kill(kill)
             self._streak_blows += 1
             log.info("final blow (%s)%s", self.hero, "" if elims else ", from the kill feed line")
             if blows:
@@ -196,10 +199,11 @@ class Engine:
                 self.auto_hero = ""  # not seen for a while: better Unknown than the previous hero
                 self.emit("hero", {"hero": "Unknown", "auto": True})
 
-        req = self.combo.tick(t)
+        req = self._tick(t)
         if req:
             self._streak_clipped = True
-            log.info("clip: %s, %d kills, %d headshots", req.label, req.kills, req.headshots)
+            log.info("clip: %s, %d kills, %d headshots%s", req.label, req.kills, req.headshots,
+                     f" ({req.reason})" if req.reason else "")
         if self.combo.in_combo and not was_combo:
             self._streak_clipped = True
             self.emit("combo", {"kills": len(self.combo.active["kills"])})
@@ -230,9 +234,19 @@ class Engine:
                 crops[k] = crop(gray, r)
         return self.process(crops, bgr.shape[1], bgr.shape[0], t)
 
+    def _tick(self, t: float) -> Optional[ClipRequest]:
+        """A clip from the main rule, or from this hero's profile when the main rule didn't take the kills."""
+        req = self.combo.tick(t)
+        hit = self.extra.tick(t, self.hero, self.combo.in_combo or req is not None)
+        if req or not hit or not hit.reason:
+            return req
+        return ClipRequest(start=hit.start, end=hit.end, kills=len(hit.kills),
+                           headshots=sum(k.headshot for k in hit.kills), score=self.combo._score(hit.kills, []),
+                           marks=[(k.t, k.headshot) for k in hit.kills], reason=hit.reason)
+
     def tick_idle(self, t: float) -> Optional[ClipRequest]:
         """Advance timers when not grabbing frames (paused / game not focused)."""
-        req = self.combo.tick(t)
+        req = self._tick(t)
         if req:
             self.stats["clips"] += 1
         return req

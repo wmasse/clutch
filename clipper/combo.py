@@ -33,6 +33,7 @@ class ClipRequest:
     bonuses: list[str] = field(default_factory=list)
     manual: bool = False
     marks: list = field(default_factory=list)  # [(t, headshot)] per kill, same clock as start/end
+    reason: str = ""  # set when a hero profile asked for this clip, not the main rule
 
     @property
     def label(self) -> str:
@@ -48,7 +49,7 @@ class ClipRequest:
         return {
             "label": self.label, "kills": self.kills, "headshots": self.headshots,
             "score": round(self.score, 2), "bonuses": self.bonuses, "manual": self.manual,
-            "combo_seconds": round(self.duration, 2),
+            "combo_seconds": round(self.duration, 2), **({"reason": self.reason} if self.reason else {}),
         }
 
 
