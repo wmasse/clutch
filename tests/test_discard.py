@@ -131,7 +131,7 @@ def test_trim_keeps_the_full_clip_and_survives_failure(st, tmp_path, monkeypatch
     monkeypatch.setattr(store.os, "rename", real)
     (tmp_path / "t.mp4").write_bytes(b"short")
     new = st.swap_in_trim(kept, tmp_path / "t.mp4", 30, 10, 29)
-    assert new.read_bytes() == b"short" and _meta(new)["markers"] == [{"t_from_end": -1.0}]
+    assert new.read_bytes() == b"short" and _meta(new)["markers"] == [{"t_from_end": -1.0}] and _meta(new)["duration"] == 19
     full = st.restore(st.binned_clips()[0])
     assert full.name == "0 (full).mp4" and full.read_bytes() == b"x" and new.read_bytes() == b"short"
     assert _meta(full)["markers"] == [{"t_from_end": -2.0}] and "trimmed" not in _meta(full)

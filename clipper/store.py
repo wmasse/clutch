@@ -335,7 +335,7 @@ class ClipStore:
         shift, length = full_dur - end, end - start
         meta["markers"] = [{**m, "t_from_end": round(m["t_from_end"] + shift, 3)}
                            for m in meta.get("markers", []) if -length <= m["t_from_end"] + shift <= 0]
-        meta["trimmed"] = True
+        meta["trimmed"], meta["duration"] = True, round(length, 2)
         try:
             write_json(new.with_suffix(".json"), meta)  # first: recover() can finish the rest after a crash
             os.rename(ready, new)
