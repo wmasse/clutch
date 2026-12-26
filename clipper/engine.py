@@ -404,7 +404,7 @@ class LiveRunner:
                 continue
             if req is None:
                 return
-            why = gate.check(req, time.monotonic())
+            why = gate.check(req, req.end)  # when it was asked for: it may have waited here for a slow save
             if why:
                 now = time.monotonic()
                 if now - last_skip_note > 3:  # a held hotkey fires many times: say it once
@@ -416,10 +416,12 @@ class LiveRunner:
             if req.duration + 4 > buf:
                 self.emit("warn", {"msg": f"Combo lasted {req.duration:.0f}s but the replay buffer is {buf}s: "
                                           "the start may be cut. Raise it in OBS."})
+            asked = time.monotonic()
             try:
                 path = self.recorder.save(req, hero) if self.recorder else None
+                asked = max(asked, getattr(self.recorder, "asked_at", 0.0))
                 if path:
-                    gate.mark_saved(time.monotonic())
+                    gate.mark_saved(asked)  # not now: a play that ended while OBS was writing isn't in this clip
                     if hero == "Unknown":
                         hero = self._hero_from_clip(Path(path)) or hero
                 self.emit("clip", {"req": req, "hero": hero, "path": str(path) if path else ""})

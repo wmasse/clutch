@@ -417,6 +417,7 @@ class OBSRecorder:
             raise RecorderError("OBS's replay buffer was stopped, so there was nothing to save for this one. "
                                 "CLUTCH has started it again: your next clips will save.")
         before = self._last()
+        self.asked_at = time.monotonic()  # nothing after this is sure to be in the clip
         self._req("save_replay_buffer")
         saved_at = time.monotonic()  # the replay ends (about) now: kill markers are measured back from here
         path = None
@@ -478,6 +479,7 @@ class HotkeyRecorder:
         watch = Path(self.cfg["import_dir"]) if self.cfg.get("import_dir") else None
         exts = {".mp4", ".mkv", ".mov"}
         before = {p for p in watch.rglob("*") if p.suffix.lower() in exts} if watch and watch.exists() else set()
+        self.asked_at = time.monotonic()
         self.keyboard.send(self.cfg["hotkey"])
         saved_at = time.monotonic()
         if not watch:
