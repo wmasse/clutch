@@ -129,7 +129,7 @@ def test_late_banner_is_not_a_second_elimination():
     e.bars.count = lambda *a: 0
     todo = {}
     e.kills.update = lambda n, t: todo.get(round(t, 1), (0, []))[0]
-    e.feed.update = lambda sl, n, t: todo.get(round(t, 1), (0, []))[1]
+    e.feed.update = lambda sl, n, t, *a: todo.get(round(t, 1), (0, []))[1]
     crops = {"elim": np.zeros((9, 9, 3), np.uint8), "killfeed": np.zeros((9, 9, 3), np.uint8)}
 
     def total(events):

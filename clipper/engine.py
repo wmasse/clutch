@@ -164,7 +164,7 @@ class Engine:
         gray = cv2.cvtColor(feed, cv2.COLOR_BGR2GRAY) if feed is not None and (self.hs or self.feed.ready) else None
         blows = []
         if self.feed.ready and gray is not None:
-            blows = self.feed.update(self.feed.slots(gray, screen_w, screen_h), new_kills, t)
+            blows = self.feed.update(self.feed.slots(gray, screen_w, screen_h), new_kills, t, feed, screen_h)
             new_kills = len(blows)
             if self.feed.unmatched >= 12 and not self.stats["kills"] and not self._name_warned:
                 self._name_warned = True

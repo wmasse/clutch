@@ -3,7 +3,8 @@
 Overwatch's kill feed (top right) lists the player who landed the final blow on the left of each line.
 A new line with your name on the left is your final blow. It counts at once when a banner under the
 crosshair confirms it, and after a moment on its own when the banner was hidden (effects, kill cam).
-Assists and kill cams show a banner but no such line.
+Assists and kill cams show a banner but no such line. Turrets and mechs do have one, only smaller, and
+don't count: the game leaves them out of its own multi-kills too.
 
 Lines are told apart by where your name starts: they are right-aligned, so that depends on the victim's
 name and stays the same for as long as the line is up.
@@ -16,6 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from . import devicekill
 from .detect import frac_to_px, imread
 
 
@@ -35,6 +37,8 @@ class Line:
     env_pictured: bool = False
     ult_looks: int = 0            # frames checked for the ultimate's disc, and how many had it
     ult_hits: int = 0
+    small: int = 0                # frames it looked like a turret's or mech's line, less those it didn't
+    device: bool = False          # it is one: never counts
 
 
 class KillFeed:
@@ -53,6 +57,7 @@ class KillFeed:
     DEATH_HITS = 4             # frames your name has to be on the victim's side
     DEATH_AGAIN = 9.5          # you can't normally respawn and die again sooner; a repeat shows up about 8 s after
     DEAD = 3                   # while you wait to respawn the whole list sits this many lines lower
+    DEVICE_LOOKS = 3           # this many looks at a small line settle that it's a turret or a mech
     BLINK = 0.1                # not seen for longer than this: it was out of sight
     BREAK = 1.5                # not looking for this long (paused, alt-tabbed): what's there may be old
 
@@ -61,6 +66,7 @@ class KillFeed:
         self.name = imread(name_png, cv2.IMREAD_GRAYSCALE) if Path(name_png).exists() else None
         self.lines: list[Line] = []
         self._name_x: dict[int, int] = {}  # where your name starts on each line (720p)
+        self._name_y: dict[int, float] = {}  # and its middle, in the region image (720p)
         self._cand: dict[int, tuple[int, int | None]] = {}  # slot -> (frames in a row, name x)
         self._shifted = [] if self.name is None else [
             cv2.warpAffine(self.name, np.float32([[1, 0, dx], [0, 1, dy]]), self.name.shape[::-1],
@@ -90,7 +96,7 @@ class KillFeed:
         limit = screen_w * k - x0 * k - self.VICTIM_EDGE - tw
         res = cv2.matchTemplate(img, self.name, cv2.TM_CCOEFF_NORMED)
         res[~np.isfinite(res)] = 0.0
-        out, weak = {}, []
+        out, weak, ys = {}, [], {}
         victim = False
         for _ in range(8):
             _, score, _, (x, y) = cv2.minMaxLoc(res)
@@ -109,14 +115,15 @@ class KillFeed:
                 slot = max(0, round(row))
                 if score >= self.MIN_SCORE:
                     out.setdefault(slot, x)
+                    ys.setdefault(slot, y + th / 2)
                 elif score >= self.KNOWN_SCORE:
-                    weak.append((slot, x))
-        for slot, x in weak:  # only good enough for a line we know and can't see clearly elsewhere
+                    weak.append((slot, x, y + th / 2))
+        for slot, x, mid in weak:  # only good enough for a line we know and can't see clearly elsewhere
             if (slot not in out and all(abs(x - o) > self.SAME_X for o in out.values())
                     and any(ln.x is not None and abs(ln.x - x) <= self.SAME_X and 0 <= slot - ln.slot <= 2
                             for ln in self.lines)):
-                out[slot] = x
-        self._name_x = out
+                out[slot], ys[slot] = x, mid
+        self._name_x, self._name_y = out, ys
         self._died = self._died + 1 if victim else 0
         return sorted(out)
 
@@ -141,6 +148,24 @@ class KillFeed:
         return (sum(self._weight(known[s], t) for s in hit) - 0.6 * wrong
                 - 0.4 * sum(1 for s in slots if hit and s not in known and s > min(hit)))
 
+    def _slid_up(self, slots: list[int], t: float, blink: float) -> bool:
+        """A full feed slides up a line for half a second and hides its top one. Without this, every line
+        would look new. One line that is now on top may just as well be a new kill, so that isn't enough."""
+        up = [s for s in slots if any(ln.slot == s + 1 and ln.x is not None and self._name_x.get(s) is not None
+                                      and self._same(ln.x, self._name_x[s]) and t - ln.seen <= blink
+                                      for ln in self.lines)]
+        return len(up) == len(slots) and (len(up) >= 2 or up[:1] > [0])
+
+    def _looks_small(self, ln: Line, feed_bgr: np.ndarray | None, screen_h: int) -> bool:
+        if feed_bgr is None or ln.x is None or ln.slot not in self._name_y:
+            return False
+        k, half = screen_h / self.BASE_H, devicekill.HALF
+        top = round((self._name_y[ln.slot] - half) * k)
+        line = feed_bgr[max(0, top):top + round(2 * half * k), int((ln.x + self.name.shape[1]) * k):]
+        if top < 0 and line.size:  # the top line: what's cut off is above it
+            line = cv2.copyMakeBorder(line, -top, 0, 0, 0, cv2.BORDER_CONSTANT)
+        return devicekill.is_small(line)
+
     def _alive(self, ln: Line, t: float) -> bool:
         """Could this line still be on screen (or just hidden by something bright)?"""
         if ln.x is None:
@@ -151,8 +176,10 @@ class KillFeed:
         # with a victim's name just as long; if it never did, it isn't a feed line at all.
         return t - ln.seen <= 0.3 and ln.back < ln.born + self.LIFE
 
-    def update(self, slots: list[int], banners: int, t: float) -> list[Line]:
-        """Feed it this frame's lines and new banners; returns the lines that are new final blows."""
+    def update(self, slots: list[int], banners: int, t: float, feed_bgr: np.ndarray | None = None,
+               screen_h: int = BASE_H) -> list[Line]:
+        """Feed it this frame's lines and new banners; returns the lines that are new final blows.
+        With the picture they were read from, it also tells turrets and mechs from players."""
         if self._last_t is None or t - self._last_t > self.BREAK:
             self._watching_since = t
         blink = max(self.BLINK, 1.5 * (t - (self._last_t or t)))  # missing one frame isn't being out of sight
@@ -167,6 +194,8 @@ class KillFeed:
         self.lines = [ln for ln in self.lines if self._alive(ln, t)]
         was = {id(ln): ln.slot for ln in self.lines}
         shift = max((0, 1, 2, 3, 4, 5, -self.DEAD), key=lambda k: self._fit(slots, k, t))  # the first of equals
+        if self._fit(slots, shift, t) <= 0 and self._slid_up(slots, t, blink):
+            shift = -1
         here: dict[int, Line] = {}
         if self._fit(slots, shift, t) > 0:
             for ln in self.lines:
@@ -196,7 +225,12 @@ class KillFeed:
         self.unmatched += banners
         new = []
         for ln in self.lines:
-            if ln.final_blow or t - ln.born > self.PAIR:
+            if ln.final_blow or ln.device or t - ln.born > self.PAIR:
+                continue
+            if ln.seen == t:
+                ln.small += 1 if self._looks_small(ln, feed_bgr, screen_h) else -1
+                ln.device = ln.small >= self.DEVICE_LOOKS
+            if ln.small > 0:  # looks like a turret: wait until that's settled
                 continue
             if self._banners:
                 self._banners.pop(0)
