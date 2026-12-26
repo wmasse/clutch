@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import ctypes
+import io
 import logging
 import os
 import shutil
@@ -697,6 +698,7 @@ class MainWindow(QMainWindow):
 
     def start_runner(self) -> None:
         self.runner = LiveRunner(self.s, self._emit)
+        self._screen_msg = ""  # a new start may say again that it can't see the game
         self.runner.paused = not self.s["general"]["start_watching_on_launch"]
         self._show_paused()
         self.runner.start()
@@ -1111,6 +1113,10 @@ class MainWindow(QMainWindow):
             hero = d["hero"]
             self.hero_chip.set(hero.upper(), hero_color(hero, self.s))
         elif kind == "clip":
+            if not d.get("path") and self.s["recorder"].get("backend") == "obs":  # there is no file: don't say there is
+                self._show_state(self._state)
+                self.on_event("error", {"msg": f"{NOT_SAVED}: OBS didn't give CLUTCH a file for this one."})
+                return
             req, hero = d["req"], d["hero"]
             self._session["clips"] += 1
             if d.get("path"):
@@ -1141,6 +1147,14 @@ class MainWindow(QMainWindow):
                 said = self.banner.text()
                 if said and (said == was or said.startswith(NOT_SAVED) and (was or "Can't reach OBS" in said)):
                     self.banner.hide()  # OBS problem fixed itself (e.g. you opened OBS)
+        elif kind == "screen":  # the picture of the game can't be read, or (ok) it can again
+            was, self._screen_msg = getattr(self, "_screen_msg", ""), "" if d["ok"] else d["msg"]
+            if not d["ok"]:
+                self.show_banner(d["msg"])
+                if not was:
+                    self.toast.pop("CLUTCH can't see the game", "No clips are saved until it can.", T.DANGER, 6000)
+            elif was and self.banner.text() == was:
+                self.banner.hide()
         elif kind == "space":
             self._show_space(d["drive"], d["free"])
         elif kind == "backup":
@@ -1298,14 +1312,56 @@ class MainWindow(QMainWindow):
 INSTANCE_KEY = "clutch-ow-clipper-single-instance"
 
 
+class LogFile(io.TextIOBase):
+    """clutch.log, for everything that's printed or logged. When it's full it becomes clutch.log.1, in place of the
+    one before. (logging's own rotating handler can't rename a file that sys.stderr has open on Windows.)"""
+    FULL = 2_000_000
+
+    def __init__(self, path: Path):
+        self.path, self._lock = path, threading.RLock()
+        self._open()
+
+    def _open(self) -> None:
+        self._f = open(self.path, "a", encoding="utf-8", errors="replace", buffering=1)  # noqa: SIM115
+        self._size = self.path.stat().st_size
+        self._next = self.FULL
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        with self._lock:
+            if self._size >= self._next:
+                self._turn()
+            self._f.write(text)
+            self._size += len(text.encode("utf-8", "replace")) + text.count("\n") * (os.linesep != "\n")
+        return len(text)
+
+    def _turn(self) -> None:
+        self._f.close()
+        try:
+            os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+        except OSError:  # open in another program: go on with this one and try again later
+            self._open()
+            self._next = self._size + self.FULL // 10
+            return
+        self._open()
+
+    def flush(self) -> None:
+        with self._lock:
+            self._f.flush()
+
+    def close(self) -> None:
+        """It stays open as long as CLUTCH runs."""
+
+
 def _setup_logging() -> Path:
     """No console in the installed app: send output and crashes to data/clutch.log."""
     import traceback
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     log = DATA_DIR / "clutch.log"
     if sys.stdout is None or sys.stderr is None or FROZEN:
-        f = open(log, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 - lives for the process
-        sys.stdout = sys.stderr = f
+        sys.stdout = sys.stderr = LogFile(log)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     # obsws-python logs connection parameters, including the password, at INFO: keep those out of the log
     logging.getLogger("obsws_python").setLevel(logging.ERROR)

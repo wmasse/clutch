@@ -417,3 +417,52 @@ def test_quitting_later_waits_as_usual_when_the_shutdown_was_called_off(win, clo
     win._session_end -= 61
     win.quit()
     assert runner.asked == [gui.SAVE_WAIT]
+
+
+# ---------------------------------------------------------------- what the review of the night asked for
+def test_no_file_from_obs_is_never_a_clip(win, monkeypatch):
+    pops, beeps = [], []
+    monkeypatch.setattr(win.toast, "pop", lambda *a: pops.append(a))
+    monkeypatch.setattr(winutil, "beep", lambda *a: beeps.append(a))
+    win.s["recorder"]["backend"] = "obs"
+    win.on_event("clip", {"req": SimpleNamespace(kills=3, headshots=0, label="Triple"), "hero": "Ana", "path": ""})
+    QTest.qWait(50)
+    assert [p[0] for p in pops] == ["Clip not saved"] and not beeps and not win.banner.isHidden()
+    assert win._session["clips"] == 0 and win.stats.total("clips") == 0
+
+
+def test_says_once_that_the_game_cannot_be_seen(win, monkeypatch):
+    pops, bad = [], {"ok": False, "msg": "CLUTCH can't read the picture of the game."}
+    monkeypatch.setattr(win.toast, "pop", lambda *a: pops.append(a))
+    win.on_event("screen", bad)
+    win.on_event("screen", bad)
+    assert len(pops) == 1 and win.banner.text() == bad["msg"] and not win.banner.isHidden()
+    win.on_event("screen", {"ok": True})
+    assert win.banner.isHidden()
+    win.show_banner("Something else")
+    win.on_event("screen", {"ok": True})
+    assert not win.banner.isHidden()
+    win.on_event("screen", bad)
+    assert len(pops) == 2  # it happened again
+
+
+def test_the_log_stays_small(tmp_path, monkeypatch):
+    import logging
+    monkeypatch.setattr(gui.LogFile, "FULL", 1000)
+    path, old = tmp_path / "clutch.log", tmp_path / "clutch.log.1"
+    f = gui.LogFile(path)
+    h = logging.StreamHandler(f)
+    for i in range(200):
+        print(f"line {i} é", file=f)
+        h.handle(logging.LogRecord("x", 20, "", 0, f"log {i}", (), None))
+    assert path.stat().st_size < 1100 and old.stat().st_size < 1100 and len(list(tmp_path.iterdir())) == 2
+    assert (old.read_text("utf-8") + path.read_text("utf-8")).endswith("line 199 é\nlog 199\n")
+    if sys.platform == "win32":
+        with open(path, "rb"):  # open in another program
+            for i in range(100):
+                print(f"more {i}", file=f)
+        assert "more 0\n" in path.read_text("utf-8") + old.read_text("utf-8") and "more 99" in path.read_text("utf-8")
+        for i in range(60):
+            print(f"after {i}", file=f)
+        assert path.stat().st_size < 1100
+    f._f.close()

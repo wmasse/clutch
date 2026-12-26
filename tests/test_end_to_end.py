@@ -25,7 +25,9 @@ from clipper import (backup, detect, engine, gui, library, montage_page as M, re
 from clipper.recorder import read_sidecar  # noqa: E402
 
 SPEED = 3
-TRIPLE = ((1.0, ""), (2.3, "hs"), (3.8, ""))
+# Not 2.7 to 2.9 s apart: while the first banner goes away, CLUTCH takes a new one for it, and marks it ~0.1 s later.
+TRIPLE = ((1.0, ""), (2.3, "hs"), (4.3, ""))
+QUICK = ((.3, ""), (1.0, "hs"), (1.7, ""))
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows file locks")
 
 
@@ -47,7 +49,7 @@ def replay(tmp_path_factory):
 class Evening:
     """One PC with CLUTCH on it. start() opens CLUTCH; quit() closes it; both can be done again."""
 
-    def __init__(self, tmp, mp, replay, speed=SPEED):
+    def __init__(self, tmp, mp, replay, speed=SPEED, post_roll=1.5):
         self.tmp, self.mp, self.data = tmp, mp, tmp / "data"
         self.clock = V.Clock(speed)
         self.game, self.obs = V.Game(self.clock), V.OBS(tmp / "OBS", replay, self.clock)
@@ -57,6 +59,7 @@ class Evening:
         self._redirect(mp)
         s = copy.deepcopy(S.DEFAULTS)
         s["general"].update(setup_done=True, fps=15 * speed, minimize_to_tray=False)
+        s["combo"]["post_roll_seconds"] = post_roll
         S.save_settings(s)
         self.teach()
 
@@ -174,8 +177,8 @@ class Evening:
 def pc(tmp_path, monkeypatch, replay):
     made = []
 
-    def build(speed=SPEED):
-        made.append(Evening(tmp_path, monkeypatch, replay, speed))
+    def build(speed=SPEED, **k):
+        made.append(Evening(tmp_path, monkeypatch, replay, speed, **k))
         return made[-1]
     q = QApplication.instance() or QApplication([])
     gui.T.Fonts.init()
@@ -216,13 +219,13 @@ def check_marks(marks, shown):
 
 # =============================================================================== the whole evening
 def test_the_whole_evening(pc):
-    e = pc()
+    e = pc(post_roll=S.DEFAULTS["combo"]["post_roll_seconds"])
     w = e.start()
     assert e.obs.profile["SimpleOutput", "RecTracks"] == "31" and e.obs.video.output_height == 1080
     w._go(1)
     w._go(0)
     e.in_game()
-    began = e.game.play(*TRIPLE, (4.4, "assist"), (9.0, "died"))
+    began = e.game.play(*TRIPLE, (4.9, "assist"), (9.0, "died"))
     e.game.stalls = [(began + 2.2, .9)]  # the PC is too busy just when you get the second one
     for n in (1, 2, 3):
         assert until(lambda: len(e.saw("kill")) == n)
@@ -402,13 +405,13 @@ def test_obs_closes_and_comes_back_mid_match(pc):
     e.in_game()
     e.obs.close()
     assert until(lambda: e.saw("recorder", ok=False)) and "OBS" in w.banner.text()
-    e.game.play(*TRIPLE)
+    e.game.play(*QUICK)
     assert until(lambda: "Clip not saved" in e.titles() or e.saw("clip"))
     assert "Clip not saved" in e.titles(), "a clip that wasn't saved was announced as saved"
     assert not e.clips() and w.stats.total("clips") == 0
     e.obs.open()
     assert until(lambda: e.obs.buffer) and until(lambda: e.saw("recorder", ok=True)[1:])
-    e.game.play(*TRIPLE)
+    e.game.play(*QUICK)
     assert until(lambda: [d for d in e.saw("clip") if d["path"]])
     assert len(e.clips()) == 1 and len(e.saw("kill")) == 6 and e.titles().count("Triple kill") == 1
     assert w.banner.isHidden()  # nor does it still say that OBS can't be reached
@@ -420,7 +423,7 @@ def test_obs_is_opened_again_by_itself(pc):
     e.in_game()
     e.obs.close()
     assert until(lambda: e.obs.launches == 1 and len(e.saw("recorder", ok=True)) >= 2)
-    e.game.play(*TRIPLE)
+    e.game.play(*QUICK)
     assert until(lambda: e.saw("clip")) and len(e.clips()) == 1 and e.obs.launches == 1 and w.banner.isHidden()
 
 
@@ -430,7 +433,7 @@ def test_files_in_use_while_saving(pc):
     w = e.start()
     e.in_game()
     e.obs.hold = 1.5  # nobody can move the new replay for 4.5 s of game time
-    e.game.play(*TRIPLE)
+    e.game.play(*QUICK)
     assert until(lambda: e.saw("clip"))
     (it,) = e.clips()
     assert it.meta["kills"] == 3 and len(it.meta["markers"]) == 3 and not e.saw("error")
@@ -450,7 +453,7 @@ def test_overwatch_closes_in_the_middle_of_it(pc):
     e = pc()
     e.start()
     e.in_game()
-    e.game.play(*TRIPLE)
+    e.game.play(*QUICK)
     assert until(lambda: len(e.saw("kill")) == 3)
     e.leave_game()
     assert not e.saw("clip")
@@ -477,7 +480,7 @@ def test_closing_or_saving_settings_while_a_clip_is_saved(pc, how):
     e = pc()
     w = e.start()
     e.in_game()
-    e.game.play(*TRIPLE)
+    e.game.play(*QUICK)
     assert until(lambda: e.obs.replays)
     if how == "settings":
         w.apply_settings()
@@ -504,7 +507,7 @@ def test_pausing(pc):
     assert until(lambda: w.gaming)
     until(lambda: False, 1.5)
     assert not e.saw("kill") and not e.saw("clip")
-    e.game.play(*TRIPLE)
+    e.game.play(*QUICK)
     assert until(lambda: len(e.saw("kill")) == 3)
     w.toggle_pause()  # in the middle of it: what you did still gets saved
     assert until(lambda: e.saw("clip")) and len(e.saw("kill")) == 3
