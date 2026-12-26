@@ -16,6 +16,7 @@ class Kill:
     t: float
     headshot: bool = False
     env: bool = False            # environmental: knocked off the map
+    ult: bool = False            # made with your ultimate
 
 
 @dataclass
@@ -36,6 +37,8 @@ class ClipRequest:
     bonuses: list[str] = field(default_factory=list)
     manual: bool = False
     marks: list = field(default_factory=list)  # [(t, headshot)] per kill, same clock as start/end
+    env_kills: int = 0
+    ult_kills: int = 0
     reason: str = ""  # set when a hero profile asked for this clip, not the main rule
 
     @property
@@ -55,6 +58,8 @@ class ClipRequest:
             "label": self.label, "kills": self.kills, "headshots": self.headshots,
             "score": round(self.score, 2), "bonuses": self.bonuses, "manual": self.manual,
             "combo_seconds": round(self.duration, 2), **({"reason": self.reason} if self.reason else {}),
+            **({"env_kills": self.env_kills} if self.env_kills else {}),
+            **({"ult_kills": self.ult_kills} if self.ult_kills else {}),
         }
 
 
@@ -154,6 +159,7 @@ class ComboTracker:
                 score=self._score(a["kills"], a["bonuses"]),
                 bonuses=[b.name for b in a["bonuses"]],
                 marks=[(k.t, k.headshot) for k in a["kills"]],
+                env_kills=sum(k.env for k in a["kills"]), ult_kills=sum(k.ult for k in a["kills"]),
                 reason="" if len(a["kills"]) >= c["min_kills"] else a["reason"],
             )
             self.active = None

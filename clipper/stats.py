@@ -12,7 +12,7 @@ from pathlib import Path
 from .settings import DATA_DIR
 
 STATS_PATH = DATA_DIR / "stats.json"
-FIELDS = ("kills", "headshots", "clips", "kept", "deleted")
+FIELDS = ("kills", "headshots", "clips", "kept", "deleted", "deaths", "ult_kills")
 
 
 class Stats:
@@ -44,6 +44,11 @@ class Stats:
         if kills > b.get("kills", 0) or (kills == b.get("kills", 0) and headshots > b.get("headshots", 0)):
             self.d["best"] = {"kills": kills, "headshots": headshots, "label": label, "hero": hero,
                               "when": datetime.now().isoformat(timespec="minutes")}
+
+    def death(self, hero: str, kills: int) -> None:
+        self.add("deaths", hero)
+        if kills > self.d.setdefault("best_life", {}).get("kills", 0):
+            self.d["best_life"] = {"kills": kills, "hero": hero, "when": datetime.now().isoformat(timespec="minutes")}
 
     def flush(self) -> None:
         if not self.dirty:

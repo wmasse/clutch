@@ -1026,6 +1026,9 @@ class MainWindow(QMainWindow):
             self._session[key] += 1
             self.stats.add(key, self.runner.engine.hero if self.runner and self.runner.engine else "")
             self.stat_lbls[key].setText(str(self._session[key]))
+        elif kind in ("death", "ult_kill"):  # for the Stats page afterwards; nothing shows while you play
+            hero = self.runner.engine.hero if self.runner and self.runner.engine else ""
+            self.stats.death(hero, d["kills"]) if kind == "death" else self.stats.add("ult_kills", hero)
         elif kind == "combo":
             self.dot.set_state("combo")
             self.state_lbl.setText("COMBO!")

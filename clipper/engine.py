@@ -17,6 +17,7 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
+from . import ultkill
 from .combo import STREAK_GAP, ClipRequest, ComboTracker
 from .detect import HeroDetector, KillBarCounter, KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px
 from .envkill import EnvKillWatcher
@@ -88,6 +89,7 @@ class Engine:
         self._hero_at = float("-inf")  # when the current hero was last confirmed
         self._owed: list[float] = []  # kills read from the feed whose banner may still come
         self._streak_blows, self._streak_clipped = 0, False
+        self.life_kills = 0  # final blows since you last died
         self.stats = {"kills": 0, "headshots": 0, "clips": 0}
         # Setup wizard: when on, send a preview of each detected kill + a kill-feed snapshot
         self.snapshots = False
@@ -154,6 +156,7 @@ class Engine:
             kill = self.combo.add_kill(t)
             self.extra.add_kill(kill)
             self._streak_blows += 1
+            self.life_kills += 1
             log.info("final blow (%s)%s", self.hero,
                      ", seen in the kill feed only" if blows and not blows[i].banner else "")
             if blows:
@@ -192,6 +195,18 @@ class Engine:
                         and self.env.check(ln, self.feed.after_name(ln, feed, screen_h))):
                     ln.kill.env = True
                     log.info("environmental kill (%s)", self.hero)
+
+        if feed is not None and self.feed.ready:
+            for ln in self.feed.lines:
+                if (ln.kill and ln.seen == t and ln.x is not None and ln.ult_looks < ultkill.FRAMES and t - ln.born < 2
+                        and ultkill.check(ln, self.feed.after_name(ln, feed, screen_h))):
+                    ln.kill.ult = True
+                    log.info("ultimate kill (%s)", self.hero)
+                    self.emit("ult_kill", {"t": t})
+            if self.feed.death(t):
+                log.info("you died, %d final blows this life", self.life_kills)
+                self.emit("death", {"t": t, "kills": self.life_kills})
+                self.life_kills = 0
 
         for w, b, key in self.bonus:
             if key in crops and self.rises[w.name].update(len(w.find(crops[key], screen_h))):
@@ -257,7 +272,8 @@ class Engine:
             return req
         return ClipRequest(start=hit.start, end=hit.end, kills=len(hit.kills),
                            headshots=sum(k.headshot for k in hit.kills), score=self.combo._score(hit.kills, []),
-                           marks=[(k.t, k.headshot) for k in hit.kills], reason=hit.reason)
+                           marks=[(k.t, k.headshot) for k in hit.kills], reason=hit.reason,
+                           env_kills=sum(k.env for k in hit.kills), ult_kills=sum(k.ult for k in hit.kills))
 
     def tick_idle(self, t: float) -> Optional[ClipRequest]:
         """Advance timers when not grabbing frames (paused / game not focused)."""

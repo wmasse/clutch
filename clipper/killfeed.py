@@ -32,6 +32,8 @@ class Line:
     kill: object = field(default=None, repr=False)
     env_hits: int = 0             # frames the environmental kill icon was seen on it
     env_pictured: bool = False
+    ult_looks: int = 0            # frames checked for the ultimate's disc, and how many had it
+    ult_hits: int = 0
 
 
 class KillFeed:
@@ -47,6 +49,7 @@ class KillFeed:
     LOST = 1.5                 # remember a line this long when something bright hides it
     PAIR = 1.5                 # a banner and its feed line appear within this many seconds
     SOLO_HITS, SOLO_AGE = 5, 0.35  # a line this steady counts without a banner
+    DEATH_HITS = 4             # frames your name has to be on the victim's side
     BREAK = 1.5                # not looking for this long (paused, alt-tabbed): what's there may be old
 
     def __init__(self, name_png: Path, region):
@@ -61,6 +64,8 @@ class KillFeed:
         self._last_t: float | None = None
         self._watching_since = 0.0
         self._banners: list[float] = []
+        self._died = 0            # frames in a row with you as the victim
+        self._death_at = float("-inf")
         self.unmatched = 0        # banners in a row without one of your lines
 
     @property
@@ -82,6 +87,7 @@ class KillFeed:
         res = cv2.matchTemplate(img, self.name, cv2.TM_CCOEFF_NORMED)
         res[~np.isfinite(res)] = 0.0
         out, weak = {}, []
+        victim = False
         for _ in range(8):
             _, score, _, (x, y) = cv2.minMaxLoc(res)
             if score < self.PROBE:
@@ -93,7 +99,9 @@ class KillFeed:
                 score = max(score, fine if np.isfinite(fine) else 0.0)
             res[max(0, y - 9):y + 10, max(0, x - 40):x + 41] = 0.0
             row = (y + y0 * k - self.FIRST) / self.PITCH
-            if x <= limit and row > -0.4 and abs(row - round(row)) < 0.3:
+            fits = row > -0.4 and abs(row - round(row)) < 0.3
+            victim |= fits and x > limit and score >= self.MIN_SCORE
+            if x <= limit and fits:
                 slot = max(0, round(row))
                 if score >= self.MIN_SCORE:
                     out.setdefault(slot, x)
@@ -105,6 +113,7 @@ class KillFeed:
                             for ln in self.lines)):
                 out[slot] = x
         self._name_x = out
+        self._died = self._died + 1 if victim else 0
         return sorted(out)
 
     def _same(self, a: int | None, b: int | None) -> bool:
@@ -186,6 +195,14 @@ class KillFeed:
             ln.final_blow = True
             self.unmatched = 0
             new.append(ln)
+        return new
+
+    def death(self, t: float) -> bool:
+        """True once when the feed says you died. The line stays up 7.5 s, longer than a respawn takes."""
+        if self._died < self.DEATH_HITS:
+            return False
+        new = t - self._death_at > 2.0
+        self._death_at = t
         return new
 
     @staticmethod
