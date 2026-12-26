@@ -44,7 +44,7 @@ In-game shortcuts: Alt + the first letter of the action. Change them in Settings
 | `E` | export: trimmed, Discord size, or Shorts/TikTok |
 | `F` / `M` / `F2` / `H` / `B` | full screen / mute / rename / hero / favorite |
 | `Ctrl+Z` | bring back what you deleted last |
-| `Ctrl+1` to `Ctrl+5`, `Ctrl+F` | change page, search |
+| `Ctrl+1` to `Ctrl+6`, `Ctrl+F` | change page, search |
 
 **Review:** new clips wait here. ◆ marks your kills on the timeline (red = lethal headshot). Words beside the hero
 show ultimate and environmental kills.
