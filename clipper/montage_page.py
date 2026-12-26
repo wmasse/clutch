@@ -1065,6 +1065,13 @@ class MontagePage(QStackedWidget):
                                "Every clip has already been in a montage. Click the ones you want to use again.")
         self.clip_note.setVisible(bool(self.clip_note.text()))
 
+    def clip_moved(self, old: Path, new: Path) -> None:
+        """A clip you may have chosen is in another folder now. It stays chosen."""
+        if old in self._chosen:
+            self._chosen = self._chosen - {old} | {new}
+        if self.isVisible():
+            self.refresh()
+
     def _list_heroes(self) -> None:
         """Only heroes you have clips of; the filter stays where it was."""
         was, count = self.hero.currentData(), {}

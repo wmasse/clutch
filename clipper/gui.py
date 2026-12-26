@@ -11,9 +11,11 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
-from PySide6.QtCore import QEvent, QObject, QProcess, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QProcess, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QDialog, QGridLayout, QHBoxLayout,
                                QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QStackedWidget, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
@@ -24,7 +26,7 @@ from .backup_ui import tell, when
 from .common import bin_clip, retry as _retry
 from .controls import Elided, KeyCap, NavButton, Notice, button, card, confirm, label
 from .engine import LiveRunner
-from .library import LibraryPage
+from .library import HeroTile, LibraryPage
 from .matches_page import MatchesPage
 from .montage_page import MontagePage
 from .recordcheck import BLACK, FROZEN as FROZEN_PICTURE
@@ -46,6 +48,7 @@ FIGURES_FROM = 720          # a lower window drops the sidebar's three figures f
 class Bridge(QObject):
     """Thread-safe hop from capture/keyboard threads onto the UI thread."""
     event = Signal(str, object)
+    filing = Signal(object)
 
 
 def free_space(folders) -> tuple[str, int] | None:
@@ -184,6 +187,7 @@ class MainWindow(QMainWindow):
         self._stats_timer.start()
         self.bridge = Bridge()
         self.bridge.event.connect(self.on_event)
+        self.bridge.filing.connect(self._file_now)
         self.thumbs = ThumbHub()
         self.toast = T.Toast()
         self.runner: LiveRunner | None = None
@@ -698,6 +702,7 @@ class MainWindow(QMainWindow):
 
     def start_runner(self) -> None:
         self.runner = LiveRunner(self.s, self._emit)
+        self.runner.file_clip = self.file_clip
         self._screen_msg = ""  # a new start may say again that it can't see the game
         self.runner.paused = not self.s["general"]["start_watching_on_launch"]
         self._show_paused()
@@ -747,6 +752,92 @@ class MainWindow(QMainWindow):
                 winutil.set_start_with_windows(want, sys.executable)
         except OSError as e:
             self.show_banner(f"Couldn't change Start with Windows: {e}")
+
+    # ---- the hero scan files a clip under its hero
+    def file_clip(self, path: Path, hero: str) -> Path | None:
+        """Called from the hero scan's thread. The window's own thread looks whether you're using the clip and moves
+        it in one go, so you can't open it in between. Returns where the clip is now, or None: not now."""
+        job = SimpleNamespace(path=Path(path), hero=hero, new=None, begun=False, off=False, lock=threading.Lock(),
+                              done=threading.Event())
+        if self._ending or self._shut:
+            return None
+        try:
+            self.bridge.filing.emit(job)
+        except RuntimeError:  # the window is gone
+            return None
+        if not job.done.wait(5):
+            with job.lock:
+                job.off = not job.begun
+            if job.off or not job.done.wait(20):
+                return None
+        return job.new
+
+    def _file_now(self, job) -> None:
+        with job.lock:
+            if job.off:
+                return
+            job.begun = True
+        try:
+            if not self._in_use(job.path):
+                job.new = self.store.file_hero(job.path, job.hero)
+                if job.new and job.new != job.path:
+                    self._clip_moved(job.path, job.new)
+        except OSError as e:  # another program has it, or its drive is away
+            log.info("not filed yet: %s", e)
+        except Exception:  # noqa: BLE001
+            log.exception("filing a clip")
+        finally:
+            job.done.set()
+
+    def _in_use(self, path: Path) -> bool:
+        """Are you, or is CLUTCH, doing something this clip has to stay put for? In doubt: yes.
+        Not whether you're playing: the scan looks at that itself, and hears of it before this window does."""
+        app = QApplication
+        if (self._ending or self._shut or self._lost
+                or common.working or common.retrying or self.review._busy or self.library.clip._busy
+                or app.activeModalWidget() or app.activePopupWidget() or app.mouseButtons() != Qt.NoButton):
+            return True  # a dialog, an open menu, or a job: any of them may be about this clip
+        if path in self.store.in_montage:
+            return True
+        if path.parent == self.store.review_dir:
+            return False  # it stays where it is and only gets its hero
+        page = self.library.clip
+        open_ = page.current() if self.library.currentWidget() is page else None
+        if open_ and open_.path == path:
+            return True  # you may be typing its name or a note, also while the video is unloaded
+        if any(p.source().isLocalFile() and Path(p.source().toLocalFile()) == path
+               for p in self.findChildren(QMediaPlayer)):
+            return True
+        copied = app.clipboard().mimeData()  # copied, not pasted yet
+        return bool(copied and any(u.isLocalFile() and Path(u.toLocalFile()) == path for u in copied.urls()))
+
+    def _clip_moved(self, old: Path, new: Path) -> None:
+        """Show a clip in its new folder. What's selected, where you scrolled to and what you're typing stay."""
+        lib, grid = self.library, self.library.grid.list
+        for i, it in enumerate(lib.clip.items):  # the ones before and after the clip you're watching
+            if it.path == old:
+                lib.clip.items[i] = ClipItem(new, details(new, {}))
+        picked = [new if p == old else p for p in grid.selected_paths()]
+        row, bar = grid.current_row(), grid.verticalScrollBar()
+        cur, top = grid.item(row), bar.value()
+        was = QApplication.focusWidget()
+        hero = getattr(was, "hero", None) if lib.currentWidget() is lib.heroes else None
+        lib._dirty = True  # not `dirty`: that would show it all again a moment later
+        lib.grid.populate()
+        grid.select_paths(picked, emit=True)
+        if cur and (row := grid.row_of(new if cur.path == old else cur.path)) >= 0:
+            grid.selectionModel().setCurrentIndex(grid.model().index(row, 0), QItemSelectionModel.NoUpdate)
+        bar.setValue(top)
+        if lib.currentWidget() is lib.heroes:
+            lib.heroes.build()
+            for tile in lib.heroes.findChildren(HeroTile):
+                if hero and tile.hero == hero and not tile.isHidden():
+                    tile.setFocus()
+        elif lib.currentWidget() is lib.storage:
+            at = lib.storage.scroll.verticalScrollBar().value()
+            lib.storage.populate()
+            QTimer.singleShot(0, lib.storage, lambda: lib.storage.scroll.verticalScrollBar().setValue(at))
+        self.montage_page.clip_moved(old, new)
 
     @staticmethod
     def _clip_key(path: str) -> str:

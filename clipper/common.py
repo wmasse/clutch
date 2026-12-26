@@ -12,16 +12,24 @@ from .store import ClipItem, ClipStore
 from .widgets import lbl
 
 
+retrying = 0  # file changes that are waiting out a lock right now: they know the clip by where it is
+
+
 def retry(fn, tries: int = 15):
     """Windows can hold a file lock briefly after the player lets go."""
-    for i in range(tries):
-        try:
-            return fn()
-        except PermissionError:
-            if i == tries - 1:
-                raise
-            QApplication.processEvents()
-            time.sleep(0.12)
+    global retrying
+    retrying += 1
+    try:
+        for i in range(tries):
+            try:
+                return fn()
+            except PermissionError:
+                if i == tries - 1:
+                    raise
+                QApplication.processEvents()
+                time.sleep(0.12)
+    finally:
+        retrying -= 1
 
 
 def bin_clip(store: ClipStore, item: ClipItem) -> ClipItem | None:

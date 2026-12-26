@@ -1,5 +1,6 @@
 """The main window around the pages: sidebar, keys, messages, and the warning for a full drive."""
 import copy
+import json
 import os
 import sys
 import time
@@ -10,7 +11,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from PySide6.QtCore import QEvent, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, Qt, QUrl  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -513,3 +514,121 @@ def test_a_hero_nobody_told_about_reaches_the_stats_too(win, tmp_path, monkeypat
     win._name_stats()
     win._name_stats()
     assert win.stats.d["heroes"] == {"Ana": {"clips": 1, "kills": 2}} and "unnamed" not in win.stats.d
+
+
+# ---------------------------------------------------------------- the hero scan files a clip you kept
+@pytest.fixture
+def shelf(win, tmp_path, monkeypatch):
+    """Forty clips in the Library, two of them of nobody yet, and the page that shows them."""
+    import threading
+    monkeypatch.setattr(gui, "threading", threading)
+    def put(hero, name, **more):
+        p = tmp_path / "Saved" / hero / f"{name}.mp4"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+        p.with_suffix(".json").write_text(json.dumps({"hero": hero, "title": name, **more}), "utf-8")
+        return p
+    for i in range(38):
+        put("Ana", f"ana {i:02}", captured_at=f"2026-12-20T20:{i:02}:00")
+    a, b = (put("Unknown", n, captured_at=f"2026-12-20T20:{m}:30", hero_unsure=True) for n, m in (("one", 20), ("two", 21)))
+    win._go(1)
+    win.library.reload()
+    QApplication.processEvents()
+    return a, b
+
+
+def file(win, path, hero="Mei"):
+    """As the hero scan does: from its own thread, while the window goes on."""
+    import threading
+    got = []
+    t = threading.Thread(target=lambda: got.append(win.file_clip(path, hero)))
+    t.start()
+    end = time.time() + 10
+    while t.is_alive() and time.time() < end:
+        QApplication.processEvents()
+        time.sleep(.002)
+    return got[0]
+
+
+def test_filed_clip_leaves_what_you_were_doing_alone(win, shelf):
+    a, b = shelf
+    g = win.library.grid
+    g.list.select_paths([a, b], emit=True)
+    bar = g.list.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    top = bar.value()
+    win.montage_page._chosen = {a}
+    g.search.blockSignals(True)
+    g.search.setText("")
+    g.search.blockSignals(False)
+    new = file(win, a)
+    assert new.parent.name == "Mei" and new.exists() and not a.exists()
+    assert set(g.list.selected_paths()) == {new, b} and bar.value() == top > 0
+    assert win.montage_page._chosen == {new}
+    g.clear_selection()
+    g.focus_search()
+    g.search.setText("t")
+    QTest.keyClicks(g.search, "wo")
+    assert file(win, b).parent.name == "Mei"
+    assert g.search.text() == "two" and QApplication.focusWidget() is g.search
+    QTest.qWait(200)
+    assert [c.hero for c in g.shown()] == ["Mei"]
+
+
+def test_clip_in_use_is_filed_later(win, shelf, monkeypatch):
+    a, b = shelf
+    page, store_ = win.library.clip, win.store
+
+    def stays(p=a):
+        assert file(win, p) is None and p.exists()
+    items = [c for c in store_.saved_clips() if c.path in (a, b)]
+    win.library.open_clip(items, [c.path for c in items].index(a))
+    stays()  # you're looking at it
+    page.name.setText("half a na")
+    new_b = file(win, b)  # the one next to it isn't in use
+    assert new_b.parent.name == "Mei" and page.name.text() == "half a na" and new_b in [c.path for c in page.items]
+    page.name.setText(page.current().title)
+    page.close_clip()
+    m = gui.QMenu(win)
+    m.addAction("Export")
+    m.popup(win.mapToGlobal(win.rect().center()))
+    stays()
+    m.close()
+    d = gui.QDialog(win)
+    d.setModal(True)
+    d.show()
+    stays()
+    d.close()
+    for obj, name, busy in ((gui.common, "working", 1), (gui.common, "retrying", 1), (win.review, "_busy", True),
+                            (page, "_busy", True), (store_, "in_montage", {a}), (win, "_lost", "locked"),
+                            (win, "_ending", True)):
+        was = getattr(obj, name)
+        setattr(obj, name, busy)
+        stays()
+        setattr(obj, name, was)
+    from clipper import widgets
+    widgets.copy_file_to_clipboard(a)
+    stays()
+    QApplication.clipboard().clear()
+    player = win.montage_page.player
+    player.setSource(QUrl.fromLocalFile(str(a)))
+    stays()
+    player.setSource(QUrl())
+    monkeypatch.setattr(store_, "file_hero", lambda *a: (_ for _ in ()).throw(PermissionError("in use")))
+    stays()
+    monkeypatch.undo()
+    assert file(win, a).parent.name == "Mei"
+
+
+def test_filing_gives_up_when_the_window_is_too_busy(win, shelf, monkeypatch):
+    import threading
+    a, _b = shelf
+    real = threading.Event.wait
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: real(self, .1 if t == 5 else t))
+    got = []
+    t = threading.Thread(target=lambda: got.append(win.file_clip(a, "Mei")))
+    t.start()
+    t.join(5)  # the window does nothing meanwhile
+    assert got == [None]
+    QApplication.processEvents()
+    assert a.exists()  # nor does it move a clip nobody waits for any more

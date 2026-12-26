@@ -548,6 +548,45 @@ def test_hero_found_after_the_clip(pc, monkeypatch, closed):
     assert {f: w.stats.total(f) for f in stats.FIELDS} == totals and not e.problems
 
 
+@pytest.mark.parametrize("watching", [False, True])
+def test_clip_kept_before_its_hero_is_known(pc, monkeypatch, watching):
+    """Kept in the middle of a match, without a hero. After the game it gets its hero, folder and stats: right away,
+    or when you've closed it if you're watching it."""
+    looked = []
+    monkeypatch.setattr(detect.HeroDetector, "identify_clip", lambda self, p, *a, **k: looked.append(Path(p)) or "Mei")
+    monkeypatch.setattr(engine.LiveRunner, "SCAN_WAIT", .2)
+    monkeypatch.setattr(engine.LiveRunner, "LATER", .3)
+    e = pc()
+    (e.data / "heroes" / "Ana.png").unlink()
+    w = e.start()
+    e.game.hero = "Unknown"
+    e.in_game()
+    e.game.play(*QUICK)
+    assert until(lambda: e.saw("clip"))
+    w.review.refresh()
+    w.review.rename.setText("Blizzard")
+    w.review.keep()
+    (kept,) = w.library.clips()
+    assert kept.path.parent.name == "Unknown" and not looked and not w.stats.d["heroes"]
+    w._go(1)
+    if watching:
+        w.library.open_clip([kept], 0)
+    e.leave_game()
+    if watching:
+        assert until(lambda: looked)
+        until(lambda: False, 1)
+        assert kept.path.exists() and not e.saw("relabeled") and w.library.clip.player.player.duration() > 0
+        w.library.clip.close_clip()
+    assert until(lambda: e.saw("relabeled"))
+    new = e.data.parent / "Clips" / "Saved" / "Mei" / "Blizzard.mp4"
+    assert new.exists() and not kept.path.exists() and len(looked) == 1
+    m = read_sidecar(new)
+    assert (m["hero"], m["title"], m["kills"], len(m["markers"])) == ("Mei", "Blizzard", 3, 3)
+    assert [(c.path, c.hero) for c in w.library.grid.shown()] == [(new, "Mei")]
+    assert stats.Stats(e.data / "stats.json").d["heroes"] == {"Mei": {"kills": 3, "headshots": 1, "clips": 1}}
+    assert w.stats.total("kept") == 1 and not e.problems and w.banner.isHidden()
+
+
 # =============================================================================== a full recording
 def test_a_full_recording(pc):
     e = pc(speed=1)  # its file is found by the clock on the wall
