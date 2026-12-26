@@ -23,6 +23,13 @@ class EditError(Exception):
     pass
 
 
+class Cancelled(EditError):
+    """Raise it from a progress callback to stop an export: ffmpeg is ended before it reaches you again."""
+
+    def __str__(self) -> str:
+        return "Cancelled."
+
+
 def ffmpeg_exe() -> str:
     try:
         import imageio_ffmpeg
@@ -39,6 +46,9 @@ class Probe:
     fps: float
     has_audio: bool
     audio_streams: int = 0
+    video_codec: str = ""
+    pixels: str = ""       # "yuv420p" is what every player can show
+    audio_codec: str = ""  # of the first sound track
 
 
 def probe(path: Path) -> Probe:
@@ -50,8 +60,17 @@ def probe(path: Path) -> Probe:
     dur = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
     v = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", out)
     f = re.search(r"([\d.]+) fps", out)
+    vc, ac = re.search(r"Video: (\w+)", out), re.search(r"Audio: (\w+)", out)
+    px = re.search(r"Video:.*?\b(yuvj?\d\w*|nv12|p0\d\d\w*|gbr\w*)", out)
     return Probe(dur, int(v[1]) if v else 1920, int(v[2]) if v else 1080,
-                 float(f[1]) if f else 60.0, "Audio:" in out, len(re.findall(r"Stream #.*Audio:", out)))
+                 float(f[1]) if f else 60.0, "Audio:" in out, len(re.findall(r"Stream #.*Audio:", out)),
+                 vc[1] if vc else "", px[1] if px else "", ac[1] if ac else "")
+
+
+def plays_anywhere(path: Path, info: Probe) -> bool:
+    """Will Discord, phones and browsers all play this file as it is?"""
+    return (Path(path).suffix.lower() in (".mp4", ".mov", ".m4v") and info.video_codec == "h264"
+            and info.pixels in ("yuv420p", "yuvj420p") and info.audio_codec in ("", "aac", "mp3"))
 
 
 def _run(args: list[str], total: float, progress: Progress) -> None:
@@ -60,13 +79,16 @@ def _run(args: list[str], total: float, progress: Progress) -> None:
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          encoding="utf-8", errors="replace", creationflags=_NO_WINDOW | _LOW)
     assert p.stdout is not None
-    for line in p.stdout:
-        if progress and line.startswith("out_time_us=") and total > 0:
-            try:
-                progress(min(1.0, int(line.split("=", 1)[1]) / 1e6 / total))
-            except ValueError:
-                pass
-    err = p.stderr.read() if p.stderr else ""
+    try:
+        for line in p.stdout:
+            if progress and line.startswith("out_time_us=") and total > 0:
+                us = line.split("=", 1)[1].strip()  # "N/A" until the first frame is out
+                progress(max(0.0, min(1.0, int(us) / 1e6 / total)) if us.lstrip("-").isdigit() else 0.0)
+        err = p.stderr.read() if p.stderr else ""
+    except BaseException:  # cancelled: don't leave ffmpeg running, or holding the file
+        p.kill()
+        p.communicate()
+        raise
     if p.wait() != 0:
         last = err.strip().splitlines()[-1] if err.strip() else f"exit code {p.returncode}"
         raise EditError(f"Video export failed: {last}")
@@ -131,6 +153,38 @@ def export_trim(src: Path, dst: Path, start: float, end: Optional[float], progre
           "-map", "0:v:0", *amap, *_x264(18), *_audio(info), str(dst)],
          dur, progress)
     return dst
+
+
+def lead_in(src: Path, start: float) -> float:
+    """How many seconds too early an instant trim would begin: it can only start on a whole picture (a keyframe),
+    and most frames only store what changed since the last one."""
+    if start <= 0:
+        return 0.0
+    out = subprocess.run([ffmpeg_exe(), "-hide_banner", "-nostdin", "-ss", f"{start:.3f}", "-noaccurate_seek", "-copyts",
+                          "-skip_frame", "nokey", "-i", str(src), "-frames:v", "1", "-an", "-sn", "-vf", "showinfo",
+                          "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                         creationflags=_NO_WINDOW | _LOW).stderr
+    m = re.search(r"pts_time:([\d.]+)", out)
+    if not m:
+        raise EditError(f"Couldn't read {Path(src).name}.")
+    zero = re.search(r"Duration:.*?start: ([\d.]+)", out)  # recordings don't always count from 0
+    return max(0.0, start - (float(m[1]) - (float(zero[1]) if zero else 0.0)))
+
+
+def export_trim_instant(src: Path, dst: Path, start: float, end: Optional[float], progress: Progress = None,
+                        sounds: Optional[list[int]] = None, all_tracks: bool = False) -> float:
+    """Cut without encoding: done at once, and the picture is exactly the original's. It starts up to a few seconds
+    early (see lead_in) and ends within a few frames. Returns where in src the new clip really starts."""
+    info = probe(src)
+    ss, dur = _span(info, start, end)
+    first = max(0.0, ss - lead_in(src, ss))
+    mix, amap = ("", ["-map", "0:a?"]) if all_tracks else _sound(info, sounds)
+    sound = _audio(info) if mix else ["-c:a", "copy"]  # blending tracks is the one thing that needs encoding
+    # 1 ms past the keyframe, so that rounding can't land on the one before it
+    _run(["-ss", f"{first + 0.001 if first else 0:.3f}", "-i", str(src), "-t", f"{ss + dur - first:.3f}",
+          *(["-filter_complex", mix] if mix else []), "-map", "0:v:0", *amap, "-c:v", "copy", *sound,
+          "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(dst)], ss + dur - first, progress)
+    return first
 
 
 def export_discord(src: Path, dst: Path, start: float = 0.0, end: Optional[float] = None,
@@ -206,4 +260,5 @@ def export_montage(srcs: list[Path], dst: Path, progress: Progress = None, heigh
 
 
 def file_mb(p: Path) -> float:
-    return p.stat().st_size / (1024 * 1024)
+    """In the MB that upload limits are counted in (a million bytes)."""
+    return p.stat().st_size / 1e6

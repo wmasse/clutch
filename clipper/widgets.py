@@ -1,23 +1,29 @@
-"""Reusable UI pieces: clip cards, video player, thumbnail hub, YouTube upload dialog."""
+"""Reusable UI pieces: the video player and its trim row, thumbnails, and the export and upload windows."""
 from __future__ import annotations
 
+import os
 import random
 import threading
+from html import escape
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QObject, QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtCore import QEvent, QMimeData, QObject, QPointF, QRect, QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QPlainTextEdit, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout,
+                               QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar,
+                               QPushButton, QRadioButton, QSlider, QStackedWidget, QStyle, QStyleOptionButton,
+                               QStylePainter, QToolTip, QVBoxLayout, QWidget)
 
+from . import icons, store, youtube
+from . import settings as settings_mod
 from . import theme as T
-from . import youtube
+from .controls import Elided, EmptyState, button, label, no_wheel
 from .heroes import ROLE_COLORS, all_heroes, role_of
 from .recorder import write_sidecar
-from .store import ClipItem, make_thumb_async
+from .store import ClipItem
 
 
 def lbl(text: str = "", name: str = "", font=None) -> QLabel:
@@ -47,40 +53,150 @@ def fmt_ms(ms: int) -> str:
     return f"{s // 60}:{s % 60:02d}"
 
 
+_lengths: dict[str, float] = {}  # seconds, of clips that were open anyway in this run
+_LENGTH_TAG = b"clutch-seconds="
+
+
+def known_length(path: Path | str) -> float | None:
+    """A clip's length in seconds if CLUTCH happens to know it. Never opens the video."""
+    return _lengths.get(str(path))
+
+
+def note_length(path: Path | str, secs: float) -> None:
+    if secs > 0:
+        _lengths[str(path)] = secs
+
+
+def _tagged(jpg: bytes, secs: float) -> bytes:
+    """The thumbnail with the clip's length in its comment field, so it's still known next time without another file."""
+    if secs <= 0 or jpg[2:4] != b"\xff\xe0":
+        return jpg
+    note, at = _LENGTH_TAG + b"%.2f" % secs, 4 + int.from_bytes(jpg[4:6], "big")
+    return jpg[:at] + b"\xff\xfe" + (len(note) + 2).to_bytes(2, "big") + note + jpg[at:]
+
+
+def _read_tag(jpg: Path) -> float:
+    import re
+    with open(jpg, "rb") as f:
+        m = re.search(re.escape(_LENGTH_TAG) + rb"([\d.]+)", f.read(80))
+    return float(m[1]) if m else 0.0
+
+
+def _make_thumb(video: Path) -> str:
+    """Save a frame from about 60% in (usually the action). Returns the picture's path, or "" if it can't be read."""
+    import cv2
+    tp = store.thumb_path(video)
+    if tp.exists():
+        note_length(video, _read_tag(tp))
+        return str(tp)
+    cap = cv2.VideoCapture(str(video))
+    try:
+        n, fps = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0), cap.get(cv2.CAP_PROP_FPS) or 0
+        if n > 0:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(n * 0.6))
+        ok, frame = cap.read()
+    finally:
+        cap.release()
+    if not ok or frame is None:
+        return ""
+    h, w = frame.shape[:2]
+    frame = cv2.resize(frame, (320, max(1, int(320 * h / w))), interpolation=cv2.INTER_AREA)
+    ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if not ok:
+        return ""
+    secs = n / fps if n > 0 and fps > 0 else 0.0
+    tp.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tp.with_suffix(f".{threading.get_ident()}.tmp")
+    tmp.write_bytes(_tagged(jpg.tobytes(), secs))
+    tmp.replace(tp)  # nobody ever sees half a picture
+    note_length(video, secs)
+    return str(tp)
+
+
 class ThumbHub(QObject):
-    """Generates thumbnails off the UI thread; pauses entirely while you're in game."""
-    ready = Signal(str, str)
+    """Makes thumbnails away from the window: two at a time, the one asked for last first, since that's what is on
+    screen now. Stops while you're in game. A clip that can't be read is not tried again until CLUTCH restarts."""
+    WORKERS = 2
+    ready = Signal(str, str)  # clip, picture ("" = there won't be one)
 
     def __init__(self):
         super().__init__()
         self.waiting: dict[str, list[Callable[[str], None]]] = {}
-        self.deferred: list[str] = []
+        self.failed: set[str] = set()
         self.paused = False
+        self._todo: list[str] = []  # the next one is last
+        self._doing: set[str] = set()
+        self._workers = 0
+        self._lock = threading.Lock()
         self.ready.connect(self._deliver)
 
+    @staticmethod
+    def length_of(path: Path | str) -> float | None:
+        """Seconds, once the clip's thumbnail has arrived (or it was played). None = not known."""
+        return known_length(path)
+
     def request(self, video: Path, cb: Callable[[str], None]) -> None:
+        """cb(picture) is called once, straight away if the picture is ready and you're not in game."""
         key = str(video)
-        self.waiting.setdefault(key, []).append(cb)
-        if len(self.waiting[key]) > 1:
+        if key in self.failed:
             return
-        if self.paused:
-            self.deferred.append(key)
-        else:
-            make_thumb_async(Path(key), self.ready.emit)
+        self.waiting.setdefault(key, []).append(cb)
+        if not self.paused:
+            tp = store.thumb_path(Path(key))
+            try:
+                note_length(key, _read_tag(tp))
+                self._deliver(key, str(tp))
+                return
+            except OSError:
+                pass  # not made yet
+        with self._lock:
+            if key in self._doing:
+                return
+            if key in self._todo:
+                self._todo.remove(key)
+            self._todo.append(key)
+        self._start()
+
+    def _start(self) -> None:
+        with self._lock:
+            n = 0 if self.paused else min(self.WORKERS - self._workers, len(self._todo))
+            self._workers += max(0, n)
+        for _ in range(n):
+            threading.Thread(target=self._work, daemon=True).start()
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                if self.paused or not self._todo:
+                    self._workers -= 1
+                    return
+                key = self._todo.pop()
+                self._doing.add(key)
+            jpg = ""
+            try:
+                jpg = _make_thumb(Path(key))
+            except Exception:  # noqa: BLE001 - no picture is fine, a dead worker isn't
+                pass
+            if not jpg and Path(key).exists():  # one that was moved meanwhile may come back
+                self.failed.add(key)
+            with self._lock:
+                self._doing.discard(key)
+            try:
+                self.ready.emit(key, jpg)
+            except RuntimeError:  # CLUTCH is closing
+                return
 
     def _deliver(self, video: str, thumb: str) -> None:
         for cb in self.waiting.pop(video, []):
             try:
-                cb(thumb)
+                if thumb:
+                    cb(thumb)
             except RuntimeError:  # card was deleted meanwhile
                 pass
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
-        if not paused:
-            pending, self.deferred = self.deferred, []
-            for k in pending:
-                make_thumb_async(Path(k), self.ready.emit)
+        self._start()
 
 
 def _cover(path: str, w: int, h: int) -> QPixmap:
@@ -169,12 +285,84 @@ class LibTile(QWidget):
         return QSize(self.W + 16, self.H + 82)
 
 
+class _Keys(QObject):
+    """Keys belong to the control you reached with Tab, not to the page's shortcuts."""
+    ENTER = (Qt.Key_Return, Qt.Key_Enter)
+    OWN = ((QAbstractButton, (Qt.Key_Space, *ENTER)), (QComboBox, (Qt.Key_Space, Qt.Key_Up, Qt.Key_Down)),
+           (QSlider, (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)))
+
+    def eventFilter(self, w, e) -> bool:
+        if e.type() == QEvent.ShortcutOverride and not e.modifiers():
+            if any(isinstance(w, kind) and e.key() in keys for kind, keys in self.OWN):
+                e.accept()
+                return True
+        elif e.type() == QEvent.KeyPress and e.key() in self.ENTER and isinstance(w, QAbstractButton):
+            if not e.isAutoRepeat():
+                w.click()  # Qt only does this for buttons in dialogs
+            return True
+        return False
+
+
+_keys = _Keys()
+
+
+def own_keys(root: QWidget) -> None:
+    """Make Space and Enter press the focused button in a page whose shortcuts use them too (and arrows move the
+    focused slider or dropdown). Call once the page is built; a mouse click still leaves the keyboard alone."""
+    for kind, _ in _Keys.OWN:
+        for w in [root] if isinstance(root, kind) else root.findChildren(kind):
+            w.setFocusPolicy(Qt.TabFocus)
+            w.installEventFilter(_keys)
+
+
+class KeyButton(QPushButton):
+    """A standard button that shows its key as a small key cap."""
+
+    def __init__(self, text: str, key: str, fn: Callable[[], object], tip: str = ""):
+        super().__init__(text)
+        self.key = key
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setToolTip(tip)
+        self.clicked.connect(lambda *_: fn())
+
+    def _cap(self) -> int:
+        return max(18, QFontMetrics(T.Fonts.role("caption")).horizontalAdvance(self.key) + 10) if self.key else 0
+
+    def sizeHint(self) -> QSize:
+        s = super().sizeHint()
+        return QSize(s.width() + (self._cap() + 8 if self.key else 0), s.height())
+
+    minimumSizeHint = sizeHint
+
+    def paintEvent(self, _e) -> None:
+        p = QStylePainter(self)
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        opt.text = ""
+        p.drawControl(QStyle.CE_PushButton, opt)
+        p.setRenderHint(QPainter.Antialiasing)
+        cap, words = self._cap(), self.fontMetrics().horizontalAdvance(self.text())
+        x = (self.width() - words - (cap + 8 if cap else 0)) / 2
+        p.setPen(QColor(T.TEXT if self.isEnabled() else T.DISABLED))
+        p.drawText(QRectF(x, 0, words + 2, self.height()), Qt.AlignLeft | Qt.AlignVCenter, self.text())
+        if cap:
+            r = QRectF(x + words + 8, self.height() / 2 - 9, cap, 18)
+            p.setPen(QPen(QColor(T.CONTROL if self.isEnabled() else T.LINE), 1))
+            p.setBrush(QColor(T.PANEL))
+            p.drawRoundedRect(r, 4, 4)
+            p.setFont(T.Fonts.role("caption"))
+            p.setPen(QColor(T.TEXT_2 if self.isEnabled() else T.DISABLED))
+            p.drawText(r, Qt.AlignCenter, self.key)
+
+
 class Timeline(QWidget):
     """Seek bar that also shows kill markers and a trim range (drag the orange handles, or press I / O).
     Mimics the bits of QSlider the player uses: setRange, setValue, isSliderDown, sliderMoved."""
     sliderMoved = Signal(int)
     trimChanged = Signal()
-    H_PAD = 8
+    markersChanged = Signal()
+    H_PAD = 10
+    GRAB = 8  # each side of a trim handle
 
     def __init__(self):
         super().__init__()
@@ -194,8 +382,12 @@ class Timeline(QWidget):
         self.update()
 
     def setValue(self, v: int) -> None:
-        self.value = v
-        self.update()
+        """Called many times a second while a clip plays: draws only the strip that changed, if any did."""
+        old, self.value = self._x(self.value), v
+        new = self._x(v)
+        if round(old) != round(new):
+            left = int(min(old, new)) - 9
+            self.update(left, 0, int(max(old, new)) + 10 - left, self.height())
 
     def isSliderDown(self) -> bool:
         return self._drag == "seek"
@@ -203,6 +395,7 @@ class Timeline(QWidget):
     def set_markers(self, markers: list[tuple[int, bool]]) -> None:
         self.markers = markers
         self.update()
+        self.markersChanged.emit()
 
     def set_trim(self, tin: int | None, tout: int | None) -> None:
         if tin is not None and tout is not None and tout - tin < 300:
@@ -226,60 +419,72 @@ class Timeline(QWidget):
         w = self.width() - 2 * self.H_PAD
         return int(max(0, min(1, (x - self.H_PAD) / max(1, w))) * self.max)
 
+    def _handle_at(self, x: float) -> str | None:
+        if not self.has_trim():
+            return None
+        far = {k: abs(x - self._x(ms)) for k, ms in zip(("in", "out"), self.trim_range())}
+        k = min(far, key=far.get)
+        return k if far[k] <= self.GRAB else None
+
     def paintEvent(self, _e) -> None:
-        from PySide6.QtCore import QRectF
-        from PySide6.QtGui import QColor, QPainter, QPolygonF
-        from PySide6.QtCore import QPointF
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        cy = self.height() / 2
-        x0, x1 = self._x(0), self._x(self.max)
+        cy = self.height() / 2 + 6
+        x0, x1 = self._x(0), self.width() - self.H_PAD
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(T.RAISED))
+        p.setBrush(QColor(T.LINE))
         p.drawRoundedRect(QRectF(x0, cy - 3, x1 - x0, 6), 3, 3)
+        if not self.max:
+            return
         tin, tout = self.trim_range()
-        if self.has_trim():  # dim what gets cut
-            p.setBrush(QColor(0, 0, 0, 120))
-            p.drawRect(QRectF(x0, cy - 9, self._x(tin) - x0, 18))
-            p.drawRect(QRectF(self._x(tout), cy - 9, x1 - self._x(tout), 18))
-            p.setBrush(QColor(T.ACCENT).darker(160))
-            p.drawRect(QRectF(self._x(tin), cy - 3, self._x(tout) - self._x(tin), 6))
+        a, b = self._x(tin), self._x(tout)
+        if self.has_trim():
+            p.setBrush(QColor(T.ACCENT).darker(180))
+            p.drawRect(QRectF(a, cy - 3, b - a, 6))
         p.setBrush(QColor(T.ACCENT_2))
         p.drawRoundedRect(QRectF(x0, cy - 3, max(0.0, self._x(self.value) - x0), 6), 3, 3)
-        for ms, hs in self.markers:  # kill markers: diamond, red for headshots
-            x = self._x(ms)
-            p.setBrush(QColor(T.DANGER if hs else "#FFFFFF"))
-            p.drawPolygon(QPolygonF([QPointF(x, cy - 11), QPointF(x + 4, cy - 7), QPointF(x, cy - 3),
-                                     QPointF(x - 4, cy - 7)]))
+        if self.has_trim():  # dim what gets cut
+            cut = QColor(T.BG)
+            cut.setAlpha(150)
+            p.setBrush(cut)
+            p.drawRect(QRectF(x0, cy - 4, a - x0, 8))
+            p.drawRect(QRectF(b, cy - 4, x1 - b, 8))
+        for ms, hs in self.markers:  # a diamond per kill; a headshot is bigger, red and has a dot in it
+            x, y, n = self._x(ms), cy - 14, 7 if hs else 4.5
+            p.setBrush(QColor(T.DANGER if hs else T.TEXT))
+            p.drawPolygon(QPolygonF([QPointF(x, y - n), QPointF(x + n, y), QPointF(x, y + n), QPointF(x - n, y)]))
+            if hs:
+                p.setBrush(QColor(T.BG))
+                p.drawEllipse(QPointF(x, y), 1.8, 1.8)
         if self.has_trim():
-            p.setBrush(QColor(T.ACCENT))
-            for ms in (tin, tout):
-                p.drawRoundedRect(QRectF(self._x(ms) - 3, cy - 11, 6, 22), 2, 2)
+            for x in (a, b):
+                p.setBrush(QColor(T.ACCENT))
+                p.drawRoundedRect(QRectF(x - 5, cy - 11, 10, 22), 3, 3)
+                p.setBrush(QColor(T.BG))
+                p.drawRect(QRectF(x - 1, cy - 5, 2, 10))
         p.setBrush(QColor(T.TEXT))
         p.drawEllipse(QPointF(self._x(self.value), cy), 6, 6)
 
     def mousePressEvent(self, e) -> None:
+        if e.button() != Qt.LeftButton:
+            return
         x = e.position().x()
-        if self.has_trim():
-            tin, tout = self.trim_range()
-            if abs(x - self._x(tin)) < 7:
-                self._drag = "in"
-                return
-            if abs(x - self._x(tout)) < 7:
-                self._drag = "out"
-                return
-        self._drag = "seek"
-        self.value = self._ms(x)
-        self.sliderMoved.emit(self.value)
-        self.update()
+        self._drag = self._handle_at(x) or "seek"
+        if self._drag == "seek":
+            self.value = self._ms(x)
+            self.sliderMoved.emit(self.value)
+            self.update()
 
     def mouseMoveEvent(self, e) -> None:
-        if not self._drag:
-            return
         ms = self._ms(e.position().x())
+        if self.max:
+            QToolTip.showText(e.globalPosition().toPoint(), fmt_ms(ms), self)
+        if not self._drag:
+            self.setCursor(Qt.SizeHorCursor if self._handle_at(e.position().x()) else Qt.PointingHandCursor)
+            return
         tin, tout = self.trim_range()
         if self._drag == "in":
-            self.set_trim(min(ms, tout - 300), self.trim_out if self.trim_out is not None else self.max)
+            self.set_trim(max(0, min(ms, tout - 300)), self.trim_out if self.trim_out is not None else self.max)
         elif self._drag == "out":
             self.set_trim(self.trim_in or 0, max(ms, tin + 300))
         else:
@@ -290,17 +495,61 @@ class Timeline(QWidget):
     def mouseReleaseEvent(self, _e) -> None:
         self._drag = None
 
+    def event(self, e) -> bool:
+        if e.type() == QEvent.ToolTip and self.max:
+            return True  # it's showing the time under the mouse
+        return super().event(e)
+
+
+class _Poster(QWidget):
+    """The clip's thumbnail on black, until the video itself is there."""
+
+    def __init__(self):
+        super().__init__()
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
+        self.pm = QPixmap()
+
+    def show_picture(self, path: Path | None) -> None:
+        self.pm = QPixmap(str(path)) if path else QPixmap()
+        self.update()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), Qt.black)
+        if not self.pm.isNull():
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            s = self.pm.size().scaled(self.size(), Qt.KeepAspectRatio)
+            p.drawPixmap(QRect((self.width() - s.width()) // 2, (self.height() - s.height()) // 2, s.width(),
+                               s.height()), self.pm)
+
+
+def _set_icon(b: QPushButton, icon: str, tip: str) -> None:
+    b.setIcon(icons.icon(icon, T.TEXT_2, 16))
+    b.setToolTip(tip)
+    b.setAccessibleName(tip)
+
 
 class Player(QWidget):
+    """The video, its timeline, and one row of controls."""
+    VIDEO, POSTER, BROKEN = 0, 1, 2
+    NARROW = 560  # below this the volume slider goes; the mute button stays
+
     def __init__(self, fullscreen: Callable[[], None] | None = None):
         super().__init__()
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(8)
+        v.setSpacing(T.S1)
         self.video = QVideoWidget()
-        self.video.setMinimumHeight(300)
-        self.video.setStyleSheet("background:#000; border-radius:10px;")
-        v.addWidget(self.video, 1)
+        self.video.setMinimumHeight(180)
+        self.video.setStyleSheet("background:#000;")
+        self.poster = _Poster()
+        self.broken = EmptyState("video", "This clip can't be played", "The file may be damaged, or still being written.",
+                                 ("Show in folder", lambda: self._path and show_in_folder(self._path)))
+        self.screen = QStackedWidget()
+        for w in (self.video, self.poster, self.broken):
+            self.screen.addWidget(w)
+        self.screen.setCurrentIndex(self.POSTER)
+        v.addWidget(self.screen, 1)
 
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
@@ -309,49 +558,85 @@ class Player(QWidget):
         self.player.setVideoOutput(self.video)
         self.player.setLoops(-1)  # loop forever while you decide
 
-        bar = QHBoxLayout()
-        self.play_btn = QPushButton("❚❚")
-        self.play_btn.setObjectName("ghost")
-        self.play_btn.setFixedWidth(44)
-        self.play_btn.clicked.connect(self.toggle)
         self.slider = Timeline()
+        self.slider.setMinimumSize(320, 36)
         self.slider.sliderMoved.connect(self.player.setPosition)
+        v.addWidget(self.slider)
+        self._path: Path | None = None
         self._pending_markers: list[tuple[float, bool]] = []
         self._pending_trim: tuple[float, float | None] | None = None
         self.start_at_action = True
         self._start = self._last = 0  # ms: where playback starts, and where it was a moment ago
+
+        bar = QHBoxLayout()
+        bar.setSpacing(T.S1)
+        self.play_btn = button("", self.toggle, "quiet", "play", "Play (Space)")
         self.time = lbl("0:00 / 0:00", "muted")
+        self.time.setMinimumWidth(self.time.fontMetrics().horizontalAdvance("00:00 / 00:00") + 4)
         self.speed = QComboBox()
         self.speed.addItems(["0.25x", "0.5x", "1x", "1.5x"])
         self.speed.setCurrentText("1x")
+        self.speed.setFixedWidth(80)
+        self.speed.setToolTip("Playback speed")
+        self.speed.setAccessibleName("Playback speed")
         self.speed.currentTextChanged.connect(lambda t: self.player.setPlaybackRate(float(t[:-1])))
+        self.sound = QComboBox()  # only for clips recorded with separate sounds
+        self.sound.setToolTip("Which sound to listen to. Export lets you save it that way.")
+        self.sound.setAccessibleName("Sound to listen to")
+        self.sound.currentIndexChanged.connect(self._pick_sound)
+        self.sound.hide()
+        self.mute_btn = button("", self.toggle_mute, "quiet", "volume", "Mute (M)")
         self.vol = QSlider(Qt.Horizontal)
         self.vol.setRange(0, 100)
         self.vol.setValue(60)
-        self.vol.setFixedWidth(70)
-        self.speed.setFixedWidth(64)
-        self.vol.valueChanged.connect(lambda x: self.audio.setVolume(x / 100))
-        self.sound = QComboBox()  # only for clips recorded with separate sounds
-        self.sound.setToolTip("Which sound to listen to. Export lets you save it that way.")
-        self.sound.setFocusPolicy(Qt.NoFocus)
-        self.sound.currentIndexChanged.connect(self._pick_sound)
-        self.sound.hide()
-        for w in (self.play_btn, self.slider, self.time, self.speed, self.sound, lbl("🔊", "muted"), self.vol):
-            bar.addWidget(w, 1 if w is self.slider else 0)
+        self.vol.setFixedWidth(80)
+        self.vol.setAccessibleName("Volume")
+        self.vol.valueChanged.connect(self._volume)
+        bar.addWidget(self.play_btn)
+        bar.addWidget(self.time)
+        bar.addStretch(1)
+        for w in (self.speed, self.sound, self.mute_btn, self.vol):
+            bar.addWidget(w)
         if fullscreen:
-            fs = QPushButton("⛶")
-            fs.setObjectName("ghost")
-            fs.setFixedWidth(44)
-            fs.setToolTip("Full screen (F)")
-            fs.clicked.connect(lambda *_: fullscreen())
-            bar.addWidget(fs)
-        self.player.tracksChanged.connect(self._pick_sound)
+            self.full_btn = button("", fullscreen, "quiet", "fullscreen", "Full screen (F)")
+            bar.addWidget(self.full_btn)
         v.addLayout(bar)
+        no_wheel(self)
+        own_keys(self)
 
+        self.player.tracksChanged.connect(self._pick_sound)
         self.player.positionChanged.connect(self._pos)
         self.player.durationChanged.connect(self._duration)
-        self.player.playbackStateChanged.connect(
-            lambda s: self.play_btn.setText("❚❚" if s == QMediaPlayer.PlaybackState.PlayingState else "▶"))
+        self.player.playbackStateChanged.connect(self._state)
+        self.player.mediaStatusChanged.connect(self._state)
+        self.player.errorOccurred.connect(self._error)
+        self.audio.mutedChanged.connect(lambda m: _set_icon(self.mute_btn, "mute" if m else "volume",
+                                                            "Unmute (M)" if m else "Mute (M)"))
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self.vol.setVisible(self.width() >= self.NARROW)
+
+    def _state(self, *_a) -> None:
+        S, M = QMediaPlayer.PlaybackState, QMediaPlayer.MediaStatus
+        state, status = self.player.playbackState(), self.player.mediaStatus()
+        playing = state == S.PlayingState
+        if self.play_btn.property("playing") != playing:
+            self.play_btn.setProperty("playing", playing)
+            _set_icon(self.play_btn, "pause" if playing else "play", "Pause (Space)" if playing else "Play (Space)")
+        if status == M.InvalidMedia:
+            self.screen.setCurrentIndex(self.BROKEN)
+        elif state != S.StoppedState and status in (M.LoadedMedia, M.BufferingMedia, M.BufferedMedia, M.EndOfMedia):
+            self.screen.setCurrentIndex(self.VIDEO)
+
+    def _error(self, *_a) -> None:
+        if self._path and self.player.duration() <= 0:
+            self.screen.setCurrentIndex(self.BROKEN)
+
+    def _volume(self, x: int) -> None:
+        self.audio.setVolume(x / 100)
+        if self.audio.isMuted():
+            self.audio.setMuted(False)
 
     def _duration(self, d: int) -> None:
         self.slider.setRange(0, d)
@@ -360,6 +645,8 @@ class Player(QWidget):
                                  if 0 <= d + off * 1000 <= d])
         if d <= 0:
             return
+        if self._path:
+            note_length(self._path, d / 1000)
         if self._pending_trim:
             (a, b), self._pending_trim = self._pending_trim, None
             self.slider.set_trim(int(a * 1000), d if b is None else min(d, int(b * 1000)))
@@ -367,6 +654,7 @@ class Player(QWidget):
             self._start = max(0, min(ms for ms, _ in self.slider.markers) - 3000)
             if self._start:
                 self.player.setPosition(self._start)
+        self._clock(self.player.position())
 
     def _pos(self, p: int) -> None:
         if not self.slider.isSliderDown():
@@ -378,16 +666,26 @@ class Player(QWidget):
         elif self._start and p < 400 and self._last > self.player.duration() - 600:
             self.player.setPosition(self._start)  # it looped
         self._last = p
-        self.time.setText(f"{fmt_ms(p)} / {fmt_ms(self.player.duration())}")
+        self._clock(p)
+
+    def _clock(self, p: int) -> None:
+        text = f"{fmt_ms(p)} / {fmt_ms(self.player.duration())}"
+        if text != self.time.text():  # once a second, not at every step
+            self.time.setText(text)
 
     def load(self, path: Path, autoplay: bool = True, markers: list | None = None,
              sounds: list[str] | None = None, trim: tuple[float, float | None] | None = None) -> None:
         from .recorder import AUDIO_NAMES
+        self._path = Path(path)
+        thumb = store.thumb_path(self._path)
+        self.poster.show_picture(thumb if thumb.exists() else None)
+        self.screen.setCurrentIndex(self.POSTER)
         self._pending_trim, self._start, self._last = trim, 0, 0
         self._pending_markers = [(float(m.get("t_from_end", 0)), bool(m.get("hs"))) for m in (markers or [])]
         self.slider.set_markers([])
         self.slider.set_trim(None, None)
         self.slider.setRange(0, 0)  # until this clip's own length is known
+        self.time.setText("0:00 / 0:00")
         self.sound.blockSignals(True)
         self.sound.clear()
         self.sound.addItems([AUDIO_NAMES.get(k, k) for k in sounds or []])
@@ -407,7 +705,7 @@ class Player(QWidget):
 
     def mark_in(self) -> None:
         _, tout = self.slider.trim_range()
-        self.slider.set_trim(min(self.player.position(), tout - 300), self.slider.trim_out)
+        self.slider.set_trim(max(0, min(self.player.position(), tout - 300)), self.slider.trim_out)
 
     def mark_out(self) -> None:
         tin, _ = self.slider.trim_range()
@@ -425,6 +723,7 @@ class Player(QWidget):
             self.player.setPosition(tin)
 
     def to_start(self) -> None:
+        """Back to the start: of the trimmed part if there is one, else of the whole clip."""
         self._last = 0
         self.player.setPosition(self.slider.trim_range()[0])
 
@@ -444,8 +743,11 @@ class Player(QWidget):
 
     def release(self) -> None:
         """Stop and drop the file (frees the decoder's memory and the Windows file lock)."""
+        self._path = None
         self.player.stop()
         self.player.setSource(QUrl())
+        self.poster.show_picture(None)
+        self.screen.setCurrentIndex(self.POSTER)
 
     def toggle(self) -> None:
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
@@ -457,69 +759,113 @@ class Player(QWidget):
         self.player.setPosition(max(0, self.player.position() + delta_ms))
 
 
+class _Kept(Elided):
+    """The longest of a few ways to say it that fits."""
+
+    def say(self, *ways: str) -> None:
+        self.ways = ways
+        self.setText(ways[0])
+
+    def shown_text(self) -> str:
+        fm, room = self.fontMetrics(), self.contentsRect().width()
+        return next((w for w in self.ways if fm.horizontalAdvance(w) <= room), super().shown_text())
+
+
 class TrimRow(QHBoxLayout):
-    """TRIM  Start  End  Clear  <what's kept>  Export: used in Review and for saved clips."""
+    """Start  End  Trim to the action  Clear  <what's kept>  Export: used in Review and for saved clips."""
 
     def __init__(self, player: Player, export: Callable[[], None]):
         super().__init__()
         self.player = player
-        self.setSpacing(8)
-        self.addWidget(lbl("TRIM", "h2"))
-        for text, tip, fn in (("Start · I", "Trim start: cut everything before this moment (I)", player.mark_in),
-                              ("End · O", "Trim end: cut everything after this moment (O)", player.mark_out),
-                              ("Clear", "Use the whole clip again (Esc)", player.clear_trim)):
-            self._button(text, tip, fn)
-        self.label = lbl("Whole clip", "muted")
-        self.label.setMinimumWidth(10)  # may shorten in a narrow window; the buttons never do
-        self.addSpacing(6)
+        self.setSpacing(T.S2)
+        self._button("Start", "I", "Cut everything before this moment (I)", player.mark_in)
+        self._button("End", "O", "Cut everything after this moment (O)", player.mark_out)
+        self.action_btn = self._button("Trim to the action", "A", "", player.trim_to_action)
+        self.clear_btn = self._button("Clear", "", "Use the whole clip again (Esc)", player.clear_trim)
+        self.label = _Kept()  # may shorten in a narrow window; the buttons never do
+        self.label.setObjectName("muted")
+        self.addSpacing(T.S1)
         self.addWidget(self.label, 1)
-        self._button("Export · E", "Discord-size, Shorts/TikTok vertical, one sound only, or a trimmed copy", export)
+        self.export_btn = self._button("Export", "E", "Discord size, vertical for Shorts and TikTok, one sound only, or "
+                                       "a trimmed copy (E)", export)
         player.slider.trimChanged.connect(self._changed)
+        player.slider.markersChanged.connect(self._kills)
+        self._changed()
+        self._kills()
 
-    def _button(self, text: str, tip: str, fn) -> None:
-        b = QPushButton(text)
-        b.setObjectName("ghost")
-        b.setToolTip(tip)
-        b.setFocusPolicy(Qt.NoFocus)
-        b.clicked.connect(lambda *_: fn())
+    def _button(self, text: str, key: str, tip: str, fn) -> KeyButton:
+        b = KeyButton(text, key, fn, tip)
+        own_keys(b)
         self.addWidget(b)
+        return b
+
+    def _kills(self) -> None:
+        has = bool(self.player.slider.markers)
+        self.action_btn.setEnabled(has)
+        self.action_btn.setToolTip("Keep from 4 seconds before the first kill to just after the last (A)" if has else
+                                   "This clip has no kill marks to trim to")
 
     def _changed(self) -> None:
         a, b = self.player.trim_seconds()
+        self.clear_btn.setEnabled(b is not None)
         if b is None:
-            self.label.setText("Whole clip")
-            self.label.setToolTip("")
+            self.label.say("Whole clip", "Whole")
         else:
-            self.label.setText(f"{a:.1f}–{b:.1f}s")
-            self.label.setToolTip(f"Keeps {b - a:.1f}s, from {a:.1f}s to {b:.1f}s")
+            self.label.say(f"Keeps {b - a:.1f} s ({a:.1f} to {b:.1f})", f"Keeps {b - a:.1f} s", f"{b - a:.1f} s")
 
 
 class SoundPicker(QWidget):
-    """Tick which sounds go into an export. Hidden for clips recorded with one combined sound."""
+    """Tick which sounds go into an export. Hidden for clips recorded with one combined sound.
+    names: the ones to start with, as in recorder.export_sounds (empty = all)."""
 
-    def __init__(self, tracks: list[str] | None):
+    def __init__(self, tracks: list[str] | None, names: list[str] | None = None):
         super().__init__()
-        from PySide6.QtWidgets import QCheckBox
         from .recorder import AUDIO_NAMES
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(14)
+        h.setSpacing(T.S3)
+        self.tracks = list(tracks or [])
         self.boxes: list[tuple[int, QCheckBox]] = []
-        for i, key in enumerate(tracks or []):
+        for i, key in enumerate(self.tracks):
             if key == "all":
                 continue
             c = QCheckBox(AUDIO_NAMES.get(key, key))
-            c.setChecked(True)
             self.boxes.append((i, c))
             h.addWidget(c)
         h.addStretch()
+        self.game_btn = button("Game only", lambda: self.pick(["game"]), tip="Leave out voices and music")
+        self.game_btn.setVisible("game" in self.tracks and len(self.boxes) > 1)
+        h.addWidget(self.game_btn)
+        self.pick(names or [])
         if not self.boxes:
             self.hide()
+
+    def pick(self, names: list[str]) -> None:
+        """Tick these. All of them if the clip has none of these sounds."""
+        have = [i for i, _ in self.boxes if self.tracks[i] in names]
+        for i, c in self.boxes:
+            c.setChecked(i in have or not have)
+
+    def names(self) -> list[str]:
+        """What's ticked, by name. Empty = all."""
+        on = [self.tracks[i] for i, c in self.boxes if c.isChecked()]
+        return [] if len(on) == len(self.boxes) else on
 
     def sounds(self) -> list[int] | None:
         """None = everything (the full mix), otherwise the ticked audio tracks."""
         on = [i for i, c in self.boxes if c.isChecked()]
-        return None if len(on) == len(self.boxes) else on
+        if len(on) == len(self.boxes):
+            return usual_sound(self.tracks)
+        return on
+
+
+def usual_sound(tracks: list[str] | None) -> list[int] | None:
+    """The tracks that together are everything you'd normally hear. None = the first track, which is the full mix in
+    clips CLUTCH recorded and the only sound in others."""
+    tracks = tracks or []
+    if len(tracks) < 2 or tracks[0] == "all":
+        return None
+    return [tracks.index("all")] if "all" in tracks else list(range(len(tracks)))
 
 
 class _UpSig(QObject):
@@ -537,7 +883,6 @@ class UploadDialog(QDialog):
         self.item, self.s = item, settings
         self.setWindowTitle("Upload to YouTube")
         self.setMinimumWidth(560)
-        self.setStyleSheet(f"QDialog {{ background:{T.BG}; }}")
         self.sig = _UpSig()
         self.sig.progress.connect(lambda f: self.bar.setValue(int(f * 100)))
         self.sig.done.connect(self._done)
@@ -545,10 +890,10 @@ class UploadDialog(QDialog):
         self.sig.channel.connect(lambda c: self.channel.setText(c))
 
         v = QVBoxLayout(self)
-        v.setContentsMargins(24, 20, 24, 20)
-        v.setSpacing(12)
-        v.addWidget(lbl("UPLOAD TO YOUTUBE", "h1"))
-        self.channel = lbl("Checking your channel…", "muted")
+        v.setContentsMargins(T.S5, T.S5, T.S5, T.S5)
+        v.setSpacing(T.S3)
+        v.addWidget(label("UPLOAD TO YOUTUBE", "title"))
+        self.channel = label("Checking your channel…", "body", T.TEXT_2, wrap=True)
         v.addWidget(self.channel)
 
         form = QFormLayout()
@@ -563,40 +908,36 @@ class UploadDialog(QDialog):
         form.addRow("Title", trow)
         self.desc = QPlainTextEdit()
         self.desc.setMinimumHeight(130)
-        self.desc.setStyleSheet(f"background:{T.RAISED}; border:1px solid {T.LINE}; border-radius:6px; padding:6px;")
+        self.desc.setTabChangesFocus(True)
         form.addRow("Description", self.desc)
         self.tags = QLineEdit()
         form.addRow("Tags", self.tags)
         self.privacy = QComboBox()
-        self.privacy.addItems(["private", "unlisted", "public"])
+        for p in ("private", "unlisted", "public"):
+            self.privacy.addItem(p.capitalize(), p)
         form.addRow("Visibility", self.privacy)
         self.sound = SoundPicker(item.meta.get("audio_tracks"))
         if self.sound.boxes:
             form.addRow("Sound", self.sound)
         v.addLayout(form)
 
-        reroll = QPushButton("↻  New suggestion")
-        reroll.setObjectName("ghost")
-        reroll.clicked.connect(lambda: self._suggest(random.randint(0, 1 << 30)))
+        reroll = button("New suggestion", lambda: self._suggest(random.randint(0, 1 << 30)), icon="refresh")
         v.addWidget(reroll, 0, Qt.AlignLeft)
 
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(6)
-        self.bar.setStyleSheet(f"QProgressBar {{ background:{T.LINE}; border:none; border-radius:3px; }}"
-                               f"QProgressBar::chunk {{ background:{T.ACCENT}; border-radius:3px; }}")
-        self.bar.hide()
+        self.bar = _bar()
+        self.bar.setRange(0, 100)
         v.addWidget(self.bar)
-        self.result = lbl("", "muted")
+        self.result = label("", "body", T.TEXT_2, wrap=True)
         self.result.setOpenExternalLinks(True)
         self.result.setTextInteractionFlags(Qt.TextBrowserInteraction)
         v.addWidget(self.result)
 
         btns = QHBoxLayout()
+        btns.setSpacing(T.S2)
         btns.addStretch()
-        self.cancel = T.SlantButton("Close", T.MUTED, filled=False)
-        self.cancel.clicked.connect(self.reject)
-        self.go = T.SlantButton("Upload", "#FF3B3B")
+        self.cancel = button("Close", self.reject)
+        self.go = button("Upload", kind="primary")
+        self.go.setDefault(True)
         self.go.clicked.connect(self._upload)
         btns.addWidget(self.cancel)
         btns.addWidget(self.go)
@@ -610,6 +951,8 @@ class UploadDialog(QDialog):
         self.title.setText(self.item.meta.get("title") or s["title"] if seed is None else s["title"])
         self.desc.setPlainText(s["description"])
         self.tags.setText(", ".join(s["tags"]))
+        for field in (self.title, self.tags):
+            field.setCursorPosition(0)  # show how it starts
 
     def _check_channel(self) -> None:
         try:
@@ -625,7 +968,7 @@ class UploadDialog(QDialog):
         self.result.setText("Uploading…")
         title, desc = self.title.text().strip(), self.desc.toPlainText()
         tags = [t.strip() for t in self.tags.text().split(",") if t.strip()]
-        privacy = self.privacy.currentText()
+        privacy = self.privacy.currentData()
         sounds = self.sound.sounds()
 
         def work():
@@ -652,7 +995,7 @@ class UploadDialog(QDialog):
         except OSError:
             pass
         QApplication.clipboard().setText(url)
-        self.result.setText(f'Uploaded ✔  <a style="color:{T.ACCENT}" href="{url}">{url}</a>  (link copied)')
+        self.result.setText(f'Uploaded.  <a style="color:{T.ACCENT}" href="{url}">{url}</a>  (link copied)')
         self.go.setText("Done")
         self.go.setEnabled(True)
         self.go.clicked.disconnect()
@@ -660,7 +1003,7 @@ class UploadDialog(QDialog):
 
     def _fail(self, msg: str) -> None:
         self.bar.hide()
-        self.result.setText(f'<span style="color:{T.DANGER}">{msg}</span>')
+        self.result.setText(f'<span style="color:{T.DANGER}">{escape(msg)}</span>')
         self.go.setEnabled(True)
 
 
@@ -668,12 +1011,15 @@ def open_url(url: str) -> None:
     QDesktopServices.openUrl(QUrl(url))
 
 
-def copy_file_to_clipboard(path: Path) -> None:
-    """Puts the file itself on the clipboard: paste straight into Discord, a DM or Explorer."""
-    from PySide6.QtCore import QMimeData
-    md = QMimeData()
-    md.setUrls([QUrl.fromLocalFile(str(path))])
-    QApplication.clipboard().setMimeData(md)
+def copy_file_to_clipboard(path: Path) -> bool:
+    """Puts the file itself on the clipboard: paste straight into Discord, a DM or Explorer. False if another program
+    was holding the clipboard."""
+    md, url = QMimeData(), QUrl.fromLocalFile(str(path))
+    md.setUrls([url])
+    cb = QApplication.clipboard()
+    cb.setMimeData(md)
+    now = cb.mimeData()
+    return now is not None and url in now.urls()
 
 
 def show_in_folder(path: Path) -> None:
@@ -681,150 +1027,398 @@ def show_in_folder(path: Path) -> None:
     subprocess.Popen(["explorer", "/select,", str(path)])
 
 
+def discord_limit(settings: dict) -> float:
+    """The upload limit from Settings, in MB."""
+    from .editing import DISCORD_MB
+    try:
+        mb = float(settings["recorder"].get("discord_mb") or DISCORD_MB)
+    except (TypeError, ValueError):
+        mb = 0
+    return mb if mb > 0 else DISCORD_MB
+
+
+def _export_dir(item: ClipItem, settings: dict) -> Path:
+    d = Path(settings["recorder"].get("export_dir") or Path(item.path).parent)
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 class _ExpSig(QObject):
     progress = Signal(float)
     done = Signal(str)
     fail = Signal(str)
+    lead = Signal(float)
+
+
+class _Job(QDialog):
+    """A job on another thread behind a small window with a progress bar and Cancel."""
+
+    def __init__(self, parent, title: str, fn: Callable):
+        super().__init__(parent)
+        self.setWindowTitle("CLUTCH")
+        self.setMinimumWidth(420)
+        self.fn, self.result_, self.error = fn, None, None
+        self.stop = threading.Event()
+        v = QVBoxLayout(self)
+        v.setContentsMargins(T.S5, T.S5, T.S5, T.S5)
+        v.setSpacing(T.S3)
+        self.words = label(title, "section")
+        v.addWidget(self.words)
+        self.bar = _bar()
+        self.bar.show()
+        v.addWidget(self.bar)
+        self.cancel = button("Cancel", self.reject)
+        v.addWidget(self.cancel, 0, Qt.AlignRight)
+        self.sig = _ExpSig()
+        self.sig.progress.connect(lambda f: self.bar.setValue(int(f * 1000)))
+        self.sig.done.connect(lambda _s: self.accept())
+        self.thread_ = threading.Thread(target=self._work, daemon=True)
+
+    def _work(self) -> None:
+        from .editing import Cancelled
+
+        def progress(f: float) -> None:
+            if self.stop.is_set():
+                raise Cancelled()
+            self.sig.progress.emit(f)
+        try:
+            self.result_ = self.fn(progress)
+        except Exception as e:  # noqa: BLE001 - shown by whoever started it
+            self.error = e
+        try:
+            self.sig.done.emit("")
+        except RuntimeError:
+            pass
+
+    def reject(self) -> None:
+        """Cancel, Esc and the window's X. Closes once the job has really stopped."""
+        self.stop.set()
+        self.cancel.setEnabled(False)
+        self.words.setText("Cancelling…")
+
+    def run(self):
+        from . import common
+        from .editing import Cancelled
+        common.working += 1  # so CLUTCH isn't quit halfway by accident
+        try:
+            self.thread_.start()
+            self.exec()
+        finally:
+            common.working -= 1
+            self.stop.set()
+            self.deleteLater()
+        if self.error:
+            raise self.error
+        if self.result_ is None:  # cancelled at the last moment, or CLUTCH is closing
+            raise Cancelled()
+        return self.result_
+
+
+_discord_copies: dict[tuple, Path] = {}  # what was already exported in this run
+
+
+def _paste_copy(path: Path) -> Path:
+    """The clipboard only holds where a file is, and Keep moves the clip. So it gets a second name for the same file
+    (a hard link: no copying, no extra space). Only the latest is kept. The clip itself if that isn't possible."""
+    folder = Path(settings_mod.DATA_DIR) / "tmp" / "copied"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.iterdir():
+            try:
+                old.unlink()
+            except OSError:
+                pass  # still being uploaded
+        link = folder / path.name
+        os.link(path, link)
+        return link
+    except OSError:  # another drive, or that name is still in use
+        return path
+
+
+def copy_for_discord(win, item: ClipItem, trim: tuple[float, float | None] | None = None) -> bool:
+    """Put a file on the clipboard that Discord takes as it is. The clip itself if it's whole, small enough and
+    plays everywhere; otherwise a smaller copy is made first (which can be cancelled). trim: Player.trim_seconds().
+    Says what was copied. True if something was."""
+    from . import editing as E
+    src, limit = Path(item.path), discord_limit(win.s)
+    a, b = trim or (0.0, None)
+    whole = not a and b is None
+    sounds = usual_sound(item.meta.get("audio_tracks"))
+    try:
+        st = src.stat()
+        fits = st.st_size <= limit * 1e6
+        if whole and fits and sounds is None and E.plays_anywhere(src, E.probe(src)):
+            out, what = _paste_copy(src), "The whole clip"
+        else:
+            key = (str(src), st.st_mtime_ns, st.st_size, a, b, limit)
+            out = _discord_copies.get(key)
+            if not out or not out.exists():
+                out = _discord_copies[key] = _Job(
+                    win, f"Making a copy under {limit:g} MB for Discord…",
+                    lambda progress: _discord_file(item, win.s, a, b, limit, sounds, progress)).run()
+            what = (f"A smaller copy of the whole clip" if not fits else "A copy of the whole clip that Discord can play"
+                    ) if whole else "The trimmed part" + (f", {b - a:.1f} s" if b is not None else "")
+        size = E.file_mb(out)
+        if not copy_file_to_clipboard(out):
+            raise OSError("Another program is using the clipboard. Try again.")
+    except E.Cancelled:
+        return False
+    except (E.EditError, OSError) as e:
+        gone = isinstance(e, FileNotFoundError)
+        QMessageBox.warning(win, "Couldn't copy clip", "The clip's file isn't there any more." if gone else str(e))
+        return False
+    win.toast.pop("Copied for Discord", f"{what}, {max(size, 0.1):.1f} MB. Paste it with Ctrl+V.", T.GOOD, 3000)
+    return True
+
+
+def _discord_file(item: ClipItem, settings: dict, a: float, b: float | None, limit: float,
+                  sounds: list[int] | None, progress) -> Path:
+    from . import editing as E
+    dst = E.unique_path(_export_dir(item, settings) / f"{Path(item.path).stem} [discord].mp4")
+    try:
+        return E.export_discord(Path(item.path), dst, a, b, limit, progress, sounds)
+    except BaseException:
+        _remove(dst)
+        raise
+
+
+def _remove(unfinished: Path) -> None:
+    try:
+        unfinished.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _bar() -> QProgressBar:
+    b = QProgressBar()
+    b.setRange(0, 1000)
+    b.setTextVisible(False)
+    b.setFixedHeight(8)
+    b.hide()
+    return b
 
 
 EXPORTS = [
-    # key, title, what it's for
-    ("trim", "TRIMMED CLIP", "Full quality, just the part you picked."),
-    ("discord", "DISCORD", "Under 10 MB so it uploads without Nitro."),
-    ("crop", "SHORTS / TIKTOK", "Vertical 9:16, centred on your crosshair."),
-    ("fit", "SHORTS · FULL FRAME", "Vertical, whole screen over a blurred backdrop."),
+    # key, title, what it's for ({mb} = the Discord limit from Settings)
+    ("trim", "Trimmed clip", "Just the part you picked, in full quality."),
+    ("instant", "Trimmed clip, instant", "Checking how close it can start…"),
+    ("discord", "Discord", "Under {mb:g} MB, so it uploads without a problem."),
+    ("crop", "Shorts / TikTok", "Vertical, centred on your crosshair."),
+    ("fit", "Shorts, full frame", "Vertical, the whole screen over a blurred background."),
 ]
+
+
+class _Choice(QFrame):
+    """One export option: a title, a line about it, and all of it can be clicked."""
+
+    def __init__(self, title: str, text: str):
+        super().__init__()
+        self.setObjectName("card")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(T.S3, T.S2, T.S3, T.S2)
+        v.setSpacing(0)
+        self.radio = QRadioButton(title)
+        self.radio.setFont(T.Fonts.role("section"))
+        self.text = label(text, "caption", T.TEXT_2, wrap=True)
+        self.text.setContentsMargins(32, 0, 0, 2)
+        v.addWidget(self.radio)
+        v.addWidget(self.text)
+
+    def mouseReleaseEvent(self, e) -> None:
+        if self.radio.isEnabled() and self.rect().contains(e.position().toPoint()):
+            self.radio.setChecked(True)
+
+    def allow(self, on: bool, text: str) -> None:
+        self.radio.setEnabled(on)
+        self.text.setText(text)
 
 
 class ExportDialog(QDialog):
     """Export a new file from a clip (or its trimmed part). The original is never changed."""
+    MAX_LEAD = 2.5  # s: an instant trim that starts earlier than this isn't offered
 
     def __init__(self, item: ClipItem, settings: dict, span: tuple[float, float | None] = (0.0, None),
                  parent=None, preset: str = "discord"):
         super().__init__(parent)
-        from PySide6.QtWidgets import QButtonGroup, QRadioButton
         self.item, self.s, self.span = item, settings, span
         self.out: Path | None = None
+        self._busy, self._stop, self._lead = False, threading.Event(), 0.0
         self.setWindowTitle("Export clip")
         self.setMinimumWidth(520)
         v = QVBoxLayout(self)
-        v.setContentsMargins(24, 22, 24, 22)
-        v.setSpacing(12)
-        v.addWidget(lbl("EXPORT", "h1"))
+        v.setContentsMargins(T.S5, T.S5, T.S5, T.S5)
+        v.setSpacing(T.S2)
+        v.addWidget(label("EXPORT", "title"))
         a, b = span
-        what = "the whole clip" if b is None and a == 0 else f"{a:.1f}s to {b:.1f}s" if b else f"from {a:.1f}s"
-        v.addWidget(lbl(f"{item.title}  ·  {what}. Makes a new file; the original stays as it is.", "muted"))
+        cut = a > 0 or b is not None
+        what = f"{b - a:.1f} s, from {a:.1f} to {b:.1f}" if b is not None else f"From {a:.1f} s" if cut else "The whole clip"
+        v.addWidget(Elided(item.title, "strong"))
+        v.addWidget(label(f"{what}. Makes a new file; the original stays as it is.", "body", T.TEXT_2, wrap=True))
+        v.addSpacing(T.S1)
         self.group = QButtonGroup(self)
+        self.choices: dict[str, _Choice] = {}
         for key, title, sub in EXPORTS:
-            rb = QRadioButton(f"{title}    {sub}")
-            rb.setProperty("key", key)
-            rb.setMinimumHeight(30)
-            self.group.addButton(rb)
-            v.addWidget(rb)
-            if key == preset:
-                rb.setChecked(True)
-        self.sound = SoundPicker(item.meta.get("audio_tracks"))
+            if key == "instant" and not cut:
+                continue
+            c = self.choices[key] = _Choice(title, sub.format(mb=discord_limit(settings)))
+            c.radio.setProperty("key", key)
+            self.group.addButton(c.radio)
+            v.addWidget(c)
+        if not cut:
+            self.choices["trim"].allow(False, "Set a start or an end on the timeline first.")
+        pick = self.choices.get(preset)
+        (pick if pick and pick.radio.isEnabled() else self.choices["discord"]).radio.setChecked(True)
+        self.sound = SoundPicker(item.meta.get("audio_tracks"), settings["recorder"].get("export_sounds"))
         if self.sound.boxes:
-            v.addWidget(lbl("SOUND", "h2"))
+            v.addSpacing(T.S1)
+            v.addWidget(label("Sound", "section"))
         v.addWidget(self.sound)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 1000)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(8)
-        self.bar.hide()
+        self.bar = _bar()
         v.addWidget(self.bar)
-        self.status = lbl("", "muted")
-        self.status.setWordWrap(True)
+        self.status = label("", "body", T.TEXT_2, wrap=True)
+        self.status.setTextFormat(Qt.PlainText)
         v.addWidget(self.status)
         row = QHBoxLayout()
-        self.copy_btn = QPushButton("Copy file")
-        self.copy_btn.setToolTip("Then paste into Discord with Ctrl+V")
-        self.folder_btn = QPushButton("Show in folder")
+        row.setSpacing(T.S2)
+        self.copy_btn = button("Copy file", self._copy, icon="copy", tip="Then paste into Discord with Ctrl+V")
+        self.folder_btn = button("Show in folder", lambda: self.out and show_in_folder(self.out), icon="folder")
         for b_ in (self.copy_btn, self.folder_btn):
-            b_.setObjectName("ghost")
             b_.hide()
             row.addWidget(b_)
         row.addStretch()
-        self.close_btn = QPushButton("Close")
-        self.close_btn.setObjectName("ghost")
-        self.close_btn.clicked.connect(self.reject)
-        self.go = QPushButton("Export")
-        self.go.setObjectName("primary")
-        self.go.clicked.connect(self._start)
+        self.close_btn = button("Close", self._close)
+        self.go = button("Export", self._start, "primary")
+        self.go.setDefault(True)
         row.addWidget(self.close_btn)
         row.addWidget(self.go)
         v.addLayout(row)
-        self.copy_btn.clicked.connect(self._copy)
-        self.folder_btn.clicked.connect(lambda: self.out and show_in_folder(self.out))
         self.sig = _ExpSig()
         self.sig.progress.connect(lambda f: self.bar.setValue(int(f * 1000)))
         self.sig.done.connect(self._done)
         self.sig.fail.connect(self._fail)
-        self._busy = False
+        self.sig.lead.connect(self._set_lead)
+        self.group.checkedButton().setFocus()
+        if cut:
+            self.choices["instant"].radio.setEnabled(False)
+            threading.Thread(target=self._find_lead, daemon=True).start()
+
+    def _find_lead(self) -> None:
+        from . import editing as E
+        try:
+            secs = E.lead_in(Path(self.item.path), self.span[0])
+        except (E.EditError, OSError):
+            secs = -1.0
+        try:
+            self.sig.lead.emit(secs)
+        except RuntimeError:
+            pass
+
+    def _set_lead(self, secs: float) -> None:
+        self._lead = secs
+        early = f"{secs:.1f} s early" if secs >= 0.05 else ""
+        ok = 0 <= secs <= self.MAX_LEAD
+        self.choices["instant"].allow(ok, "Not possible for this clip." if secs < 0 else
+                                      f"Not for this trim: it would start {early}." if not ok else
+                                      "Done at once, with the picture untouched. "
+                                      + (f"Starts {early}." if early else "Starts where you picked."))
 
     def _key(self) -> str:
         b = self.group.checkedButton()
         return b.property("key") if b else "discord"
 
     def _start(self) -> None:
+        if self._busy:
+            return
+        from . import common
         from . import editing as E
-        key = self._key()
-        out_dir = Path(self.s["recorder"].get("export_dir") or Path(self.item.path).parent)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        suffix = {"trim": "trim", "discord": "discord", "crop": "shorts", "fit": "shorts-full"}[key]
-        dst = E.unique_path(out_dir / f"{Path(self.item.path).stem} [{suffix}].mp4")
-        start, end = self.span
-        sounds = self.sound.sounds()
+        key, (start, end), sounds, src = self._key(), self.span, self.sound.sounds(), Path(self.item.path)
+        suffix = {"trim": "trim", "instant": "trim", "discord": "discord", "crop": "shorts", "fit": "shorts-full"}[key]
+        self._remember_sounds()
         self._busy = True
+        self._stop.clear()
         self.go.setEnabled(False)
+        self.close_btn.setText("Cancel")
         self.bar.show()
         self.bar.setValue(0)
         self.status.setText("Exporting…")
-        src = Path(self.item.path)
+        common.working += 1
+
+        def progress(f: float) -> None:
+            if self._stop.is_set():
+                raise E.Cancelled()
+            self.sig.progress.emit(f)
 
         def work():
+            dst = None
             try:
+                dst = E.unique_path(_export_dir(self.item, self.s) / f"{src.stem} [{suffix}].mp4")
                 if key == "trim":
-                    E.export_trim(src, dst, start, end, self.sig.progress.emit, sounds)
+                    E.export_trim(src, dst, start, end, progress, sounds)
+                elif key == "instant":
+                    E.export_trim_instant(src, dst, start, end, progress, sounds)
                 elif key == "discord":
-                    E.export_discord(src, dst, start, end, progress=self.sig.progress.emit, sounds=sounds)
+                    E.export_discord(src, dst, start, end, discord_limit(self.s), progress, sounds)
                 else:
-                    E.export_vertical(src, dst, start, end, mode=key, progress=self.sig.progress.emit,
-                                      sounds=sounds)
+                    E.export_vertical(src, dst, start, end, mode=key, progress=progress, sounds=sounds)
                 self.sig.done.emit(str(dst))
             except Exception as e:  # noqa: BLE001
-                if dst.exists():
-                    try:
-                        dst.unlink()
-                    except OSError:
-                        pass
+                if dst:
+                    _remove(dst)
                 self.sig.fail.emit(str(e))
         threading.Thread(target=work, daemon=True).start()
 
+    def _remember_sounds(self) -> None:
+        names = self.sound.names()
+        if (self.sound.boxes and self.sound.sounds() != []  # "no sound at all" is a one-off
+                and names != self.s["recorder"].get("export_sounds")):
+            self.s["recorder"]["export_sounds"] = names
+            try:
+                raw = self.parent().raw_settings() if hasattr(self.parent(), "raw_settings") else None
+                if raw:
+                    raw["recorder"]["export_sounds"] = names
+                    settings_mod.save_settings(raw)
+            except OSError:
+                pass  # only forgotten after a restart
+
+    def _idle(self) -> None:
+        from . import common
+        common.working -= 1
+        self._busy = False
+        self.go.setEnabled(True)
+        self.close_btn.setEnabled(True)
+        self.close_btn.setText("Close")
+
     def _done(self, path: str) -> None:
         from .editing import file_mb
-        self._busy = False
+        self._idle()
         self.out = Path(path)
         self.bar.setValue(1000)
-        self.status.setText(f"Done: {self.out.name}  ({file_mb(self.out):.1f} MB)")
+        self.status.setText(f"Done: {self.out.name} ({file_mb(self.out):.1f} MB)")
         self.go.setText("Export another")
-        self.go.setEnabled(True)
         self.copy_btn.show()
         self.folder_btn.show()
 
     def _fail(self, msg: str) -> None:
-        self._busy = False
+        self._idle()
         self.bar.hide()
         self.status.setText(msg)
-        self.go.setEnabled(True)
 
     def _copy(self) -> None:
         if self.out:
-            copy_file_to_clipboard(self.out)
-            self.status.setText(f"Copied {self.out.name}. Paste it into Discord with Ctrl+V.")
+            ok = copy_file_to_clipboard(self.out)
+            self.status.setText(f"Copied {self.out.name}. Paste it into Discord with Ctrl+V." if ok else
+                                "Another program is using the clipboard. Try again.")
+
+    def _close(self) -> None:
+        if self._busy:
+            self._stop.set()
+            self.close_btn.setEnabled(False)
+            self.status.setText("Cancelling…")
+        else:
+            self.reject()
 
     def reject(self) -> None:
-        if self._busy:
-            self.status.setText("Still exporting: it'll finish in a moment.")
+        if self._busy:  # Esc or the window's X
+            self.status.setText("Still exporting. Press Cancel to stop it.")
             return
         super().reject()

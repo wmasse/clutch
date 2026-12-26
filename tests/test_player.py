@@ -1,0 +1,338 @@
+"""The player, thumbnails, and getting a clip ready to share. Real ffmpeg on small generated clips."""
+import copy
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from PySide6.QtCore import QEvent, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QKeySequence, QShortcut  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
+
+from clipper import common, editing as E, settings as S, store, widgets as W  # noqa: E402
+from clipper.recorder import AUDIO_TRACKS  # noqa: E402
+from clipper.store import ClipItem  # noqa: E402
+
+HZ = [300, 700, 1500, 3000, 6000]
+
+
+def make(path: Path, secs: float = 4, tracks: int = 5, codec=("-c:v", "libx264", "-preset", "ultrafast")) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [E.ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30"]
+    for hz in HZ[:tracks]:
+        cmd += ["-f", "lavfi", "-i", f"sine=frequency={hz}:sample_rate=48000"]
+    cmd += ["-map", "0:v"] + [a for i in range(1, tracks + 1) for a in ("-map", f"{i}:a")]
+    subprocess.run([*cmd, "-t", str(secs), *codec, "-pix_fmt", "yuv420p", "-c:a", "aac", str(path)], check=True)
+    return path
+
+
+def heard(path: Path, track: int = 0) -> list[int]:
+    import re
+    out = []
+    for hz in HZ:
+        r = subprocess.run([E.ffmpeg_exe(), "-hide_banner", "-i", str(path), "-map", f"0:a:{track}", "-af",
+                            f"bandpass=f={hz}:w=60,volumedetect", "-f", "null", "-"], capture_output=True, text=True)
+        if float(re.search(r"mean_volume: ([-\d.]+)", r.stderr)[1]) > -35:
+            out.append(hz)
+    return out
+
+
+def wait(cond, secs=10):
+    end = time.time() + secs
+    while time.time() < end:
+        QApplication.processEvents()
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+@pytest.fixture(scope="module")
+def app():
+    a = QApplication.instance() or QApplication([])
+    W.T.Fonts.init()
+    return a
+
+
+@pytest.fixture(scope="module")
+def clip(tmp_path_factory):
+    return make(tmp_path_factory.mktemp("c") / "src.mp4")
+
+
+@pytest.fixture
+def win(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(S, "SETTINGS_PATH", tmp_path / "data" / "settings.json")
+    monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: pytest.fail(str(a[2:])))
+    W._discord_copies.clear()
+
+    class Toast:
+        said = []
+
+        def pop(self, *a):
+            self.said.append(a[:2])
+    w = QWidget()
+    w.s = copy.deepcopy(S.DEFAULTS)
+    w.s["recorder"]["export_dir"] = str(tmp_path / "Exports")
+    w.raw_settings = lambda: {**copy.deepcopy(w.s), "other": 1}
+    w.toast, Toast.said = Toast(), []
+    yield w
+    w.deleteLater()
+
+
+def pasted() -> Path:
+    urls = QApplication.clipboard().mimeData().urls()
+    assert len(urls) == 1
+    return Path(urls[0].toLocalFile())
+
+
+# ------------------------------------------------------------------------------- copy for Discord
+def test_a_small_whole_clip_is_copied_as_it_is(win, clip, tmp_path):
+    mine = Path(tmp_path / "Review" / "a.mp4")
+    mine.parent.mkdir()
+    mine.write_bytes(clip.read_bytes())
+    item = ClipItem(mine, {"audio_tracks": AUDIO_TRACKS})
+    assert W.copy_for_discord(win, item) and W.copy_for_discord(win, item, (0.0, None))
+    assert not (tmp_path / "Exports").exists()  # nothing was made
+    assert pasted().read_bytes() == clip.read_bytes() and pasted().name == "a.mp4" and heard(pasted()) == [300]
+    assert "The whole clip, 0." in win.toast.said[-1][1]
+    mine.rename(mine.with_name("kept.mp4"))  # Keep moves the clip; what's on the clipboard must still paste
+    assert pasted().read_bytes() == clip.read_bytes()
+
+
+def test_too_big_or_trimmed_makes_a_copy_that_fits(win, clip, tmp_path):
+    big = make(tmp_path / "big.mp4", 6, 2, ("-c:v", "libx264", "-preset", "ultrafast", "-crf", "1"))
+    win.s["recorder"]["discord_mb"] = 0.4
+    assert big.stat().st_size > 0.4e6
+    assert W.copy_for_discord(win, ClipItem(big, {}))
+    assert pasted().parent == tmp_path / "Exports" and pasted().stat().st_size <= 0.4e6
+    assert "smaller copy" in win.toast.said[-1][1] and common.working == 0
+    win.s["recorder"]["discord_mb"] = 20
+    item = ClipItem(clip, {"audio_tracks": AUDIO_TRACKS})
+    assert W.copy_for_discord(win, item, (1.0, 3.0))
+    out = pasted()
+    assert abs(E.probe(out).duration - 2) < 0.15 and heard(out) == [300]
+    assert "trimmed part, 2.0 s" in win.toast.said[-1][1]
+    assert W.copy_for_discord(win, item, (1.0, 3.0)) and pasted() == out  # again: no second export
+    assert len(list(out.parent.iterdir())) == 2
+
+
+def test_sounds_kept_apart_are_put_together(win, tmp_path):
+    item = ClipItem(make(tmp_path / "s.mp4", 2, 3), {"audio_tracks": ["game", "discord", "mic"]})
+    assert W.copy_for_discord(win, item) and pasted().parent.name == "Exports"
+    assert E.probe(pasted()).audio_streams == 1 and heard(pasted()) == [300, 700, 1500]
+
+
+def test_a_video_discord_cannot_play_is_converted(win, tmp_path):
+    odd = make(tmp_path / "odd.mkv", 1, 1)
+    assert W.copy_for_discord(win, ClipItem(odd, {})) and pasted().suffix == ".mp4"
+    old = make(tmp_path / "old.mp4", 1, 1, ("-c:v", "mpeg4"))
+    assert W.copy_for_discord(win, ClipItem(old, {}))
+    assert E.probe(pasted()).video_codec == "h264" and "Discord can play" in win.toast.said[-1][1]
+
+
+def test_cancelling_leaves_nothing_behind(win, tmp_path):
+    long = make(tmp_path / "long.mp4", 60, 1)
+    QApplication.clipboard().setText("mine")
+
+    def press():
+        job = next(w for w in QApplication.topLevelWidgets() if isinstance(w, W._Job) and w.isVisible())
+        assert common.working == 1
+        job.cancel.click()
+    QTimer.singleShot(700, press)
+    t = time.time()
+    assert W.copy_for_discord(win, ClipItem(long, {}), (0.5, 59.0)) is False
+    assert time.time() - t < 6 and common.working == 0
+    assert not list((tmp_path / "Exports").iterdir()) and QApplication.clipboard().text() == "mine"
+    assert not win.toast.said
+
+
+def test_a_missing_clip_says_so(win, tmp_path, monkeypatch):
+    said = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: said.append(a[2]))
+    assert not W.copy_for_discord(win, ClipItem(tmp_path / "gone.mp4", {}))
+    (tmp_path / "bad.mp4").write_bytes(b"x" * 99)
+    assert not W.copy_for_discord(win, ClipItem(tmp_path / "bad.mp4", {}))
+    assert "isn't there" in said[0] and "is it a video" in said[1] and not win.toast.said
+
+
+# ------------------------------------------------------------------------------- the export window
+def test_export_remembers_the_sounds(win, clip):
+    item = ClipItem(clip, {"audio_tracks": AUDIO_TRACKS})
+    d = W.ExportDialog(item, win.s, (0.0, None), win)
+    assert d.sound.sounds() is None and not d.choices["trim"].radio.isEnabled() and "instant" not in d.choices
+    assert "20 MB" in d.choices["discord"].text.text()
+    d.sound.game_btn.click()
+    assert d.sound.sounds() == [1]
+    d.go.click()
+    assert d.close_btn.text() == "Cancel" and wait(lambda: d.out)
+    assert heard(d.out) == [700] and "Done" in d.status.text() and common.working == 0
+    import json
+    raw = json.loads(S.SETTINGS_PATH.read_text())
+    assert raw["recorder"]["export_sounds"] == ["game"] and raw["other"] == 1
+    assert W.ExportDialog(item, win.s, (0.0, None), win).sound.names() == ["game"]
+    two = W.SoundPicker(["all", "mic", "music"], ["game"])  # none of the remembered sounds: all of them
+    assert two.names() == [] and two.sounds() is None and two.game_btn.isHidden()
+
+
+def test_export_can_be_cancelled(win, tmp_path):
+    d = W.ExportDialog(ClipItem(make(tmp_path / "long.mp4", 60, 1), {}), win.s, (0.5, 59.0), win, preset="fit")
+    d.go.click()
+    d.reject()
+    assert "Still exporting" in d.status.text()
+    d.close_btn.click()
+    assert wait(lambda: not d._busy) and d.status.text() == "Cancelled." and not list((tmp_path / "Exports").iterdir())
+
+
+# ------------------------------------------------------------------------------- player
+def test_timeline_only_draws_what_moved(app):
+    t, drawn = W.Timeline(), []
+    t.resize(520, 36)
+    t.setRange(0, 30000)
+    t.update = lambda *a: drawn.append(a)
+    for ms in range(0, 1000, 16):  # one second at 60 a second moves the dot 17 pixels
+        t.setValue(ms)
+    assert 10 <= len(drawn) <= 18 and all(a[2] < 25 for a in drawn)
+
+
+def test_trim_handles_are_easy_to_grab(app):
+    t = W.Timeline()
+    t.resize(520, 36)
+    t.setRange(0, 10000)
+    t.set_trim(2000, 6000)
+    assert t._handle_at(t._x(2000) - 8) == "in" and t._handle_at(t._x(6000) + 8) == "out"
+    assert t._handle_at(t._x(4000)) is None
+    t.set_trim(2000, 2300)  # close together: the nearer one
+    assert t._handle_at(t._x(2000)) == "in" and t._handle_at(t._x(2300)) == "out"
+
+
+def test_player_shows_picture_then_video_or_says_it_is_broken(app, clip, tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
+    p = W.Player()
+    p.resize(700, 400)
+    p.show()
+    p.load(clip, autoplay=False, markers=[{"t_from_end": -1.0, "hs": True}], sounds=AUDIO_TRACKS)
+    assert p.screen.currentIndex() == p.POSTER
+    assert wait(lambda: p.slider.max > 3000) and p.screen.currentIndex() == p.POSTER
+    assert abs(W.known_length(clip) - 4) < 0.1
+    p.toggle()
+    assert wait(lambda: p.screen.currentIndex() == p.VIDEO)
+    assert not p.vol.isHidden()
+    p.resize(500, 400)
+    app.processEvents()
+    assert p.vol.isHidden() and not p.mute_btn.isHidden()
+    p.toggle_mute()
+    assert p.audio.isMuted() and "Unmute" in p.mute_btn.toolTip()
+    p.release()
+    assert p.screen.currentIndex() == p.POSTER
+    (tmp_path / "bad.mp4").write_bytes(b"nope" * 50)
+    p.load(tmp_path / "bad.mp4")
+    assert wait(lambda: p.screen.currentIndex() == p.BROKEN)
+    p.release()
+    p.close()
+
+
+def test_trim_row(app):
+    p = W.Player()
+    host = QWidget()
+    row = W.TrimRow(p, lambda: None)
+    host.setLayout(row)
+    assert not row.action_btn.isEnabled() and "no kill marks" in row.action_btn.toolTip()
+    p._pending_markers = [(-10.0, False), (-6.0, True)]
+    p._duration(30000)
+    assert row.action_btn.isEnabled()
+    row.action_btn.click()
+    assert p.trim_seconds() == (16.0, 26.5) and row.label.text() == "Keeps 10.5 s (16.0 to 26.5)"
+    row.clear_btn.click()
+    assert row.label.text() == "Whole clip" and not row.clear_btn.isEnabled()
+
+
+def test_space_and_enter_press_only_the_focused_button(app):
+    page, hits = QWidget(), []
+    v = W.QVBoxLayout(page)
+    p = W.Player()
+    v.addWidget(p)
+    for k in ("Space", "Return", "Left", "K"):
+        QShortcut(QKeySequence(k), page, activated=lambda k=k: hits.append(k), context=Qt.WidgetWithChildrenShortcut)
+    page.setFocusPolicy(Qt.StrongFocus)
+    page.show()
+    page.activateWindow()
+    QTest.qWaitForWindowActive(page)
+    p.mute_btn.setFocus(Qt.TabFocusReason)
+    QTest.keyClick(p.mute_btn, Qt.Key_Space)
+    assert p.audio.isMuted() and hits == []
+    QTest.keyClick(p.mute_btn, Qt.Key_Return)
+    assert not p.audio.isMuted() and hits == []
+    QTest.keyClick(p.mute_btn, Qt.Key_K)
+    p.vol.setFocus(Qt.TabFocusReason)
+    was = p.vol.value()
+    QTest.keyClick(p.vol, Qt.Key_Left)
+    assert p.vol.value() < was and hits == ["K"]
+    page.setFocus()
+    QTest.keyClick(page, Qt.Key_Space)
+    assert hits == ["K", "Space"]
+    page.close()
+
+
+# ------------------------------------------------------------------------------- thumbnails
+def test_thumbnails_two_at_a_time_newest_first(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
+    clips = [tmp_path / f"{i}.mp4" for i in range(8)]
+    for c in clips:
+        c.write_bytes(b"x")
+    order, now, most, gate, lock = [], [0], [0], threading.Event(), threading.Lock()
+
+    def slow(video):
+        with lock:
+            order.append(video.stem)
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        gate.wait(5)
+        time.sleep(0.02)
+        with lock:
+            now[0] -= 1
+        return "" if video.stem == "3" else str(video) + ".jpg"
+    monkeypatch.setattr(W, "_make_thumb", slow)
+    hub, got = W.ThumbHub(), []
+    for c in clips:
+        hub.request(c, got.append)
+    assert wait(lambda: len(order) == 2)
+    hub.request(clips[4], got.append)  # scrolled back to it
+    gate.set()
+    assert wait(lambda: len(got) == 8)  # 6 other clips once, and clip 4 twice
+    assert most[0] == 2 and set(order[:2]) == {"0", "1"} and order[2] == "4" and order[3:5] == ["7", "6"]
+    hub.request(clips[3], got.append)  # couldn't be read: not tried again
+    time.sleep(0.1)
+    assert order.count("3") == 1 and "3" not in hub.waiting
+
+    hub.set_paused(True)
+    gate.clear()
+    extra = tmp_path / "game.mp4"
+    extra.write_bytes(b"x")
+    hub.request(extra, got.append)
+    time.sleep(0.1)
+    assert "game" not in order
+    gate.set()
+    hub.set_paused(False)
+    assert wait(lambda: len(got) == 9) and hub._workers == 0
+
+
+def test_thumbnail_remembers_the_length(app, clip, tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
+    monkeypatch.setattr(W, "_lengths", {})
+    hub, got = W.ThumbHub(), []
+    hub.request(clip, got.append)
+    assert wait(lambda: got) and abs(hub.length_of(clip) - 4) < 0.1
+    assert not W.QPixmap(got[0]).isNull() and W.QPixmap(got[0]).width() == 320
+    W._lengths.clear()  # as after a restart
+    monkeypatch.setattr(W, "_make_thumb", lambda v: pytest.fail("opened the video again"))
+    W.ThumbHub().request(clip, got.append)
+    assert len(got) == 2 and abs(hub.length_of(clip) - 4) < 0.1

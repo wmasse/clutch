@@ -59,3 +59,58 @@ def test_unique_path(tmp_path):
     a = tmp_path / "x.mp4"
     a.write_bytes(b"")
     assert E.unique_path(a).name == "x (2).mp4"
+
+
+def test_probe_knows_what_plays_everywhere(clip, tmp_path):
+    p = E.probe(clip)
+    assert (p.video_codec, p.pixels, p.audio_codec) == ("h264", "yuv420p", "aac") and E.plays_anywhere(clip, p)
+    assert not E.plays_anywhere(clip.with_suffix(".mkv"), p)
+    silent = _make(tmp_path / "s.mp4", secs=1, audio=False)
+    assert E.plays_anywhere(silent, E.probe(silent))
+
+
+def test_stopping_an_export_ends_ffmpeg(clip, tmp_path):
+    out = tmp_path / "x.mp4"
+
+    def stop(_f):
+        raise E.Cancelled()
+    with pytest.raises(E.Cancelled):
+        E.export_vertical(clip, out, mode="fit", progress=stop)
+    out.unlink(missing_ok=True)  # Windows would refuse if ffmpeg still had it open
+
+
+# ---- instant trim: a flash and a tone that both begin at 5.0 s show exactly where the cut and the sound land
+def _flash(path: Path, gop: int, tracks: int = 2) -> Path:
+    cmd = [E.ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:size=320x180:rate=60",
+           "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000"]
+    vol = ";".join(f"[1:a]volume='gte(t,5)':eval=frame[a{i}]" for i in range(tracks))
+    cmd += ["-filter_complex", f"[0:v]drawbox=color=white:t=fill:enable='gte(t,5)'[v];{vol}", "-map", "[v]"]
+    cmd += [a for i in range(tracks) for a in ("-map", f"[a{i}]")]
+    subprocess.run([*cmd, "-t", "10", "-c:v", "libx264", "-preset", "fast", "-bf", "2", "-g", str(gop), "-sc_threshold",
+                    "0", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path)], check=True)
+    return path
+
+
+def _events(path: Path) -> tuple[float, float]:
+    """(when it turns white, when the tone starts)"""
+    r = subprocess.run([E.ffmpeg_exe(), "-hide_banner", "-i", str(path), "-vf", "blackdetect=d=0.01", "-af",
+                        "silencedetect=n=-30dB:d=0.01", "-f", "null", "-"], capture_output=True, text=True).stderr
+    import re
+    return float(re.search(r"black_end:([\d.]+)", r)[1]), float(re.search(r"silence_end: ([\d.]+)", r)[1])
+
+
+@pytest.mark.parametrize("start,sounds,all_tracks", [(3.5, None, False), (4.0, None, True), (3.99, [1], False),
+                                                     (4.7, [0, 1], False), (0.0, None, True)])
+def test_instant_trim_starts_where_it_says(tmp_path, start, sounds, all_tracks):
+    src = _flash(tmp_path / "f.mp4", 120)  # a keyframe every 2 s
+    early = E.lead_in(src, start)
+    assert abs((start - early) % 2) < 0.002 or abs((start - early) % 2 - 2) < 0.002
+    assert 0 <= early < 2
+    out = tmp_path / "o.mp4"
+    first = E.export_trim_instant(src, out, start, 7.0, None, sounds, all_tracks)
+    assert abs(first - (start - early)) < 0.002
+    p = E.probe(out)
+    assert abs(p.duration - (7.0 - first)) < 0.15 and p.audio_streams == (2 if all_tracks else 1)
+    white, tone = _events(out)
+    assert abs(white - (5 - first)) < 0.07  # a few frames
+    assert abs(tone - white) < 0.03         # sound in step (the source itself measures 0.013)
