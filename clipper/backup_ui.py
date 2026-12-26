@@ -144,6 +144,7 @@ class BackupPanel(QWidget):
         if d.exec() == QDialog.Accepted:
             self.win.restore_backup(d.chosen().path, d.replace.isChecked())
             self.look()
+        d.deleteLater()
 
 
 class RestoreDialog(QDialog):

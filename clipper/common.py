@@ -77,6 +77,7 @@ def run_with_progress(parent, title: str, fn):
     finally:
         working -= 1
         dlg.close()
+        dlg.deleteLater()  # its parent would keep it until CLUTCH closes
     if "ok" not in box and "err" not in box:  # CLUTCH is closing: the file isn't finished, so don't use it
         raise RuntimeError("Stopped before it was finished.")
     if "err" in box:
