@@ -128,7 +128,7 @@ def test_favorite_never_wipes_details_it_cannot_read(page, monkeypatch):
         raise OSError(5, "in use")
 
     monkeypatch.setattr(store, "read_json", locked)
-    monkeypatch.setattr(review_page.QMessageBox, "warning", lambda *a: said.append(a[3]))
+    monkeypatch.setattr(review_page.QMessageBox, "warning", lambda *a: said.append(a[2]))
     page.toggle_fav()
     assert side.read_bytes() == before and not it.meta.get("fav")
     assert len(said) == 1 and "Nothing changed" in said[0] and "in use" not in said[0]
