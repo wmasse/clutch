@@ -17,3 +17,6 @@ build/
 dist/
 *.spec
 *.tmp
+
+# the montage maker's optional AI tools (see README)
+vendor/

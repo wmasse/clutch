@@ -1,0 +1,24 @@
+CLUTCH is a fan-made program. It is not affiliated with, approved or endorsed by Blizzard Entertainment.
+Overwatch, its heroes and its icons belong to Blizzard Entertainment. CLUTCH contains small screenshots of the
+game's ability bar and headshot icon, only to recognise them on your own screen.
+
+CLUTCH itself is under the GPL version 3 (GPL-3.0.txt). Its source code: https://github.com/wmasse/clutch
+
+CLUTCH comes with these programs and libraries. Each keeps its own license; the texts are in this folder.
+
+FFmpeg (_internal/imageio_ffmpeg/binaries)        GPL version 3        GPL-3.0.txt
+    A separate program that CLUTCH starts. It is an unmodified build from https://www.gyan.dev/ffmpeg/builds/,
+    where its version and configuration are listed. Source code: https://ffmpeg.org/download.html and
+    https://github.com/FFmpeg/FFmpeg (the tag with the same version number).
+Qt and PySide6 (_internal/PySide6, shiboken6)     LGPL version 3       LGPL-3.0.txt, GPL-3.0.txt
+    Unmodified. They are separate DLL files, which you may replace with your own versions.
+    Source code: https://download.qt.io/official_releases/QtForPython/ and https://download.qt.io/official_releases/qt/
+OpenCV (_internal/cv2)                            Apache 2.0; its FFmpeg part is LGPL 2.1
+rife-ncnn-vulkan (_internal/vendor/rife)          MIT                  _internal/vendor/rife/LICENSE
+    https://github.com/nihui/rife-ncnn-vulkan, with the RIFE v4.6 model from https://github.com/hzwer/Practical-RIFE
+    (MIT, Copyright (c) 2021 hzwer)
+Real-ESRGAN-ncnn-vulkan (_internal/vendor/realesrgan)   MIT and BSD 3-Clause   Real-ESRGAN.txt
+    https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan and https://github.com/xinntao/Real-ESRGAN
+Python                                            PSF License          Python.txt
+
+The other Python libraries, each with its license in the folder of the same name:

@@ -40,6 +40,15 @@ if ($code -ne 0) { throw "PyInstaller failed (exit $code). The installed app was
 foreach ($f in 'CLUTCH.exe', '_internal\python312.dll', '_internal\base_library.zip', '_internal\assets') {
     if (-not (Test-Path "$new\$f")) { throw "Build is missing $f. The installed app was not changed." }
 }
+# Google's library brings descriptions of 600 services (110 MB); CLUTCH only uses YouTube
+Get-ChildItem "$new\_internal\googleapiclient\discovery_cache\documents" -Filter *.json |
+    Where-Object Name -ne 'youtube.v3.json' | Remove-Item -Force -Confirm:$false
+# the montage maker's AI tools; without them it still works, a little less sharp
+if (Test-Path "$root\vendor") { Copy-Item -Recurse -Force "$root\vendor" "$new\_internal\vendor" }
+else { Write-Host 'No vendor folder: montages will be made without the AI tools.' }
+# everyone else's work that is in here, and its licenses
+& $py tools\licenses.py "$new\_internal"
+if ($LASTEXITCODE -ne 0) { throw 'The licenses could not be collected. The installed app was not changed.' }
 # the new CLUTCH.exe opens every page, cuts a clip and plays it, in a folder of its own and without being seen
 $check = "$work\check"
 Remove-Item -Recurse -Force $check -ErrorAction SilentlyContinue

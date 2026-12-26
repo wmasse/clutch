@@ -1,6 +1,6 @@
 """MONTAGE page: pick a song and some clips, press one button.
 
-The montage maker is a separate program. It runs in its own process at low priority, so recording is never
+The montage maker (clipper/maker) runs in its own process at low priority, so recording is never
 affected, and it reports back on lines that start with @@ (see _line)."""
 from __future__ import annotations
 
@@ -38,8 +38,8 @@ from .widgets import Player, Timeline, UploadDialog, _cover, copy_file_to_clipbo
 if TYPE_CHECKING:
     from .gui import MainWindow
 
-ENGINE = Path.home() / "claude-media-tools" / "montage" / "montage.py"
-PYTHON = Path.home() / ".venvs" / "clutch" / "Scripts" / "python.exe"
+PYTHON = Path(sys.executable)
+ENGINE = PYTHON if FROZEN else Path(__file__).resolve().parent.parent / "make_montage.py"
 MONTAGES = Path.home() / "Videos" / "Montages"  # the montage maker writes here: <name>/<name> (1080p60).mp4
 
 AUDIO = (".mp3", ".m4a", ".wav", ".flac", ".ogg", ".opus", ".aac")
@@ -1243,7 +1243,7 @@ class MontagePage(QStackedWidget):
         self._new_folder = not (MONTAGES / self.making).exists()
         self._buf, self._log, self._error, self.result = b"", deque(maxlen=60), "", {}
         self._cancelled, self._t0 = False, time.monotonic()
-        args = ["-u", str(ENGINE), "--song", str(self.song), "--clips", *map(str, clips), "--name", self.making,
+        args = [*(["--montage"] if FROZEN else ["-u", str(ENGINE)]), "--song", str(self.song), "--clips", *map(str, clips), "--name", self.making,
                 "--length", str(self.length.currentData()), "--energy", str(self.effects.value()),
                 "--events"]
         if self.song in self.drops:

@@ -16,7 +16,7 @@ from pathlib import Path
 
 NEEDED = ("cv2", "numpy", "mss", "keyboard", "winsound", "send2trash", "obsws_python", "imageio_ffmpeg",
           "googleapiclient.discovery", "googleapiclient.http", "google_auth_oauthlib.flow", "google.oauth2.credentials",
-          "google.auth.transport.requests")
+          "google.auth.transport.requests", "PIL.ImageFont", "clipper.maker.montage")
 
 
 def main(folder: str) -> int:
@@ -47,6 +47,11 @@ def _check(out: Path, problems: list[str]) -> None:
             importlib.import_module(name)
         except Exception as e:  # noqa: BLE001
             problems.append(f"{name} doesn't load: {e}")
+
+    from googleapiclient.discovery_cache import get_static_doc
+    if not get_static_doc("youtube", "v3"):
+        problems.append("YouTube uploads don't work: Google's description of YouTube is missing")
+    _check_montage(out, problems)
 
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QFontInfo
@@ -124,3 +129,18 @@ def _check(out: Path, problems: list[str]) -> None:
     w._quitting = True
     w.close()
     app.processEvents()
+
+
+def _check_montage(out: Path, problems: list[str]) -> None:
+    """Start the montage maker the way the Montage page does. A test picture has no kills, and it should say so."""
+    from . import editing
+    from .montage_page import ENGINE, PYTHON
+    from .settings import FROZEN
+    clip = out / "nö kills.mp4"
+    subprocess.run([editing.ffmpeg_exe(), "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=1",
+                    str(clip)], check=True, creationflags=0x08000000, timeout=60)
+    r = subprocess.run([str(PYTHON), *(["--montage"] if FROZEN else ["-u", str(ENGINE)]), "--song", str(clip),
+                        "--clips", str(clip), "--name", "check", "--out", str(out / "Montages"), "--events",
+                        "--no-tag"], capture_output=True, creationflags=0x08000000, timeout=60)
+    if b"None of these clips has a kill" not in r.stdout:
+        problems.append(f"The montage maker doesn't work: {(r.stdout + r.stderr).decode('utf-8', 'replace')[-600:]}")

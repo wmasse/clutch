@@ -1,0 +1,77 @@
+"""Clutch clips -> exact kill frames.
+Clutch writes a .json next to every clip with the time of each kill, about 0.4 s late. The red skull Overwatch pops on
+the crosshair has the same shape every time (bright for ~4 frames at 30 fps, then a fading outline), so it gives the exact frame."""
+import glob, json, os
+import cv2, numpy as np
+
+SAVED = os.path.expanduser(r"~\Videos\OW Clipper\Saved")
+LAG = .40                                                     # Clutch's usual delay, used when the skull is hidden
+SHAPE = np.array([5, 42, 66, 72, 38, 17, 14, 12]) / 100       # red share of the crosshair area, 1/30 s apart, kill at index 1
+
+def info(path):
+    cap = cv2.VideoCapture(path)
+    d = dict(path=path, fps=cap.get(5), n=int(cap.get(7)), w=int(cap.get(3)), h=int(cap.get(4))); cap.release()
+    side = os.path.splitext(path)[0] + ".json"
+    m = json.load(open(side, encoding="utf-8")) if os.path.exists(side) else {}
+    d["fps"] = 60 if d["fps"] > 45 else 30
+    d.update(hero=m.get("hero") or "Unknown", score=m.get("score", 0), title=m.get("title") or m.get("label", "Clip"), montages=m.get("montages") or [],
+             marks=[(d["n"] / d["fps"] + x["t_from_end"], bool(x["hs"])) for x in m.get("markers", [])],
+             game=m["audio_tracks"].index("game") if "game" in m.get("audio_tracks", []) else None)
+    return d
+
+def mark_used(path, name):
+    """Puts the "used in montage" tag on a clip in Clutch, leaving everything else about it alone."""
+    if not os.path.exists(path): return    # renamed or deleted meanwhile: a tag left here would land on the wrong clip
+    side = os.path.splitext(path)[0] + ".json"
+    m = json.load(open(side, encoding="utf-8")) if os.path.exists(side) else {}
+    m["montages"] = list(dict.fromkeys((m.get("montages") or []) + [name])); tmp = side + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f: json.dump(m, f, indent=2)
+    os.replace(tmp, side)
+
+def red_curve(d, spans):
+    cap = cv2.VideoCapture(d["path"]); want = set()
+    for a, b in spans: want |= set(range(max(0, int(a * d["fps"])), min(d["n"], int(b * d["fps"]) + 1)))
+    out = {}; r = int(34 * d["h"] / 720); cy, cx = d["h"] // 2, d["w"] // 2
+    for i in range(max(want, default=-1) + 1):
+        if not cap.grab(): break
+        if i in want:
+            c = cap.retrieve()[1][cy - r:cy + r, cx - r:cx + r].astype(np.int16); b, g, q = c[..., 0], c[..., 1], c[..., 2]
+            out[i] = float(((q > 150) & (q - g > 90) & (q - b > 60)).mean())
+    cap.release(); return out
+
+def scan(d):
+    """Clips saved by hand have no kill times: look for the skull through the whole clip. Strict, so it may miss one but rarely invents one."""
+    step = d["fps"] // 30; red = red_curve(d, [(0, d["n"] / d["fps"])]); out = []
+    for f in range(step, d["n"] - 7 * step):
+        v = [red.get(f + (k - 1) * step) for k in range(len(SHAPE))]
+        if None in v: continue
+        v = np.array(v); e = float(np.abs(v - SHAPE).mean())
+        if v[2:4].min() > .4 and v[5] < .4 and v[0] < .3 and e < .10:
+            if out and f - out[-1][0] <= 5 * step: out[-1] = min(out[-1], (f, e), key=lambda x: x[1])
+            else: out.append((f, e))
+    return [(f, False, True) for f, _ in out]
+
+def find_kills(d):
+    """[(source frame, headshot, exact?)]"""
+    fps, marks = d["fps"], d["marks"]
+    if not marks: return scan(d)
+    red = red_curve(d, [(t - 1.0, t + .3) for t, _ in marks]); step = fps // 30; out = []; low = -1
+    for t, hs in marks:
+        best = (9, None)
+        for f in range(max(low + 1, int((t - .78) * fps)), int((t - .15) * fps)):
+            v = [red.get(f + (k - 1) * step) for k in range(len(SHAPE))]
+            if None in v: continue
+            v = np.array(v); e = float(np.abs(v - SHAPE).mean()) + .10 * abs(t - LAG - f / fps)
+            if v[2:4].min() > .4 and v[5] < .4 and v[0] < .3 and e < best[0]: best = (e, f)
+        ok = best[0] < .17
+        f = best[1] if ok else max(low + 1, int(round((t - LAG) * fps)))
+        out.append((max(0, f), hs, ok)); low = f
+    return out
+
+def newest(limit=40):
+    p = [x for x in glob.glob(SAVED + r"\**\*.mp4", recursive=True) if os.path.exists(os.path.splitext(x)[0] + ".json")]
+    return sorted(p, key=os.path.getmtime, reverse=True)[:limit]
+
+if __name__ == "__main__":
+    for p in newest():
+        d = info(p); print(d["hero"], os.path.basename(p), f"{d['w']}x{d['h']} {d['fps']} fps", [(f, "HS" if h else "", "exact" if e else "estimated") for f, h, e in find_kills(d)])

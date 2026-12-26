@@ -15,15 +15,22 @@ https://github.com/user-attachments/assets/3088154c-1360-4dcd-8e43-6ba3ac4f30fa
 
 For Windows 10 and 11, with [OBS Studio](https://obsproject.com).
 
-## Where it stands
+## Download
 
-It's used every day by one player: the person who makes it. For now you can read the code and run it from source.
-A download comes once these work on every PC:
+1. Get **CLUTCH-windows.zip** from [Releases](https://github.com/wmasse/clutch/releases/latest).
+2. Right-click it, choose **Extract All**, and put the CLUTCH folder somewhere you can keep it, like Documents
+   (not Program Files: CLUTCH keeps its settings next to CLUTCH.exe).
+3. Open **CLUTCH.exe**. Windows may say it protected your PC, because the app isn't signed. If you got it from the page
+   above, press **More info**, then **Run anyway**.
 
-- **Montages:** the page is here, but the part that cuts the video isn't in this repository yet.
-- **Your name:** until CLUTCH knows it, assists count as kills too, and there's no screen to set it yet.
+To update, quit CLUTCH and extract the new version over the old one. Your `data` folder stays as it is.
 
-To run it from source, with Python 3.12:
+It's new to other PCs: so far it's been used every day by one player, the person who makes it. If something goes wrong,
+[tell me here](https://github.com/wmasse/clutch/issues).
+
+Montages are sharpest with a graphics card that supports Vulkan (most do). Without one they still work.
+
+To run it from source instead, with Python 3.12:
 
 ```
 pip install -r requirements.txt
@@ -38,8 +45,7 @@ Fan-made. Not affiliated with, approved or endorsed by Blizzard Entertainment.
    - Settings > Output > **Replay Buffer**: enable it and set ~30 s. Lower bitrate and a shorter buffer use less RAM.
    - Tools > **WebSocket Server Settings**: enable it and note the port/password.
 2. **Overwatch**: use **Borderless Windowed** (screen capture can't see exclusive fullscreen).
-3. Open **CLUTCH** from the Start Menu or Desktop. The installed app lives in `%USERPROFILE%\Apps\CLUTCH`;
-   rebuild it from source with `tools\build.ps1`.
+3. Open **CLUTCH.exe**.
 4. The **Setup** window opens on first launch (later: Settings > Setup and test). Two steps, and both can be skipped:
    1. **Your kills**: kill 2 or 3 bots in the Practice Range. The counter goes up, and CLUTCH shows the name it found
       in the kill feed. Press **Yes, that's me**.
@@ -127,3 +133,15 @@ resolution in OBS (Settings > Video).
   save key instead. Set "its clip folder" too, so those clips still show up in Review.
 - Detection depends on your HUD. With other colors (colorblind mode) headshots may be missed; teach the icon again
   in Setup.
+
+## Building the download
+
+`tools\build.ps1 -NoInstall` builds the app and tries it out; `tools\package.ps1` zips it. It expects a Python environment
+in `%USERPROFILE%\.venvs\clutch`. The montage maker's two AI tools are optional and go in `vendor\rife`
+([rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan), model rife-v4.6) and `vendor\realesrgan`
+([Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan), model realesr-animevideov3).
+
+## License
+
+[GPL-3.0](LICENSE): use it, change it and share it, as long as what you share stays open under the same license.
+What CLUTCH is made with, and the licenses: [licenses/NOTICES.txt](licenses/NOTICES.txt).

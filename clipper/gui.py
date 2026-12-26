@@ -1551,8 +1551,16 @@ class LogFile(io.TextIOBase):
 def _setup_logging() -> Path:
     """No console in the installed app: send output and crashes to data/clutch.log."""
     import traceback
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
     log = DATA_DIR / "clutch.log"
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        open(log, "a").close()
+    except OSError:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, f"CLUTCH keeps its settings next to CLUTCH.exe, but can't write to\n"
+                                         f"{DATA_DIR.parent}\n\nMove the CLUTCH folder somewhere else, such as your "
+                                         "Documents, and open it there.", "CLUTCH", 0x30)
+        sys.exit(1)
     if sys.stdout is None or sys.stderr is None or FROZEN:
         sys.stdout = sys.stderr = LogFile(log)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
