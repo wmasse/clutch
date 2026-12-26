@@ -277,6 +277,7 @@ def test_space_and_enter_press_only_the_focused_button(app):
         QShortcut(QKeySequence(k), page, activated=lambda k=k: hits.append(k), context=Qt.WidgetWithChildrenShortcut)
     page.setFocusPolicy(Qt.StrongFocus)
     page.show()
+    app.processEvents()
     page.activateWindow()
     QTest.qWaitForWindowActive(page)
     p.mute_btn.setFocus(Qt.TabFocusReason)
@@ -292,6 +293,38 @@ def test_space_and_enter_press_only_the_focused_button(app):
     page.setFocus()
     QTest.keyClick(page, Qt.Key_Space)
     assert hits == ["K", "Space"]
+    page.close()
+
+
+def test_own_keys_gets_along_with_a_pages_own_filter(app):
+    class Page(QWidget):
+        seen = 0
+
+        def eventFilter(self, obj, e):
+            Page.seen += 1
+            return super().eventFilter(obj, e)
+    page, hits = Page(), []
+    b = W.QPushButton("Go", page)
+    W.own_keys(page)
+    b.installEventFilter(page)
+    W.own_keys(page)  # twice, and on both sides of the page's filter
+    W.own_keys(b)
+
+    def go():
+        hits.append(1)
+        if len(hits) < 5:  # a click that sends Enter again must not click for ever
+            QTest.keyClick(b, Qt.Key_Return)
+    b.clicked.connect(go)
+    page.show()
+    app.processEvents()
+    QTest.keyClick(b, Qt.Key_Return)
+    assert hits == [1] and 0 < Page.seen < 200
+    app.processEvents()
+    hits[:] = [1] * 5
+    QTest.keyClick(b, Qt.Key_Enter)
+    app.processEvents()
+    QTest.keyClick(b, Qt.Key_Space)
+    assert len(hits) == 7
     page.close()
 
 

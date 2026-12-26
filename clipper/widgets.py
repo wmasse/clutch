@@ -8,7 +8,7 @@ from html import escape
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QMimeData, QObject, QPointF, QRect, QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, QMimeData, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -286,10 +286,13 @@ class LibTile(QWidget):
 
 
 class _Keys(QObject):
-    """Keys belong to the control you reached with Tab, not to the page's shortcuts."""
+    """Keys belong to the control you reached with Tab, not to the page's shortcuts. Answers for itself only: it
+    never passes an event to another filter, and a click can't set off a second one inside itself."""
     ENTER = (Qt.Key_Return, Qt.Key_Enter)
     OWN = ((QAbstractButton, (Qt.Key_Space, *ENTER)), (QComboBox, (Qt.Key_Space, Qt.Key_Up, Qt.Key_Down)),
            (QSlider, (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)))
+
+    _clicking = False
 
     def eventFilter(self, w, e) -> bool:
         if e.type() == QEvent.ShortcutOverride and not e.modifiers():
@@ -297,10 +300,15 @@ class _Keys(QObject):
                 e.accept()
                 return True
         elif e.type() == QEvent.KeyPress and e.key() in self.ENTER and isinstance(w, QAbstractButton):
-            if not e.isAutoRepeat():
+            if not e.isAutoRepeat() and not self._clicking:
+                self._clicking = True
+                QTimer.singleShot(0, self._ready)  # also when the click opens a window that stays a while
                 w.click()  # Qt only does this for buttons in dialogs
             return True
         return False
+
+    def _ready(self) -> None:
+        self._clicking = False
 
 
 _keys = _Keys()
@@ -308,7 +316,8 @@ _keys = _Keys()
 
 def own_keys(root: QWidget) -> None:
     """Make Space and Enter press the focused button in a page whose shortcuts use them too (and arrows move the
-    focused slider or dropdown). Call once the page is built; a mouse click still leaves the keyboard alone."""
+    focused slider or dropdown). Call once the page is built (again does no harm); a mouse click still leaves the
+    keyboard alone."""
     for kind, _ in _Keys.OWN:
         for w in [root] if isinstance(root, kind) else root.findChildren(kind):
             w.setFocusPolicy(Qt.TabFocus)
