@@ -81,7 +81,7 @@
         "Whole app": [
           "New colors, type, icons and buttons, and pop-ups you can read",
           "A slim sidebar that shrinks to icons in a small window",
-          "Ctrl+1 to 6 changes page, Ctrl+F searches, and ? lists every shortcut"
+          "Ctrl+1 to 6 opens the pages in the sidebar's order, Ctrl+F searches, and ? lists every shortcut"
         ],
         "Speed": [
           "Filtering 300 clips takes about 13 ms. It was 1.1 seconds",

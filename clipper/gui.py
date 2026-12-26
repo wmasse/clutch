@@ -111,11 +111,11 @@ class ShortcutsDialog(QDialog):
     """Every key CLUTCH listens to. The ones that work in the game come from your settings."""
     WINDOW = [("Ctrl+1, 2, 3…", "Change page"), ("Ctrl+F", "Search your clips"), ("Ctrl+Z", "Undo delete"),
               ("?", "This list")]
-    CLIP = [("Space", "Play or pause"), ("← →", "Back or forward 2 seconds"), (", .", "Previous or next kill"),
-            ("[ ]", "One picture back or forward"),
-            ("I", "Trim: start here"), ("O", "Trim: end here"), ("A", "Trim to the action"),
-            ("Home", "Back to the start"), ("D", "Copy for Discord"), ("E", "Export"), ("F", "Full screen"), ("M", "Mute"),
-            ("F2", "Rename"), ("H", "Change hero"), ("B", "Favorite"),
+    WATCH = [("Space", "Play or pause"), ("← →", "Back or forward 2 seconds"), (", .", "Previous or next kill"),
+             ("[ ]", "One picture back or forward"), ("Home", "Back to the start"),
+             ("I", "Trim: start here"), ("O", "Trim: end here"), ("F", "Full screen"), ("M", "Mute")]
+    CLIP = [("A", "Trim to the action"), ("S", "Save the trim, in the Library"), ("D", "Copy for Discord"),
+            ("E", "Export"), ("F2", "Rename"), ("H", "Change hero"), ("B", "Favorite"),
             ("T", "Add a tag, in the Library"), ("N", "Write a note, in the Library")]
     MATCH = [("↑ ↓", "Previous or next moment"), ("I O", "Start and end of your clip"), ("C", "Make a clip"),
              ("Esc", "Back to your matches")]
@@ -137,7 +137,7 @@ class ShortcutsDialog(QDialog):
         v.addLayout(cols)
         for groups in ((("While you play", game), ("Anywhere in this window", self.WINDOW), ("In Review", self.REVIEW),
                         ("In Matches", self.MATCH)),
-                       (("Watching a clip or a match", self.CLIP),)):
+                       (("Watching a clip or a match", self.WATCH), ("Only for clips", self.CLIP))):
             grid = QGridLayout()
             grid.setHorizontalSpacing(T.S3)
             grid.setVerticalSpacing(6)
@@ -191,6 +191,7 @@ class MainWindow(QMainWindow):
         self.thumbs = ThumbHub()
         self.toast = T.Toast()
         self.runner: LiveRunner | None = None
+        self._paused: bool | None = None  # outlives the runner: each save in Settings starts a new one
         self.gaming = False
         self._quitting = False
         self._ending = False        # closing down: files are being finished
@@ -428,8 +429,8 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- keys
     def _keys(self) -> None:
         """Work on every page. A text field keeps the keys it needs: Ctrl+Z there undoes typing."""
-        for i in range(self.pages.count()):
-            QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self, activated=lambda i=i: self._go(i, Qt.ShortcutFocusReason))
+        for n, i in enumerate(self.ORDER, 1):  # as you see them in the sidebar
+            QShortcut(QKeySequence(f"Ctrl+{n}"), self, activated=lambda i=i: self._go(i, Qt.ShortcutFocusReason))
         for key, fn in (("Ctrl+Z", self._undo_key), ("Ctrl+F", self.search), ("?", self.show_shortcuts)):
             QShortcut(QKeySequence(key), self, activated=fn, autoRepeat=False)
 
@@ -704,7 +705,10 @@ class MainWindow(QMainWindow):
         self.runner = LiveRunner(self.s, self._emit)
         self.runner.file_clip = self.file_clip
         self._screen_msg = ""  # a new start may say again that it can't see the game
-        self.runner.paused = not self.s["general"]["start_watching_on_launch"]
+        launch = not self.s["general"]["start_watching_on_launch"]
+        self.runner.paused = launch if self._paused is None else self._paused  # saving a setting doesn't change it
+        if not self._lost:  # else these are the defaults, not what you chose
+            self._paused = self.runner.paused
         self._show_paused()
         self.runner.start()
 
@@ -1054,11 +1058,31 @@ class MainWindow(QMainWindow):
             self.library.dirty = True
             if self.library.isVisible():
                 self.library.refresh()
+                self._back_among(done)
             self.review.refresh()
             self.toast.pop("Restored", done[0].stem if len(done) == 1 else f"{len(done)} clips", T.GOOD, 1800)
         if problem:
             QMessageBox.warning(self, "Couldn't restore clip", problem)
         return done
+
+    def _back_among(self, paths: list[Path]) -> None:
+        """You're watching a clip in the Library: the restored ones are before or after it again, as in the list
+        behind it. The clip itself stays, with what you're typing."""
+        page, grid = self.library.clip, self.library.grid
+        cur = page.current()
+        if self.library.currentWidget() is not page or not cur:
+            return
+        grid.populate()
+        shown = grid.shown()
+        for n in reversed(range(len(shown))):
+            if shown[n].path in paths:
+                after = {c.path for c in shown[n + 1:]}
+                at = next((i for i, c in enumerate(page.items) if c.path in after), len(page.items))
+                page.items.insert(at, shown[n])
+        page.i = next(i for i, c in enumerate(page.items) if c is cur)
+        page.pos.setText(f"{page.i + 1} of {len(page.items)}")
+        page.prev.setEnabled(page.i > 0)
+        page.next.setEnabled(page.i < len(page.items) - 1)
 
     def toggle_record(self) -> None:
         if self.runner:
@@ -1068,7 +1092,7 @@ class MainWindow(QMainWindow):
     def toggle_pause(self) -> None:
         if not self.runner:
             return
-        self.runner.paused = not self.runner.paused
+        self._paused = self.runner.paused = not self.runner.paused
         self._show_paused()
         if self.s["general"]["sound_on_clip"]:
             from .winutil import beep

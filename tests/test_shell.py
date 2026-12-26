@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from clipper import gui, library, recordcheck, review_page, settings as S, stats, store, winutil  # noqa: E402
 
 GB = 1024 ** 3
+START_RUNNER = gui.MainWindow.start_runner
 
 
 @pytest.fixture
@@ -74,9 +75,13 @@ def press(win, key, mod=Qt.NoModifier):
 
 
 def test_keys_change_page_and_mark_it(win):
-    for i, key in enumerate((Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4, Qt.Key_5, Qt.Key_6)):
+    names = ("review", "library", "matches", "montage", "stats", "settings")
+    down = sorted(win.nav_btns, key=lambda b: b.y())
+    assert [b.text().split()[0].lower() for b in down] == list(names)
+    for name, b, key in zip(names, down, (Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4, Qt.Key_5, Qt.Key_6)):
         press(win, key, Qt.ControlModifier)
-        assert win.pages.currentIndex() == i and win.nav_btns[i].isChecked()
+        i = win.page_at(name)
+        assert b is win.nav_btns[i] and win.pages.currentIndex() == i and win.nav_btns[i].isChecked()
         assert win.pages.currentWidget().isAncestorOf(QApplication.focusWidget())
     win._go(1)
     assert win.nav_btns[1].isChecked()
@@ -135,6 +140,92 @@ def test_shortcut_list_shows_your_own_keys(win):
     keys = [k.text() for k in d.findChildren(gui.KeyCap)]
     assert d.isVisible() and "Ctrl+F9" in keys and "" not in keys
     d.accept()
+
+
+def test_shortcut_list_keeps_clip_keys_apart_from_matches(win):
+    def has(page):
+        return {s.key().toString() for s in page.findChildren(gui.QShortcut)}
+    win.review.list.setFocus()
+    press(win, Qt.Key_Question)
+    d = win.findChild(gui.ShortcutsDialog)
+    assert d.isVisible()
+    words = [w.text() for w in d.findChildren(gui.QLabel)]
+    assert "Only for clips" in words and "Save the trim, in the Library" in words
+    clip, match = {k for k, _ in d.CLIP}, has(win.matches)
+    assert clip <= has(win.library.clip) and not clip & match
+    both = {k for k, _ in d.WATCH if len(k) == 1 or k in ("Space", "Home")}
+    assert both <= match and both <= has(win.review) and both <= has(win.library.clip)
+    QTest.keyClick(d, Qt.Key_Question)
+    assert not d.isVisible()
+
+
+@pytest.fixture
+def runners(win, monkeypatch):
+    """The real start of the watcher, with one that does nothing."""
+    made = []
+
+    class Runner:
+        engine = None
+
+        def __init__(self, s, emit):
+            self.paused, self.running = False, False
+            made.append(self)
+
+        def start(self):
+            self.running, self.began_paused = True, self.paused
+
+        def stop(self):
+            self.running = False
+    monkeypatch.setattr(gui, "LiveRunner", Runner)
+    monkeypatch.setattr(gui.MainWindow, "start_runner", START_RUNNER)
+    return made
+
+
+def click(b):
+    QTest.mouseClick(b, Qt.LeftButton)
+    QApplication.processEvents()
+
+
+@pytest.mark.parametrize("on_launch", [True, False])
+def test_saving_a_setting_leaves_pause_as_it_was(win, runners, on_launch):
+    win.s["general"].update(start_watching_on_launch=on_launch, sound_on_clip=False)
+    win.start_runner()
+    assert runners[-1].began_paused is not on_launch
+    page = win.settings_page
+    press(win, Qt.Key_6, Qt.ControlModifier)
+
+    def save():
+        box = page.widgets[("combo", "min_kills")][1]
+        box.setValue(box.value() + 1)
+        QApplication.processEvents()
+        n = len(runners)
+        click(page.save_btn)
+        assert len(runners) == n + 1 and not runners[-2].running and runners[-1].running
+    for paused in (on_launch, not on_launch):  # the other way round than at launch, then back
+        click(win.pause_btn)
+        assert runners[-1].paused is paused
+        save()
+        save()
+        assert runners[-1].began_paused is paused and win.pause_btn.text() == ("Resume" if paused else "Pause")
+        assert win.tray_pause.text() == win.pause_btn.text()
+
+
+def test_pause_outlives_calibration_but_not_unread_settings(win, runners, monkeypatch):
+    win.s["general"].update(start_watching_on_launch=False, sound_on_clip=False)
+    monkeypatch.setattr(win, "_load_settings", lambda: win.s)
+    win._lost = "locked"
+    win.s["general"]["start_watching_on_launch"] = True  # the standard settings, until yours can be read
+    win.start_runner()
+    win._lost = ""
+    win.s["general"]["start_watching_on_launch"] = False
+    win.apply_settings()
+    assert runners[-1].began_paused
+    click(win.pause_btn)
+    monkeypatch.setattr(gui.QProcess, "start", lambda *a: None)
+    win.calibrate()
+    assert win.runner is None
+    win.cal.finished.emit(0, gui.QProcess.NormalExit)
+    assert runners[-1].running and not runners[-1].began_paused and win.pause_btn.text() == "Pause"
 
 
 def test_narrow_and_low_windows(win):
@@ -573,6 +664,29 @@ def test_filed_clip_leaves_what_you_were_doing_alone(win, shelf):
     assert g.search.text() == "two" and QApplication.focusWidget() is g.search
     QTest.qWait(200)
     assert [c.hero for c in g.shown()] == ["Mei"]
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_undo_puts_a_clip_back_among_the_ones_you_are_watching(win, shelf, last):
+    page, grid = win.library.clip, win.library.grid
+    items = grid.shown()[:5] if last else grid.shown()
+    at = len(items) - 1 if last else 2
+    grid.list.setFocus()
+    win.library.open_clip(list(items), at)
+    QApplication.processEvents()
+    order, gone = [c.path for c in items], items[at].path
+    page.setFocus()
+    press(win, Qt.Key_Delete)
+    assert not gone.exists() and page.pos.text() == f"{min(at + 1, len(order) - 1)} of {len(order) - 1}"
+    now = page.current().path
+    page.details.note.setPlainText("half a no")
+    page.setFocus()
+    press(win, Qt.Key_Z, Qt.ControlModifier)
+    assert gone.exists() and page.current().path == now and [c.path for c in page.items] == order
+    assert page.pos.text() == f"{order.index(now) + 1} of {len(order)}"
+    assert page.details.note.toPlainText() == "half a no"
+    press(win, Qt.Key_Down if last else Qt.Key_Up)
+    assert page.current().path == gone
 
 
 def test_clip_in_use_is_filed_later(win, shelf, monkeypatch):
