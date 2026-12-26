@@ -31,6 +31,7 @@ from .detect import safe_name
 from .engine import teach_hero_from_screen
 from .heroes import ROLE_COLORS, all_heroes, role_of
 from .settings import DATA_DIR
+from .statspage import StatTile
 from .store import ClipItem, binned_at, details, folder_size
 from .widgets import ExportDialog, Player, TrimRow, UploadDialog, copy_for_discord, fill_hero_combo
 
@@ -1620,6 +1621,8 @@ class StoragePage(QWidget):
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setFocusPolicy(Qt.NoFocus)
         v.addWidget(self.scroll, 1)
+        bar = self.scroll.verticalScrollBar()  # it takes its room from the margin, so the cards stay put
+        bar.rangeChanged.connect(lambda _low, high: self._room_for(bar.sizeHint().width() if high else 0))
         self.columns: Optional[QBoxLayout] = None
         self.picks: list[tuple[QPushButton, list[ClipItem]]] = []
         QShortcut(QKeySequence("Escape"), self, activated=page.show_clips, context=Qt.WidgetWithChildrenShortcut)
@@ -1651,14 +1654,14 @@ class StoragePage(QWidget):
         body = QWidget()
         body.setObjectName("page")
         v = QVBoxLayout(body)
-        v.setContentsMargins(0, 0, T.S1, 0)
-        v.setSpacing(T.S4)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(T.S3)
         top = QHBoxLayout()
         top.setSpacing(T.S3)
         binned, waiting, days = store.binned_clips(), store.review_clips(), self.page.deleted.days()
         drive = self._drive()
         tiles = [("Library", space(total), plural(len(clips), "clip"), ""),
-                 ("Review", space(folder_size(store.review_dir)), f"{plural(len(waiting), 'clip')} to sort", ""),
+                 ("Review", space(folder_size(store.review_dir)), f"{plural(len(waiting), 'clip')} waiting", ""),
                  ("Recently deleted", space(folder_size(store.bin_dir)),
                   f"{plural(len(binned), 'clip')}, for {plural(int(days) if days == int(days) else days, 'day')}"
                   if binned and days > 0 else plural(len(binned), "clip"), "")]
@@ -1666,25 +1669,14 @@ class StoragePage(QWidget):
             low = drive[1] < 10 * 1024 ** 3
             tiles.append((f"Free on {drive[0]}", space(drive[1]), f"of {space(drive[2])}" + (", running low" * low),
                           T.WARN if low else ""))
-
-        def quiet(text: str) -> Elided:
-            e = Elided(text, "caption")
-            e.setStyleSheet(f"color:{T.TEXT_2};")
-            return e
         for name, number, more, color in tiles:
-            f, fv = card(gap=T.S1)
-            f.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            fv.addWidget(quiet(name))
-            n = Elided(number, "title")
-            if color:
-                n.setStyleSheet(f"color:{color};")
-            fv.addWidget(n)
-            fv.addWidget(quiet(more))
-            top.addWidget(f, 1)
+            tile = StatTile(name, color or T.TEXT)
+            tile.set(number, more)
+            top.addWidget(tile, 1)
         v.addLayout(top)
 
         self.columns = QBoxLayout(QBoxLayout.LeftToRight)
-        self.columns.setSpacing(T.S4)
+        self.columns.setSpacing(T.S3)
         left, lv = card(gap=T.S1)
         lv.setContentsMargins(T.S2, T.S4, T.S2, T.S3)  # the bars light up a little wider than their words
         head = label("By hero", "section")
@@ -1731,12 +1723,16 @@ class StoragePage(QWidget):
         self.columns.addWidget(left, 3)
         self.columns.addWidget(right, 2)
         v.addLayout(self.columns)
-        v.addStretch()
+        v.addStretch(1)  # all of the room to spare, or the cards would share it
         old = self.scroll.verticalScrollBar().value()
         self.scroll.setWidget(body)
         QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(old))
-        self.header.set_sub("Where the space goes, and clips you could let go")
+        self.header.set_sub("Where the space goes, and clips you could let go.")
         self._turn()
+
+    def _room_for(self, bar: int) -> None:
+        self.layout().setContentsMargins(T.MARGIN, T.MARGIN, T.MARGIN - bar, T.S4)
+        self.header.layout().setContentsMargins(0, 0, bar, 0)
 
     def _turn(self) -> None:
         """Side by side when there's room, else the suggestions first."""
