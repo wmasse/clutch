@@ -371,13 +371,53 @@ def test_thumbnails_two_at_a_time_newest_first(app, tmp_path, monkeypatch):
     assert wait(lambda: len(got) == 9) and hub._workers == 0
 
 
+def test_older_small_thumbnails_are_renewed_quietly(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
+    big = tmp_path / "big.mp4"
+    subprocess.run([E.ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30",
+                    "-t", "1", str(big)], check=True)
+    tp = store.thumb_path(big)
+    tp.parent.mkdir()
+
+    def old():
+        pm = W.QPixmap(320, 180)
+        pm.fill(Qt.red)
+        assert pm.save(str(tp), "JPG")
+    old()
+    hub, widths = W.ThumbHub(), []
+
+    def cb(p):
+        widths.append(W.QPixmap(p).width())
+    hub.request(big, cb)
+    assert widths == [320]  # something to look at right away
+    assert wait(lambda: widths == [320, 480])
+    hub.request(big, cb)
+    time.sleep(0.1)
+    app.processEvents()
+    assert widths == [320, 480, 480] and hub._workers == 0  # and that was the last time
+    old()
+    hub.set_paused(True)  # in game: nothing is made
+    hub.request(big, cb)
+    time.sleep(0.1)
+    app.processEvents()
+    assert len(widths) == 3 and W.QPixmap(str(tp)).width() == 320
+    hub.set_paused(False)
+    assert wait(lambda: widths[3:] == [480])
+    old()
+    big.write_bytes(b"broken")  # can't be renewed: the old picture stays, and it isn't tried for ever
+    hub.request(big, cb)
+    assert wait(lambda: str(big) in hub.failed)
+    hub.request(big, cb)
+    assert widths[4:] == [320, 320] and W.QPixmap(str(tp)).width() == 320
+
+
 def test_thumbnail_remembers_the_length(app, clip, tmp_path, monkeypatch):
     monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
     monkeypatch.setattr(W, "_lengths", {})
     hub, got = W.ThumbHub(), []
     hub.request(clip, got.append)
     assert wait(lambda: got) and abs(hub.length_of(clip) - 4) < 0.1
-    assert not W.QPixmap(got[0]).isNull() and W.QPixmap(got[0]).width() == 320
+    assert not W.QPixmap(got[0]).isNull() and W.QPixmap(got[0]).width() == 320  # no bigger than the clip
     W._lengths.clear()  # as after a restart
     monkeypatch.setattr(W, "_make_thumb", lambda v: pytest.fail("opened the video again"))
     W.ThumbHub().request(clip, got.append)

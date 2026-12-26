@@ -6,12 +6,11 @@ import hashlib
 import os
 import shutil
 import sys
-import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 from .detect import safe_name
 from .recorder import read_sidecar
@@ -479,33 +478,6 @@ def _recycle(p: Path) -> bool:
 def thumb_path(video: Path) -> Path:
     h = hashlib.sha1(str(video).lower().encode()).hexdigest()[:16]
     return THUMBS / f"{h}.jpg"
-
-
-def make_thumb_async(video: Path, done: Callable[[str, str], None]) -> None:
-    """Grab a frame ~60% in (usually the action) and cache it as a jpg; done(video, thumb) on finish."""
-    tp = thumb_path(video)
-    if tp.exists():
-        done(str(video), str(tp))
-        return
-
-    def work():
-        import cv2
-        THUMBS.mkdir(parents=True, exist_ok=True)
-        cap = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, 1])  # it may use every core
-        try:
-            n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-            if n > 0:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, int(n * 0.6))
-            ok, frame = cap.read()
-        finally:
-            cap.release()
-        if ok and frame is not None:
-            h, w = frame.shape[:2]
-            frame = cv2.resize(frame, (320, max(1, int(320 * h / w))), interpolation=cv2.INTER_AREA)
-            cv2.imwrite(str(tp), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            done(str(video), str(tp))
-
-    threading.Thread(target=work, daemon=True).start()
 
 
 def folder_size(folder: Path) -> int:

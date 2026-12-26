@@ -45,7 +45,6 @@ def app(tmp_path, monkeypatch):
     for m in (library, gui, review_page):
         monkeypatch.setattr(m, "DATA_DIR", data, raising=False)
     monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
-    monkeypatch.setattr(store, "make_thumb_async", lambda *a: None)
     monkeypatch.setattr(stats, "STATS_PATH", data / "stats.json")
     monkeypatch.setattr(winutil, "foreground_process_name", lambda: "")
     monkeypatch.setattr(winutil, "process_running", lambda n: False)

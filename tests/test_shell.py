@@ -37,7 +37,6 @@ def win(tmp_path, monkeypatch, looked):
     monkeypatch.setattr(S, "CALIBRATION_PATH", tmp_path / "data" / "calibration.json")
     app.setStyleSheet(gui.T.stylesheet())
     monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
-    monkeypatch.setattr(store, "make_thumb_async", lambda *a: None)
     monkeypatch.setattr(stats, "STATS_PATH", tmp_path / "stats.json")
     for m in (library, gui, review_page):
         monkeypatch.setattr(m, "DATA_DIR", tmp_path / "data", raising=False)

@@ -54,7 +54,7 @@ def fmt_ms(ms: int) -> str:
 
 
 _lengths: dict[str, float] = {}  # seconds, of clips that were open anyway in this run
-_LENGTH_TAG = b"clutch-seconds="
+THUMB_W = 480  # pixels. Library cards are up to 364 wide, more with Windows scaling
 
 
 def known_length(path: Path | str) -> float | None:
@@ -68,28 +68,31 @@ def note_length(path: Path | str, secs: float) -> None:
 
 
 def _tagged(jpg: bytes, secs: float) -> bytes:
-    """The thumbnail with the clip's length in its comment field, so it's still known next time without another file."""
-    if secs <= 0 or jpg[2:4] != b"\xff\xe0":
-        return jpg
-    note, at = _LENGTH_TAG + b"%.2f" % secs, 4 + int.from_bytes(jpg[4:6], "big")
+    """The thumbnail with its width and the clip's length in its comment field: known next time without another file."""
+    note, at = b"clutch-%d-seconds=%.2f" % (THUMB_W, secs), 4 + int.from_bytes(jpg[4:6], "big")
     return jpg[:at] + b"\xff\xfe" + (len(note) + 2).to_bytes(2, "big") + note + jpg[at:]
 
 
-def _read_tag(jpg: Path) -> float:
+def _read_tag(jpg: Path) -> tuple[bool, float]:
+    """(is it as big as they're made now?, the clip's length in seconds or 0). OSError if there's no picture."""
     import re
     with open(jpg, "rb") as f:
-        m = re.search(re.escape(_LENGTH_TAG) + rb"([\d.]+)", f.read(80))
-    return float(m[1]) if m else 0.0
+        m = re.search(rb"clutch-(?:(\d+)-)?seconds=([\d.]+)", f.read(80))
+    return bool(m and int(m[1] or 0) >= THUMB_W), float(m[2]) if m else 0.0
 
 
 def _make_thumb(video: Path) -> str:
     """Save a frame from about 60% in (usually the action). Returns the picture's path, or "" if it can't be read."""
     import cv2
     tp = store.thumb_path(video)
-    if tp.exists():
-        note_length(video, _read_tag(tp))
-        return str(tp)
-    cap = cv2.VideoCapture(str(video))
+    try:
+        fresh, secs = _read_tag(tp)
+        note_length(video, secs)
+        if fresh:
+            return str(tp)
+    except OSError:
+        pass
+    cap = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, 1])  # it may use every core
     try:
         n, fps = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0), cap.get(cv2.CAP_PROP_FPS) or 0
         if n > 0:
@@ -100,15 +103,20 @@ def _make_thumb(video: Path) -> str:
     if not ok or frame is None:
         return ""
     h, w = frame.shape[:2]
-    frame = cv2.resize(frame, (320, max(1, int(320 * h / w))), interpolation=cv2.INTER_AREA)
+    if w > THUMB_W:
+        frame = cv2.resize(frame, (THUMB_W, max(1, round(THUMB_W * h / w))), interpolation=cv2.INTER_AREA)
     ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
     if not ok:
         return ""
     secs = n / fps if n > 0 and fps > 0 else 0.0
     tp.parent.mkdir(parents=True, exist_ok=True)
     tmp = tp.with_suffix(f".{threading.get_ident()}.tmp")
-    tmp.write_bytes(_tagged(jpg.tobytes(), secs))
-    tmp.replace(tp)  # nobody ever sees half a picture
+    try:
+        tmp.write_bytes(_tagged(jpg.tobytes(), secs))
+        tmp.replace(tp)  # nobody ever sees half a picture
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
     note_length(video, secs)
     return str(tp)
 
@@ -136,19 +144,25 @@ class ThumbHub(QObject):
         return known_length(path)
 
     def request(self, video: Path, cb: Callable[[str], None]) -> None:
-        """cb(picture) is called once, straight away if the picture is ready and you're not in game."""
+        """cb(picture) is called as soon as there is one: straight away if it was made before and you're not in game.
+        A picture from an older version is shown at once, and cb is called again when a sharper one has replaced it."""
         key = str(video)
-        if key in self.failed:
-            return
-        self.waiting.setdefault(key, []).append(cb)
+        cbs = self.waiting.setdefault(key, [])
         if not self.paused:
-            tp = store.thumb_path(Path(key))
             try:
-                note_length(key, _read_tag(tp))
-                self._deliver(key, str(tp))
-                return
+                fresh, secs = _read_tag(tp := store.thumb_path(Path(key)))
+                note_length(key, secs)
+                if fresh or key in self.failed:
+                    cbs.append(cb)
+                    self._deliver(key, str(tp))
+                    return
+                cb(str(tp))  # and wait for the sharper one
             except OSError:
                 pass  # not made yet
+        if key in self.failed:
+            self.waiting.pop(key, None)
+            return
+        cbs.append(cb)
         with self._lock:
             if key in self._doing:
                 return
