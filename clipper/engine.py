@@ -22,6 +22,7 @@ from .detect import HeroDetector, KillBarCounter, KillTracker, RiseDetector, Tem
 from .envkill import EnvKillWatcher
 from .hero_profiles import ProfileWatcher
 from .killfeed import KillFeed
+from .recordcheck import RecordCheck
 from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration
 
 cv2.setNumThreads(1)  # no big OpenCV thread pool: we only match a few small crops
@@ -303,6 +304,8 @@ class LiveRunner:
         self.engine: Optional[Engine] = None
         self.recorder = None
         self._reload_heroes = threading.Event()
+        self._watching = False       # Overwatch is in front right now
+        self._check = RecordCheck()
 
     # ---- control --------------------------------------------------------
     def start(self) -> None:
@@ -473,12 +476,27 @@ class LiveRunner:
                 self._connect_recorder()
             if hasattr(self.recorder, "ensure_buffer") and self.recorder.ensure_buffer():
                 self.emit("warn", {"msg": "OBS's replay buffer had stopped. CLUTCH started it again."})
+            why = self._look_at_recording()
+            if why:
+                if why != last:  # you're in the game: say it there, not only in the window
+                    self.emit("warn", {"msg": why})
+                    log.warning("recording check: %s", why)
+                    self.emit("recorder", {"ok": False, "msg": why})
+                return why
             self.emit("recorder", {"ok": True, "backend": "obs"})
             return ""
         except Exception as e:  # noqa: BLE001
             if str(e) != last:  # report each new problem once, not every 15 s
                 self.emit("recorder", {"ok": False, "msg": str(e)})
             return str(e)
+
+    def _look_at_recording(self) -> str:
+        """While you play: is OBS capturing a real, moving picture? Costs about 20 ms every 15 s, off the
+        detection thread."""
+        if not self._watching or not hasattr(self.recorder, "picture"):
+            self._check.reset()
+            return ""
+        return self._check.look(*self.recorder.picture())
 
     def _run(self) -> None:
         from . import winutil
@@ -516,6 +534,7 @@ class LiveRunner:
                         next_focus = t0 + 1.0
                     state = "paused" if self.paused else ("watching" if focus_ok else "waiting")
                     if state != last_state:
+                        self._watching = state == "watching"
                         self.emit("state", {"state": state})
                         last_state = state
 

@@ -337,6 +337,20 @@ class OBSRecorder:
                 self.ensure_buffer()
         return f"{height}p{round(num / den)}"
 
+    def picture(self):
+        """What OBS is recording right now, tiny and grey (None if it can't say), and its skipped/total frames."""
+        import base64
+        import cv2
+        import numpy as np
+        st = self._req("get_stats")
+        try:
+            scene = self._req("get_current_program_scene").current_program_scene_name
+            data = self._req("get_source_screenshot", scene, "jpg", 160, 90, 60).image_data.split(",", 1)[1]
+            img = cv2.imdecode(np.frombuffer(base64.b64decode(data), np.uint8), cv2.IMREAD_GRAYSCALE)
+        except (RecorderError, IndexError, ValueError):
+            img = None
+        return img, int(st.output_skipped_frames), int(st.output_total_frames)
+
     def _stop_buffer(self) -> None:
         if self._req("get_replay_buffer_status").output_active:
             self._req("stop_replay_buffer")
