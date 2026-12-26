@@ -387,3 +387,85 @@ def test_settings_on_a_full_disk(st, monkeypatch, save):
             getattr(S, save)({"a": 2})
     files = [p for p in S.DATA_DIR.iterdir()]
     assert len(files) == 1 and json.loads(files[0].read_text(encoding="utf-8")) == {"a": 1}
+
+
+# ---- two videos that share one details file ("Ace.mkv" and "Ace.mp4", from before names were kept apart) ----
+TWIN = {**META, "title": "Ace", "fav": True, "montages": ["M"]}
+
+
+@pytest.fixture
+def twins(st):
+    folder = st.save_dir / "Hanzo"
+    folder.mkdir()
+    for x in ("mkv", "mp4"):
+        (folder / f"Ace.{x}").write_bytes(x.encode() * 5)
+    (folder / "Ace.json").write_text(json.dumps(TWIN), encoding="utf-8")
+    return {c.path.suffix[1:]: c for c in st.saved_clips()}
+
+
+@pytest.mark.parametrize("which", ["mkv", "mp4"])
+@pytest.mark.parametrize("act", ["bin", "hero", "rename", "capitals"])
+def test_moving_one_of_two_leaves_the_others_details(st, twins, act, which):
+    it, other = twins[which], twins["mp4" if which == "mkv" else "mkv"]
+    new = {"bin": lambda: st.discard(it).path, "hero": lambda: st.retag(it, "Ana"),
+           "rename": lambda: st.rename(it, "Nice"), "capitals": lambda: st.rename(it, "ACE")}[act]()
+    assert read_sidecar(other.path) == TWIN and other.path.exists()
+    assert new.read_bytes() == which.encode() * 5 and new.with_suffix(".json") != other.path.with_suffix(".json")
+    got = read_sidecar(new)
+    assert got["fav"] and got["montages"] == ["M"] and got["markers"] == TWIN["markers"]
+
+
+@pytest.mark.parametrize("which", ["mkv", "mp4"])
+def test_deleting_one_of_two_and_getting_it_back(st, twins, which):
+    back = st.restore(st.discard(twins[which]))
+    assert read_sidecar(back) == TWIN and back.read_bytes() == which.encode() * 5
+    assert len(st.saved_clips()) == 2 and all(c.meta == TWIN for c in st.saved_clips())
+
+
+@pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("which", ["mkv", "mp4"])
+def test_trimming_one_of_two(st, twins, tmp_path, monkeypatch, which, fail):
+    it, other = twins[which], twins["mp4" if which == "mkv" else "mkv"]
+    (tmp_path / "t.mp4").write_bytes(b"short")
+    real = os.rename
+
+    def rename(a, b, **k):
+        if fail and str(a).endswith(".trimming"):
+            raise PermissionError(13, "in use")
+        real(a, b, **k)
+    monkeypatch.setattr(os, "rename", rename)
+    if fail:
+        with pytest.raises(PermissionError):
+            st.swap_in_trim(it.path, tmp_path / "t.mp4", 30, 10, 29)
+        assert all(c.meta == TWIN for c in st.saved_clips())
+    else:
+        new = st.swap_in_trim(it.path, tmp_path / "t.mp4", 30, 10, 29)
+        assert new.read_bytes() == b"short" and read_sidecar(new)["markers"] == [{"t_from_end": -1.0}]
+        assert st.binned_clips()[0].path.read_bytes() == which.encode() * 5
+    assert read_sidecar(other.path) == TWIN and other.path.read_bytes() == other.path.suffix[1:].encode() * 5
+    assert len(st.saved_clips()) == 2 and not list(st.save_dir.rglob("*.trimming"))
+
+
+def test_one_of_two_on_a_full_disk_stays(st, twins, monkeypatch):
+    """There's no room for a second details file, and the only one is the other clip's too."""
+    with monkeypatch.context() as m:
+        full_disk(m)
+        with pytest.raises(OSError):
+            st.discard(twins["mkv"])
+    assert len(st.saved_clips()) == 2 and all(c.meta == TWIN for c in st.saved_clips())
+
+
+def test_purge_one_of_two(st, sent, monkeypatch):
+    add(st, "a", {**META, "binned": {"at": "2020-01-01T00:00:00"}}, st.bin_dir)
+    busy = st.bin_dir / "a.mkv"
+    busy.write_bytes(b"in use")
+    ok = send2trash.send2trash
+
+    def held(p):
+        if Path(p) == busy:
+            raise PermissionError(13, "in use")
+        ok(p)
+    monkeypatch.setattr(send2trash, "send2trash", held)
+    assert st.purge_binned(7) == 1 and sent == ["a.mp4"]
+    monkeypatch.setattr(send2trash, "send2trash", ok)
+    assert st.purge_binned(7) == 1 and sent == ["a.mp4", "a.mkv", "a.json"]

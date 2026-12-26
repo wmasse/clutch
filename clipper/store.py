@@ -116,7 +116,10 @@ def fit_name(stem: str, folder: Path) -> str:
 
 def free_path(folder: Path, stem: str, suffix: str, mine: Optional[Path] = None) -> Path:
     """A name no other clip has. Clips are told apart by name without the file type, because that's what
-    their details file is called too. `mine`: the clip being renamed, whose own name is fine."""
+    their details file is called too. `mine`: the clip being renamed, whose own name is fine unless another
+    video has it as well: then it gets one of its own."""
+    if mine and _shared(mine):
+        mine = None
     def taken(p: Path) -> bool:
         if mine and p.stem.lower() == mine.stem.lower() and p.parent == mine.parent:
             return False
@@ -210,9 +213,17 @@ def details(path: Path, known: dict) -> dict:
         return dict(known)
 
 
+def _shared(path: Path) -> bool:
+    """Does another video have the same name but for its file type? Then the details file is that one's too.
+    CLUTCH doesn't make such pairs any more, but older versions and people can."""
+    return any(x != path.suffix.lower() and path.with_suffix(x).exists() for x in VIDEO_EXT)
+
+
 def _relocate(src: Path, dst: Path, meta: dict, anyway: bool = False) -> None:
     """Move a clip and its details. The details go first, so whenever this is interrupted they're next to the
-    video. `anyway`: with no room for new details, move the clip with the ones it has."""
+    video. `anyway`: with no room for new details, move the clip with the ones it has. Details that are another
+    video's too stay where they are, and this clip gets a copy."""
+    shared = _shared(src)
     old, new = src.with_suffix(".json"), dst.with_suffix(".json")
     if src.parent == dst.parent and src.stem.lower() == dst.stem.lower():  # the same details file
         if src.name != dst.name:
@@ -228,7 +239,7 @@ def _relocate(src: Path, dst: Path, meta: dict, anyway: bool = False) -> None:
     except FileExistsError:
         raise
     except OSError:
-        if not anyway:
+        if not anyway or shared:
             raise
         wrote = False
     try:
@@ -238,7 +249,8 @@ def _relocate(src: Path, dst: Path, meta: dict, anyway: bool = False) -> None:
             _drop(new)
         raise
     if wrote:
-        _drop(old)
+        if not shared:
+            _drop(old)
     else:
         try:
             os.rename(old, new)
@@ -323,8 +335,9 @@ class ClipStore:
         deleted, and kill markers are shifted to the new end. If anything fails the original stays."""
         self._free(kept)
         meta = details(kept, {})
-        new = kept if kept.suffix.lower() == ".mp4" else free_path(kept.parent, kept.stem, ".mp4", kept)
-        ready = kept.with_name(f"{kept.stem}.trimming")  # not a video name, so no list picks it up
+        new = (kept if kept.suffix.lower() == ".mp4" and not _shared(kept)
+               else free_path(kept.parent, kept.stem, ".mp4", kept))
+        ready = new.with_suffix(".trimming")             # not a video name, so no list picks it up
         shutil.move(str(trimmed), str(ready))            # may cross drives: do the slow part first
         try:
             binned = self._bin(ClipItem(kept, meta), "trimmed")
@@ -365,7 +378,7 @@ class ClipStore:
 
     # ---- deleting, and getting clips back --------------------------------
     def _bin(self, item: ClipItem, reason: str) -> ClipItem:
-        """Move a clip and its details to Recently deleted. The video goes first: it's what matters."""
+        """Move a clip and its details to Recently deleted."""
         self._free(item.path)
         if not drive_there(self.bin_dir):
             raise DriveAway(self.bin_dir)
@@ -418,7 +431,7 @@ class ClipStore:
             if at is None or (datetime.now() - at).total_seconds() < days * 86400 or it.path in self.in_montage:
                 continue
             try:
-                if not all(_recycle(p) for p in (it.path, it.path.with_suffix(".json"))):
+                if not _recycle(it.path) or not (_shared(it.path) or _recycle(it.path.with_suffix(".json"))):
                     continue
             except OSError:
                 continue  # in use: next time

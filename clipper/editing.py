@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import re
 import subprocess
+import threading
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Union
@@ -79,19 +81,28 @@ def _run(args: list[str], total: float, progress: Progress) -> None:
     cmd = [ffmpeg_exe(), "-hide_banner", "-y", "-nostdin", "-progress", "pipe:1", "-loglevel", "error"] + args
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          encoding="utf-8", errors="replace", creationflags=_NO_WINDOW | _LOW)
-    assert p.stdout is not None
+    assert p.stdout is not None and p.stderr is not None
+    # read while it runs: a damaged video can give more error text than the pipe holds, and then ffmpeg waits for us
+    errors: deque[str] = deque(maxlen=20)
+    reader = threading.Thread(target=lambda: errors.extend(p.stderr), name="clutch-ffmpeg-errors", daemon=True)
+    reader.start()
     try:
         for line in p.stdout:
             if progress and line.startswith("out_time_us=") and total > 0:
                 us = line.split("=", 1)[1].strip()  # "N/A" until the first frame is out
                 progress(max(0.0, min(1.0, int(us) / 1e6 / total)) if us.lstrip("-").isdigit() else 0.0)
-        err = p.stderr.read() if p.stderr else ""
+        p.wait()
     except BaseException:  # cancelled: don't leave ffmpeg running, or holding the file
         p.kill()
-        p.communicate()
+        p.wait()
         raise
-    if p.wait() != 0:
-        last = err.strip().splitlines()[-1] if err.strip() else f"exit code {p.returncode}"
+    finally:
+        reader.join(5)
+        p.stdout.close()
+        if not reader.is_alive():
+            p.stderr.close()
+    if p.returncode != 0:
+        last = next((e.strip() for e in reversed(errors) if e.strip()), f"exit code {p.returncode}")
         raise EditError(f"Video export failed: {last}")
     if progress:
         progress(1.0)

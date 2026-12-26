@@ -185,3 +185,62 @@ def test_sounds_at_their_own_volume(tmp_path):
     assert abs(level(half, 300) - level(even, 300)) < 0.5
     assert abs(level(even, 3000) - level(half, 3000) - 6) < 0.7  # half as strong is 6 dB less
     assert abs(level(alone, 3000) - level(even, 3000) - 3.5) < 0.7
+
+
+# ---- a damaged video: ffmpeg prints far more error text than a pipe holds
+_NOISY = """
+import sys, time
+sys.stderr.write("".join(f"[h264] error while decoding MB {i}\\n" for i in range(20000)) + "the last line\\n")
+sys.stderr.flush()
+while True:
+    print("out_time_us=1000000", flush=True)
+    if "stay" not in sys.argv:
+        break
+    time.sleep(0.05)
+sys.exit(3 if "fail" in sys.argv else 0)
+"""
+
+
+def _noisy(monkeypatch, tmp_path, how, progress=None):
+    """_run() with a stand-in for ffmpeg that writes about 800 KB of errors. Returns what came out and the process."""
+    import threading
+    script, out, procs, real = tmp_path / "noisy.py", [], [], subprocess.Popen
+    script.write_text(_NOISY, encoding="utf-8")
+
+    def popen(cmd, **k):
+        procs.append(real([sys.executable, str(script), how], **k))
+        return procs[-1]
+    monkeypatch.setattr(E.subprocess, "Popen", popen)
+
+    def work():
+        try:
+            out.append(E._run([], 2, progress))
+        except E.EditError as e:
+            out.append(e)
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(15)
+    stuck = t.is_alive()
+    for p in procs:
+        if stuck:
+            p.kill()
+    t.join(5)
+    assert not stuck, "the export never came back"
+    return out[0], procs[0]
+
+
+def test_much_error_text_does_not_hang_the_export(monkeypatch, tmp_path):
+    seen = []
+    assert _noisy(monkeypatch, tmp_path, "ok", seen.append)[0] is None and seen == [0.5, 1.0]
+
+
+def test_the_last_error_line_is_what_you_see(monkeypatch, tmp_path):
+    err, _ = _noisy(monkeypatch, tmp_path, "fail")
+    assert str(err) == "Video export failed: the last line"
+
+
+def test_cancel_ends_ffmpeg_with_much_error_text(monkeypatch, tmp_path):
+    def cancel(_f):
+        raise E.Cancelled()
+    err, p = _noisy(monkeypatch, tmp_path, "stay", cancel)
+    assert isinstance(err, E.Cancelled) and p.poll() is not None
