@@ -38,7 +38,7 @@ FIELDS = [
         ("combo", "count_assists", "Assists count too", "bool", None,
          "An assist can fill in for a kill, as long as 2 of the kills are yours."),
         ("combo", "min_headshots", "Headshot kills needed", "int", (0, 6, "", ""),
-         "Works once you've shown CLUTCH the headshot icon in Setup. 0 turns this off."),
+         "Works once CLUTCH knows your name: see Setup. 0 turns this off."),
         ("combo", "post_roll_seconds", "Keep recording after the last kill", "float", (0, 15, " s", ""),
          "The clip is saved this long after your last kill."),
         ("", "", "Extra clips by hero", "head", None, "Smaller plays that are saved as well, on top of the rule above."),
@@ -230,7 +230,7 @@ class SettingsPage(QWidget):
         v.setSpacing(T.S4)
         head = PageHeader("SETTINGS", "What gets clipped, how it's recorded and where it goes.")
         head.add(button("Setup and test", lambda: self.win.open_setup(),
-                        tip="Checks kills, headshots, heroes and OBS with you, step by step."))
+                        tip="Checks your kills, your name and OBS with you. You can also teach a hero here."))
         head.layout().setContentsMargins(0, 0, gutter, 0)
         v.addWidget(head)
 

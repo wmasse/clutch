@@ -1,4 +1,5 @@
-"""First-run Setup: four short steps, each skippable. No screenshots to box except one optional icon."""
+"""First-run Setup: two short steps, each skippable. Heroes and the headshot icon come with CLUTCH; two more pages,
+reached from the first step, are there to teach one again."""
 from __future__ import annotations
 
 import threading
@@ -7,14 +8,15 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import icons
 from . import theme as T
 from .controls import button, card, label, no_wheel
-from .settings import TEMPLATES_DIR, load_calibration, save_calibration
+from .detect import imwrite
+from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration, save_calibration
 from .widgets import fill_hero_combo
 
 if TYPE_CHECKING:
@@ -110,7 +112,7 @@ class BoxPicker(QLabel):
 
 
 class _Steps(QWidget):
-    """The four steps along the top: a tick for the ones that are done, orange for the one you're on."""
+    """The steps along the top: a tick for the ones that are done, orange for the one you're on."""
 
     def __init__(self, names: list[str]):
         super().__init__()
@@ -158,8 +160,20 @@ def _say(w: QLabel, text: str, color: str = T.TEXT_2) -> None:
     w.setStyleSheet(f"color:{color};")
 
 
+def bar_fits(w: int, h: int) -> bool:
+    """The ability bar is only where CLUTCH looks for it on a 16:9 screen."""
+    return h > 0 and abs(w / h - 16 / 9) < 0.02
+
+
+READY = ("CLUTCH already knows every hero and the headshot icon, so there's nothing to teach. If one is tagged wrong, "
+         "you can show it your own.")
+OTHER_SHAPE = ("CLUTCH can only recognise your hero on a 16:9 screen, and yours has another shape. Clips are still saved, "
+               "but as Unknown: lock your hero in the Library, or pick it in Review.")
+
+
 class SetupWizard(QDialog):
-    TITLES = ["Kill detection", "Headshots", "Heroes", "Recording with OBS"]
+    TITLES = ["Your kills", "Recording with OBS"]
+    HEADSHOTS, HEROES = 2, 3  # pages after the steps
     taught = Signal(str, str)
     obs_result = Signal(bool, str)
 
@@ -180,7 +194,7 @@ class SetupWizard(QDialog):
         v.addWidget(self.steps)
 
         self.pages = QStackedWidget()
-        for build in (self._page_kills, self._page_headshots, self._page_heroes, self._page_obs):
+        for build in (self._page_kills, self._page_obs, self._page_headshots, self._page_heroes):
             self.pages.addWidget(build())
         v.addWidget(self.pages, 1)
 
@@ -219,12 +233,12 @@ class SetupWizard(QDialog):
 
     def _page_kills(self) -> QWidget:
         w, v = self._page(self.TITLES[0],
-                          "Nothing to set up here. CLUTCH watches for the <b>red banners</b> that pop up under "
-                          "your crosshair when you get a kill. Let's check that it can see them.")
+                          "Get a few kills, so CLUTCH can check that it sees them and find <b>your name</b> in the "
+                          "kill feed. With your name it knows your kills from your team's.")
         v.addWidget(steps_list([
             "In Overwatch, set <b>Display Mode</b> to <b>Borderless Windowed</b> (Options, then Video).",
-            "Go to the <b>Practice Range</b> and kill 2 or 3 bots.",
-            "Come back here. The number below should have gone up.",
+            "Go to the <b>Practice Range</b> and kill 2 or 3 bots, a few seconds apart.",
+            "Come back here and say whether the name below is yours.",
         ]))
         row = QHBoxLayout()
         row.setSpacing(T.S3)
@@ -245,19 +259,48 @@ class SetupWizard(QDialog):
         row.addWidget(box)
         self.kill_preview = QLabel("The last kill CLUTCH saw shows up here,\nwith a green box around each banner.")
         self.kill_preview.setAlignment(Qt.AlignCenter)
-        self.kill_preview.setMinimumSize(320, 170)
+        self.kill_preview.setMinimumSize(320, 130)
         self.kill_preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)  # a picture never stretches the page
         self.kill_preview.setStyleSheet(f"background:{T.PANEL}; border:1px solid {T.LINE};"
                                         f"border-radius:{T.R_CARD}px; color:{T.MUTED};")
         row.addWidget(self.kill_preview, 1)
         v.addLayout(row, 1)
+        name = QHBoxLayout()
+        name.setSpacing(T.S3)
+        self.name_pic = QLabel()
+        self.name_pic.setFixedHeight(36)
+        name.addWidget(self.name_pic)
+        self.name_status = label("", "body", T.TEXT_2, wrap=True)
+        name.addWidget(self.name_status, 1)
+        self.name_yes = button("Yes, that's me", self._name_right)
+        self.name_no = button("No", self._name_wrong, "quiet")
+        self.name_new = button("I changed my name", self._name_changed, "quiet")
+        for b in (self.name_yes, self.name_no, self.name_new):
+            name.addWidget(b)
+        v.addLayout(name)
+        self.name_img: np.ndarray | None = None
+        size = QGuiApplication.primaryScreen().size()
+        fits = bar_fits(size.width(), size.height())
+        links = QHBoxLayout()
+        links.setSpacing(T.S2)
+        links.addWidget(label(READY if fits else OTHER_SHAPE, "caption", T.TEXT_2 if fits else T.WARN, wrap=True), 1)
+        links.addWidget(button("Teach a hero", lambda: self._open(self.HEROES), "quiet"))
+        links.addWidget(button("Teach the headshot icon", lambda: self._open(self.HEADSHOTS), "quiet"))
+        v.addLayout(links)
+        if (DATA_DIR / "player_name.png").exists():
+            self._show_name(None, "CLUTCH knows your name.", T.GOOD)
+            self.name_new.show()
+        elif self.win.name_guess is not None:
+            self._ask_name(self.win.name_guess)
+        else:
+            self._show_name(None, "Your name shows up here after a kill.")
         return w
 
     def _page_headshots(self) -> QWidget:
-        w, v = self._page(self.TITLES[1],
-                          "Optional. To count headshots that kill, CLUTCH needs to know what the small headshot icon in "
-                          "your <b>kill feed</b> (top right) looks like. Get a headshot kill in the Practice Range and a "
-                          "picture of your kill feed appears here. Then <b>drag a box around just the icon</b>.")
+        w, v = self._page("Teach the headshot icon",
+                          "Only needed if your headshots aren't counted, for example with other colors in the game. Get a "
+                          "headshot kill in the Practice Range and a picture of your <b>kill feed</b> (top right) appears "
+                          "here. Then <b>drag a box around just the icon</b>.")
         row = QHBoxLayout()
         row.setSpacing(T.S3)
         self.snap_list = QListWidget()
@@ -290,13 +333,13 @@ class SetupWizard(QDialog):
         return w
 
     def _page_heroes(self) -> QWidget:
-        w, v = self._page(self.TITLES[2],
-                          "To file clips by hero, CLUTCH learns what each hero's <b>ability bar</b> (bottom right of "
-                          "your screen) looks like. Once per hero is enough. You can add more any time from the Library.")
+        w, v = self._page("Teach a hero",
+                          "Only needed for a hero that CLUTCH tags wrong, or a new one it doesn't know. It looks at your "
+                          "<b>ability bar</b> (bottom right of your screen), and your picture replaces its own.")
         v.addWidget(steps_list([
             "Pick the hero you're about to play.",
             "Press <b>Teach</b>, then switch to Overwatch within 5 seconds, in a match or the Practice Range.",
-            "That's it. Do the same for your other heroes.",
+            "That's it. Clips are tagged with your picture from now on.",
         ]))
         v.addSpacing(T.S2)
         row = QHBoxLayout()
@@ -318,7 +361,7 @@ class SetupWizard(QDialog):
         return w
 
     def _page_obs(self) -> QWidget:
-        w, v = self._page(self.TITLES[3],
+        w, v = self._page(self.TITLES[1],
                           "OBS Studio does the actual recording. CLUTCH tells it to save the last 30 seconds or so "
                           "when something good happens. In OBS:")
         v.addWidget(steps_list([
@@ -346,19 +389,32 @@ class SetupWizard(QDialog):
 
     # ------------------------------------------------------------------ navigation
     def _next(self) -> None:
+        if self.pages.currentIndex() >= len(self.TITLES):  # done teaching
+            self._go(-1)
+            return
         self.passed.add(self.pages.currentIndex())
         self._go(1)
 
+    def _open(self, page: int) -> None:
+        """One of the teaching pages. Back and Done both return to the first step."""
+        self.pages.setCurrentIndex(page)
+        self.back.setEnabled(True)
+        self.skip.hide()
+        self.next.setText("Done")
+        self.next.setDefault(True)
+
     def _go(self, d: int) -> None:
         i = self.pages.currentIndex() + d
-        if i >= self.pages.count():
+        if self.pages.currentIndex() >= len(self.TITLES):
+            i = 0
+        if i >= len(self.TITLES):
             self._finish()
             return
         i = max(0, i)
         self.pages.setCurrentIndex(i)
         self.steps.show_step(i, self.passed)
         self.back.setEnabled(i > 0)
-        last = i == self.pages.count() - 1
+        last = i == len(self.TITLES) - 1
         self.next.setText("Finish" if last else "Next")
         self.skip.setVisible(not last)
         (self.test if last else self.next).setDefault(True)  # Enter after pasting the password tests it
@@ -396,6 +452,9 @@ class SetupWizard(QDialog):
             pm = to_pixmap(d["img"])
             self.kill_preview.setPixmap(pm.scaled(self.kill_preview.size(), Qt.KeepAspectRatio,
                                                   Qt.SmoothTransformation))
+        elif kind == "name_guess":
+            if self.name_new.isHidden():  # it isn't known yet, or you changed it
+                self._ask_name(d["img"])
         elif kind == "killfeed_snap":
             self.snaps.insert(0, (d["img"], d["screen_h"]))
             self.snaps = self.snaps[:8]
@@ -410,6 +469,43 @@ class SetupWizard(QDialog):
             self.snap_list.setCurrentRow(0)
         elif kind == "state" and d["state"] == "waiting" and not self.kills_seen:
             self.kill_status.setText("Waiting for you to get a kill in Overwatch…")
+
+    # ------------------------------------------------------------------ your name
+    def _show_name(self, img: np.ndarray | None, words: str, color: str = T.TEXT_2) -> None:
+        self.name_img = img
+        if img is not None:
+            self.name_pic.setPixmap(to_pixmap(cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)).scaledToHeight(
+                36, Qt.SmoothTransformation))
+        self.name_pic.setVisible(img is not None)
+        _say(self.name_status, words, color)
+        self.name_yes.setVisible(img is not None)
+        self.name_no.setVisible(img is not None)
+        self.name_new.hide()
+
+    def _ask_name(self, img: np.ndarray) -> None:
+        self._show_name(img, "Is this your name?", T.TEXT)
+
+    def _name_right(self) -> None:
+        try:
+            if not imwrite(DATA_DIR / "player_name.png", self.name_img):
+                raise OSError("the picture couldn't be made")
+        except OSError as e:
+            _say(self.name_status, f"Not saved: {e}. Try again.", T.DANGER)
+            return
+        self.win.name_guess = None
+        self._show_name(None, "Got it. Once you finish Setup, only your own final blows count.", T.GOOD)
+        self.name_new.show()
+
+    def _name_wrong(self) -> None:
+        if self.win.runner:
+            self.win.runner.not_my_name(self.name_img)
+        self.win.name_guess = None
+        self._show_name(None, "OK. Get another kill and CLUTCH looks again.")
+
+    def _name_changed(self) -> None:
+        if self.win.runner:
+            self.win.runner.find_name()
+        self._show_name(None, "Get a kill in the Practice Range and your new name shows up here.")
 
     # ------------------------------------------------------------------ headshots
     def _pick_snap(self, row: int) -> None:
@@ -440,7 +536,7 @@ class SetupWizard(QDialog):
         cal["screen_height"] = screen_h
         save_calibration(cal)
         self.changed_detection = True
-        _say(self.hs_status, "Saved. Headshots that kill are counted from now on.", T.GOOD)
+        _say(self.hs_status, "Saved. CLUTCH looks for this icon from now on.", T.GOOD)
 
     # ------------------------------------------------------------------ heroes
     def _teach(self) -> None:
@@ -474,7 +570,7 @@ class SetupWizard(QDialog):
             _say(self.teach_status, f"That didn't work: {result[6:]}", T.DANGER)
             return
         self.win.runner_reload_heroes()
-        _say(self.teach_status, f"Learned {hero}. Pick another hero, or press Next.", T.GOOD)
+        _say(self.teach_status, f"Learned {hero}. Pick another hero, or press Done.", T.GOOD)
 
     # ------------------------------------------------------------------ OBS
     def _test_obs(self) -> None:

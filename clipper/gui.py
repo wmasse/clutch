@@ -195,6 +195,7 @@ class MainWindow(QMainWindow):
         self.runner: LiveRunner | None = None
         self._paused: bool | None = None  # outlives the runner: each save in Settings starts a new one
         self.gaming = False
+        self.name_guess = None      # picture of a name that is probably yours; you're asked after the game
         self._quitting = False
         self._ending = False        # closing down: files are being finished
         self._session_end = -1e9    # when Windows last said it's shutting down
@@ -1171,8 +1172,21 @@ class MainWindow(QMainWindow):
             self.matches.set_gaming(False)
             self._fresh_stats()
             self._show_check()
+            self._offer_name()
             if self._space_due:
                 self._check_space(new_clip=True)
+
+    def _offer_name(self) -> None:
+        """CLUTCH doesn't know your name yet, and one name was on most of your kills. Never during a game."""
+        if (self.name_guess is None or self._playing() or not self.banner.isHidden()
+                or (self.wizard and self.wizard.isVisible())):
+            return
+        self.show_banner("CLUTCH may have found your name in the kill feed. Once you confirm it, only your own final "
+                         "blows count, and deaths and headshots too.", ("Is this me?", self._check_name), "info")
+
+    def _check_name(self) -> None:
+        self.banner.hide()
+        self.open_setup()
 
     def _fresh_stats(self) -> None:
         if self.stats_page.isVisible():  # else it's drawn when you open it
@@ -1324,6 +1338,10 @@ class MainWindow(QMainWindow):
                     self.toast.pop("CLUTCH can't see the game", "No clips are saved until it can.", T.DANGER, 6000)
             elif was and self.banner.text() == was:
                 self.banner.hide()
+        elif kind == "name_guess":
+            if d["sure"]:
+                self.name_guess = d["img"]
+                self._offer_name()
         elif kind == "space":
             self._show_space(d["drive"], d["free"])
         elif kind == "backup":

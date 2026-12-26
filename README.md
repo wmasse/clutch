@@ -38,14 +38,22 @@ Fan-made. Not affiliated with, approved or endorsed by Blizzard Entertainment.
    - Settings > Output > **Replay Buffer**: enable it and set ~30 s. Lower bitrate and a shorter buffer use less RAM.
    - Tools > **WebSocket Server Settings**: enable it and note the port/password.
 2. **Overwatch**: use **Borderless Windowed** (screen capture can't see exclusive fullscreen).
-3. Open **CLUTCH** (`python app.py`). `tools\build.ps1` builds an app from the source and installs it in
-   `%USERPROFILE%\Apps\CLUTCH`; it expects a Python environment in `%USERPROFILE%\.venvs\clutch`.
-4. The **Setup** window opens on first launch (later: Settings > Setup and test). Every step can be skipped:
-   1. **Kills**: nothing to set up. Kill a few bots in the Practice Range and watch the counter go up.
-      CLUTCH spots the red kill banners under your crosshair by colour.
-   2. **Headshots** (optional): get a headshot kill, then drag a box around the headshot icon in the kill-feed snapshot.
-   3. **Heroes**: pick your hero, press Teach, and switch to the game. Do this once per hero (later: from the Library).
-   4. **OBS**: paste the WebSocket password and press Test.
+3. Open **CLUTCH** from the Start Menu or Desktop. The installed app lives in `%USERPROFILE%\Apps\CLUTCH`;
+   rebuild it from source with `tools\build.ps1`.
+4. The **Setup** window opens on first launch (later: Settings > Setup and test). Two steps, and both can be skipped:
+   1. **Your kills**: kill 2 or 3 bots in the Practice Range. The counter goes up, and CLUTCH shows the name it found
+      in the kill feed. Press **Yes, that's me**.
+   2. **OBS**: paste the WebSocket password and press Test.
+
+Heroes and the headshot icon need no teaching: CLUTCH comes with pictures of all 55 heroes. A picture you teach
+yourself always comes first (Setup, or Library > Heroes). If you delete it from `data\heroes`, CLUTCH's own is used again.
+
+**Until CLUTCH knows your name**, assists count as kills, and headshots, deaths, ultimate kills and environmental kills
+aren't counted. If you skip that step, CLUTCH looks for your name while you play and asks you about it afterwards.
+If you change your name, press **I changed my name** in Setup.
+
+**Heroes are only recognised on a 16:9 screen** (1280x720 up to 4K) with the game's normal HUD size. On other shapes,
+such as 21:9 or 16:10, clips are saved as Unknown: lock your hero in the Library, or pick it in Review.
 
 ## Using it
 
@@ -82,9 +90,9 @@ Change the days in Settings > App.
 
 **Montage:** add a song, pick clips and press Make montage. CLUTCH cuts them to the beat, and tags the clips it used.
 
-**Teaching heroes:** in Library > Heroes, open a hero and press **Teach** (once per hero, with your abilities ready),
-or **Lock** to tag every new clip as that hero. A clip only gets a hero that was seen while it was being played;
-otherwise it says Unknown.
+**Teaching heroes:** only needed for a new hero, or one that is tagged wrong. In Library > Heroes, open the hero and
+press **Teach** (with your abilities ready), or **Lock** to tag every new clip as that hero.
+A clip only gets a hero that was seen while it was being played; otherwise it says Unknown.
 
 **Separate sounds:** new clips keep the game, Discord, your mic and Spotify on their own sound tracks, next to the
 full mix. Pick what you hear next to the volume slider; pick what to keep when you export or upload. CLUTCH sets this
@@ -117,4 +125,5 @@ resolution in OBS (Settings > Video).
   While Overwatch is focused, the window stops video playback and thumbnail loading.
 - No OBS? Set Recorder to `hotkey` to make it press ShadowPlay (`alt+f10`) or Game Bar's
   save key instead. Set "its clip folder" too, so those clips still show up in Review.
-- Detection depends on your HUD. If you change resolution, HUD scale or colorblind mode, calibrate again.
+- Detection depends on your HUD. With other colors (colorblind mode) headshots may be missed; teach the icon again
+  in Setup.

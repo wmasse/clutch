@@ -796,3 +796,20 @@ def test_setup_keeps_its_pictures_when_a_setting_is_saved(win, runners):
     win.start_runner()
     assert len(asked) == 1
     win.wizard = None
+
+
+def test_your_name_is_asked_about_after_the_game(win, monkeypatch):
+    import numpy as np
+    opened = []
+    monkeypatch.setattr(win, "open_setup", lambda: opened.append(win.name_guess))
+    win.banner.hide()
+    img = np.zeros((15, 50), np.uint8)
+    win.on_event("name_guess", {"img": img, "sure": False})
+    assert win.name_guess is None and win.banner.isHidden()
+    win.set_gaming(True)
+    win.on_event("name_guess", {"img": img, "sure": True})
+    assert win.banner.isHidden()  # nothing while you play
+    win.set_gaming(False)
+    assert not win.banner.isHidden() and "your name" in win.banner.text()
+    win.banner.action.click()
+    assert opened == [img] and win.banner.isHidden()
