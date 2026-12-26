@@ -1,0 +1,157 @@
+"""Pure combo logic: turns kill / headshot / bonus events into clip requests. No I/O."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+LABELS = {1: "Kill", 2: "Double", 3: "Triple", 4: "Quad", 5: "Penta", 6: "TeamWipe"}
+
+
+@dataclass
+class Kill:
+    t: float
+    headshot: bool = False
+
+
+@dataclass
+class Bonus:
+    t: float
+    name: str
+    points: float = 0.0
+    force_clip: bool = False
+
+
+@dataclass
+class ClipRequest:
+    start: float
+    end: float
+    kills: int
+    headshots: int
+    score: float
+    bonuses: list[str] = field(default_factory=list)
+    manual: bool = False
+    marks: list = field(default_factory=list)  # [(t, headshot)] per kill, same clock as start/end
+
+    @property
+    def label(self) -> str:
+        if self.manual and self.kills == 0:
+            return "Manual"
+        return LABELS.get(self.kills, f"{self.kills}K") if self.kills else (self.bonuses[0] if self.bonuses else "Clip")
+
+    @property
+    def duration(self) -> float:
+        return max(0.0, self.end - self.start)
+
+    def to_dict(self) -> dict:
+        return {
+            "label": self.label, "kills": self.kills, "headshots": self.headshots,
+            "score": round(self.score, 2), "bonuses": self.bonuses, "manual": self.manual,
+            "combo_seconds": round(self.duration, 2),
+        }
+
+
+class ComboTracker:
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.recent: list[Kill] = []
+        self.bonuses: list[Bonus] = []
+        self.active: Optional[dict] = None
+        self.cooldown_until = float("-inf")
+
+    # ---- events -------------------------------------------------------
+    def add_kill(self, t: float) -> Kill:
+        k = Kill(t)
+        self.recent.append(k)
+        if self.active:
+            self.active["kills"].append(k)
+            self.active["last"] = t
+        return k
+
+    def mark_headshot(self, t: float) -> bool:
+        """Flag the most recent un-flagged kill within the link window as a headshot."""
+        link = self.cfg.get("headshot_link_seconds", 0.8)
+        for k in reversed(self.recent):
+            if not k.headshot and abs(k.t - t) <= link:
+                k.headshot = True
+                return True
+        return False
+
+    def add_bonus(self, t: float, name: str, points: float = 0.0, force_clip: bool = False) -> None:
+        b = Bonus(t, name, points, force_clip)
+        self.bonuses.append(b)
+        if self.active:
+            self.active["bonuses"].append(b)
+            self.active["last"] = t
+
+    # ---- evaluation ---------------------------------------------------
+    def _score(self, kills: list[Kill], bonuses: list[Bonus]) -> float:
+        c = self.cfg
+        return (len(kills) * c["kill_points"]
+                + sum(k.headshot for k in kills) * c["headshot_bonus"]
+                + sum(b.points for b in bonuses))
+
+    def _qualifies(self, kills: list[Kill], bonuses: list[Bonus]) -> bool:
+        c = self.cfg
+        if any(b.force_clip for b in bonuses):
+            return True
+        hs = sum(k.headshot for k in kills)
+        if len(kills) >= c["min_kills"] and hs >= c["min_headshots"]:
+            return True
+        return c["min_score"] > 0 and self._score(kills, bonuses) >= c["min_score"]
+
+    def tick(self, now: float) -> Optional[ClipRequest]:
+        c = self.cfg
+        if self.active is None:
+            horizon = now - c["window_seconds"]
+            self.recent = [k for k in self.recent if k.t >= horizon]
+            self.bonuses = [b for b in self.bonuses if b.t >= horizon]
+            if now >= self.cooldown_until and self._qualifies(self.recent, self.bonuses):
+                times = [k.t for k in self.recent] + [b.t for b in self.bonuses]
+                self.active = {"start": min(times), "last": max(times),
+                               "kills": list(self.recent), "bonuses": list(self.bonuses)}
+            return None
+
+        a = self.active
+        if now - a["last"] >= c["post_roll_seconds"] or now - a["start"] >= c["max_combo_seconds"]:
+            req = ClipRequest(
+                start=a["start"], end=a["last"], kills=len(a["kills"]),
+                headshots=sum(k.headshot for k in a["kills"]),
+                score=self._score(a["kills"], a["bonuses"]),
+                bonuses=[b.name for b in a["bonuses"]],
+                marks=[(k.t, k.headshot) for k in a["kills"]],
+            )
+            self.active = None
+            self.recent.clear()
+            self.bonuses.clear()
+            self.cooldown_until = now + c["cooldown_seconds"]
+            return req
+        return None
+
+    @property
+    def in_combo(self) -> bool:
+        return self.active is not None
+
+
+class SaveGate:
+    """Stops the same moment being saved twice.
+
+    Every save grabs the whole replay buffer, so two saves close together hold the same footage:
+    Alt+C right after an auto-clip, the hotkey repeating while held, or a combo that ends just
+    after a manual save. Times are on the same clock as the kills (time.monotonic()).
+    """
+
+    def __init__(self, manual_gap: float = 8.0):
+        self.manual_gap = manual_gap
+        self.last_save = float("-inf")
+
+    def check(self, req: ClipRequest, now: float) -> str:
+        """'' if this request should be saved, else why not."""
+        if req.manual:
+            if now - self.last_save < self.manual_gap:
+                return "Already saved: that moment is in the clip you just saved."
+        elif req.end <= self.last_save:
+            return "Already saved: this combo is in the clip you just saved."
+        return ""
+
+    def mark_saved(self, now: float) -> None:
+        self.last_save = now

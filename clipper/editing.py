@@ -1,0 +1,208 @@
+"""Video edits with a bundled ffmpeg: trim, Discord-size, vertical Shorts/TikTok, montage.
+
+Every export writes a NEW file next to the source (or where asked); the original clip is never
+touched. All functions are blocking: call them from a worker thread. `progress` gets 0..1.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Optional
+
+Progress = Optional[Callable[[float], None]]
+_NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: no console flashing up over your game
+
+# Discord's free upload limit is 10 MB; aim a little under so the container overhead fits.
+DISCORD_MB = 10
+
+
+class EditError(Exception):
+    pass
+
+
+def ffmpeg_exe() -> str:
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception as e:  # noqa: BLE001
+        raise EditError("The video tool (ffmpeg) is missing from this CLUTCH install.") from e
+
+
+@dataclass
+class Probe:
+    duration: float
+    width: int
+    height: int
+    fps: float
+    has_audio: bool
+    audio_streams: int = 0
+
+
+def probe(path: Path) -> Probe:
+    out = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", creationflags=_NO_WINDOW).stderr
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", out)
+    if not m:
+        raise EditError(f"Couldn't read {Path(path).name}: is it a video?")
+    dur = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
+    v = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", out)
+    f = re.search(r"([\d.]+) fps", out)
+    return Probe(dur, int(v[1]) if v else 1920, int(v[2]) if v else 1080,
+                 float(f[1]) if f else 60.0, "Audio:" in out, len(re.findall(r"Stream #.*Audio:", out)))
+
+
+def _run(args: list[str], total: float, progress: Progress) -> None:
+    """Run ffmpeg, feeding progress from its -progress output."""
+    cmd = [ffmpeg_exe(), "-hide_banner", "-y", "-nostdin", "-progress", "pipe:1", "-loglevel", "error"] + args
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
+    assert p.stdout is not None
+    for line in p.stdout:
+        if progress and line.startswith("out_time_us=") and total > 0:
+            try:
+                progress(min(1.0, int(line.split("=", 1)[1]) / 1e6 / total))
+            except ValueError:
+                pass
+    err = p.stderr.read() if p.stderr else ""
+    if p.wait() != 0:
+        last = err.strip().splitlines()[-1] if err.strip() else f"exit code {p.returncode}"
+        raise EditError(f"Video export failed: {last}")
+    if progress:
+        progress(1.0)
+
+
+def _span(src: Probe, start: float, end: Optional[float]) -> tuple[float, float]:
+    start = max(0.0, min(start, src.duration))
+    end = src.duration if end is None else max(start + 0.1, min(end, src.duration))
+    return start, end - start
+
+
+def _x264(crf: int = 18) -> list[str]:
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart"]
+
+
+def _audio(info: Probe, kbps: int = 160) -> list[str]:
+    return ["-c:a", "aac", "-b:a", f"{kbps}k"] if info.has_audio else ["-an"]
+
+
+def _sound(info: Probe, sounds: Optional[list[int]]) -> tuple[str, list[str]]:
+    """Which sound goes into an export: None = the full mix (track 0), [] = silent, or the audio
+    tracks to blend. Returns (filter, -map arguments)."""
+    if not info.has_audio or sounds == []:
+        return "", []
+    picked = [i for i in sounds or [0] if i < info.audio_streams] or [0]
+    if len(picked) == 1:
+        return "", ["-map", f"0:a:{picked[0]}"]
+    mix = "".join(f"[0:a:{i}]" for i in picked) + f"amix=inputs={len(picked)}:duration=longest:normalize=0[snd]"
+    return mix, ["-map", "[snd]"]
+
+
+def with_sound(src: Path, dst: Path, sounds: Optional[list[int]], progress: Progress = None) -> Path:
+    """A copy of the clip with only the chosen sounds. The picture is copied as it is."""
+    info = probe(src)
+    mix, amap = _sound(info, sounds)
+    _run(["-i", str(src), *(["-filter_complex", mix] if mix else []), "-map", "0:v:0", *amap, "-c:v", "copy",
+          *_audio(info, 192), "-movflags", "+faststart", str(dst)], info.duration, progress)
+    return dst
+
+
+def unique_path(p: Path) -> Path:
+    if not p.exists():
+        return p
+    n = 2
+    while True:
+        q = p.with_name(f"{p.stem} ({n}){p.suffix}")
+        if not q.exists():
+            return q
+        n += 1
+
+
+def export_trim(src: Path, dst: Path, start: float, end: Optional[float], progress: Progress = None,
+                sounds: Optional[list[int]] = None, all_tracks: bool = False) -> Path:
+    """Frame-accurate cut at full quality. all_tracks keeps every separate sound track."""
+    info = probe(src)
+    ss, dur = _span(info, start, end)
+    mix, amap = ("", ["-map", "0:a?"]) if all_tracks else _sound(info, sounds)
+    _run(["-ss", f"{ss:.3f}", "-i", str(src), "-t", f"{dur:.3f}", *(["-filter_complex", mix] if mix else []),
+          "-map", "0:v:0", *amap, *_x264(18), *_audio(info), str(dst)],
+         dur, progress)
+    return dst
+
+
+def export_discord(src: Path, dst: Path, start: float = 0.0, end: Optional[float] = None,
+                   target_mb: float = DISCORD_MB, progress: Progress = None,
+                   sounds: Optional[list[int]] = None) -> Path:
+    """Fits under Discord's upload limit: picks a bitrate from the length, lowers resolution when the
+    bitrate gets thin, and retries smaller if the first pass overshoots."""
+    info = probe(src)
+    ss, dur = _span(info, start, end)
+    budget_kbit = target_mb * 8 * 1024 * 0.94  # 6% headroom for the mp4 container
+    mix, amap = _sound(info, sounds)
+    a_kbps = 96 if amap else 0
+    for attempt in range(3):
+        v_kbps = max(150, int(budget_kbit / dur - a_kbps) * (0.9 ** attempt))
+        height = 1080 if v_kbps >= 4500 else 720 if v_kbps >= 1800 else 540 if v_kbps >= 900 else 360
+        height = min(height, info.height)
+        fps = 60 if v_kbps >= 2500 and info.fps > 50 else 30
+        _run(["-ss", f"{ss:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
+              "-filter_complex", f"[0:v:0]scale=-2:{height}:flags=lanczos,fps={fps}[v]" + (f";{mix}" if mix else ""),
+              "-map", "[v]", *amap,
+              "-c:v", "libx264", "-preset", "medium", "-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.3)}k",
+              "-bufsize", f"{v_kbps * 2}k", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+              *_audio(info, a_kbps), str(dst)], dur, progress)
+        if dst.stat().st_size <= target_mb * 1024 * 1024:
+            return dst
+    raise EditError(f"Couldn't fit this clip under {target_mb:g} MB. Trim it shorter and try again.")
+
+
+def export_vertical(src: Path, dst: Path, start: float = 0.0, end: Optional[float] = None,
+                    mode: str = "crop", progress: Progress = None,
+                    sounds: Optional[list[int]] = None) -> Path:
+    """1080x1920 for YouTube Shorts / TikTok / Reels.
+    crop: centre crop (keeps your crosshair and the kill banners, cuts the HUD edges).
+    fit:  the whole frame in the middle over a blurred, zoomed copy of itself."""
+    info = probe(src)
+    ss, dur = _span(info, start, end)
+    if mode == "fit":
+        vf = ("[0:v:0]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+              "boxblur=24:2,eq=brightness=-0.08[bg];[b]scale=1080:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2[v]")
+    else:
+        vf = "[0:v:0]crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920:flags=lanczos[v]"
+    mix, amap = _sound(info, sounds)
+    _run(["-ss", f"{ss:.3f}", "-i", str(src), "-t", f"{dur:.3f}", "-filter_complex", vf + (f";{mix}" if mix else ""),
+          "-map", "[v]", *amap, *_x264(20), *_audio(info), str(dst)], dur, progress)
+    return dst
+
+
+def export_montage(srcs: list[Path], dst: Path, progress: Progress = None, height: int = 1080,
+                   fade: float = 0.25) -> Path:
+    """Join clips into one video, each scaled to the same size and frame rate, with a short dip to
+    black between them."""
+    if not srcs:
+        raise EditError("Pick at least one clip for the montage.")
+    infos = [probe(s) for s in srcs]
+    audio = all(i.has_audio for i in infos)
+    w = int(round(height * 16 / 9 / 2) * 2)
+    parts, inputs = [], []
+    for n, (s, i) in enumerate(zip(srcs, infos)):
+        inputs += ["-i", str(s)]
+        out_fade = max(0.0, i.duration - fade)
+        parts.append(f"[{n}:v]scale={w}:{height}:force_original_aspect_ratio=decrease,"
+                     f"pad={w}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60,format=yuv420p,"
+                     f"fade=t=in:st=0:d={fade},fade=t=out:st={out_fade:.3f}:d={fade}[v{n}]")
+        if audio:
+            parts.append(f"[{n}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,"
+                         f"afade=t=in:st=0:d={fade},afade=t=out:st={out_fade:.3f}:d={fade}[a{n}]")
+    streams = "".join(f"[v{n}]" + (f"[a{n}]" if audio else "") for n in range(len(srcs)))
+    parts.append(f"{streams}concat=n={len(srcs)}:v=1:a={1 if audio else 0}[v]" + ("[a]" if audio else ""))
+    maps = ["-map", "[v]"] + (["-map", "[a]", "-c:a", "aac", "-b:a", "192k"] if audio else [])
+    _run([*inputs, "-filter_complex", ";".join(parts), *maps, *_x264(19), str(dst)],
+         sum(i.duration for i in infos), progress)
+    return dst
+
+
+def file_mb(p: Path) -> float:
+    return p.stat().st_size / (1024 * 1024)

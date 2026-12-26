@@ -1,0 +1,19 @@
+# personal data: settings (OBS password), YouTube sign-in, log, stats, thumbnails
+data/
+*.log
+*client_secret*.json
+*token*.json
+settings.json
+
+# videos never belong in here
+*.mp4
+*.mkv
+*.mov
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+build/
+dist/
+*.spec
+*.tmp

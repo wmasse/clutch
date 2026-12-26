@@ -1,0 +1,440 @@
+"""Recording backends. OBS replay buffer is the recommended one (it lets us rename/move the file)."""
+from __future__ import annotations
+
+import json
+import shutil
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+from .combo import ClipRequest
+from .detect import safe_name
+
+
+class RecorderError(Exception):
+    pass
+
+
+def format_name(template: str, req: ClipRequest, hero: str, when: datetime) -> str:
+    name = template.format(
+        date=when.strftime("%Y-%m-%d"), time=when.strftime("%H-%M-%S"),
+        label=req.label, kills=req.kills, headshots=req.headshots,
+        score=f"{req.score:.1f}", hero=safe_name(hero or "Unknown"),
+    )
+    return safe_name(name)
+
+
+def _wait_until_stable(p: Path, timeout: float = 20.0) -> bool:
+    last, stable_since, t0 = -1, None, time.time()
+    while time.time() - t0 < timeout:
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = -1
+        if size > 0 and size == last:
+            stable_since = stable_since or time.time()
+            if time.time() - stable_since >= 1.0:
+                return True
+        else:
+            stable_since = None
+        last = size
+        time.sleep(0.25)
+    return False
+
+
+def _move_with_retry(src: Path, dst: Path, tries: int = 20) -> Path:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    base, n = dst, 1
+    while dst.exists():
+        dst = base.with_name(f"{base.stem} ({n}){base.suffix}")
+        n += 1
+    for _ in range(tries):
+        try:
+            from .store import move_file
+            move_file(Path(src), Path(dst))
+            return dst
+        except PermissionError:
+            time.sleep(0.5)
+    raise RecorderError(f"Could not move {src} (still locked)")
+
+
+def _markers(req: ClipRequest, saved_at: float) -> list[dict]:
+    return [{"t_from_end": round(t - saved_at, 3), "hs": bool(hs)} for t, hs in getattr(req, "marks", [])]
+
+
+def _audio_streams(video: Path) -> int:
+    from .editing import EditError, probe
+    try:
+        return probe(video).audio_streams
+    except (EditError, OSError):
+        return 0
+
+
+def write_sidecar(video: Path, meta: dict) -> Path:
+    side = video.with_suffix(".json")
+    side.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return side
+
+
+def read_sidecar(video: Path) -> dict:
+    side = video.with_suffix(".json")
+    if side.exists():
+        try:
+            return json.loads(side.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {}
+
+
+OBS_HELP = {
+    # OBS WebSocket status codes -> what to actually do about it
+    501: "OBS's replay buffer isn't running. CLUTCH starts it automatically; if this keeps happening, "
+         "press 'Start Replay Buffer' in OBS's Controls panel.",
+    604: "The Replay Buffer is turned off in OBS. In OBS: Settings > Output > tick 'Enable Replay Buffer' "
+         "(30 s), click Apply.",
+    600: "OBS couldn't find what CLUTCH asked for. Restart OBS and try again.",
+    207: "OBS isn't ready yet (still starting up). Give it a few seconds.",
+}
+
+
+def friendly_obs_error(e: Exception) -> str:
+    code = getattr(e, "code", None)
+    if code is None:  # obsws puts the code in the message: "...returned code 604. With message: ..."
+        import re
+        m = re.search(r"code (\d+)", str(e))
+        code = int(m.group(1)) if m else None
+    if code in OBS_HELP:
+        return OBS_HELP[code]
+    if isinstance(e, (ConnectionError, OSError)) or "refused" in str(e).lower():
+        return ("Can't reach OBS. Make sure OBS is open and Tools > WebSocket Server Settings > "
+                "'Enable WebSocket server' is ticked.")
+    return f"OBS said: {e}"
+
+
+# Clip sound: one OBS audio track per source. Track 1 stays the full mix, because that's the one
+# Discord, YouTube and other players use.
+AUDIO_TRACKS = ["all", "game", "discord", "mic", "music"]
+AUDIO_NAMES = {"all": "All sound", "game": "Game", "discord": "Discord", "mic": "Mic", "music": "Spotify"}
+APP_CAPTURES = {  # track -> (OBS source name, "title:class:program" it listens to)
+    "game": ("CLUTCH Game sound", "Overwatch:TankWindowClass:Overwatch.exe"),
+    "discord": ("CLUTCH Discord sound", "Discord:Chrome_WidgetWin_1:Discord.exe"),
+    "music": ("CLUTCH Spotify sound", "Spotify:Chrome_WidgetWin_1:Spotify.exe"),
+}
+APP_KIND = "wasapi_process_output_capture"
+
+HD_HEIGHT, HD_FPS = 1080, 60
+HD_BUFFER_MB = 1024  # upper limit on OBS's replay memory; 30 s of 1080p60 normally needs far less
+
+
+class OBSRecorder:
+    can_rename = True
+    split_audio = False  # True once OBS is recording the tracks above
+
+    def __init__(self, cfg: dict):
+        try:
+            import obsws_python  # noqa: F401
+        except ImportError as e:
+            raise RecorderError("obsws-python is not installed (pip install obsws-python)") from e
+        self.cfg = cfg
+        self.cl = None
+        self._connect()
+        if cfg.get("auto_start_replay_buffer", True):
+            try:
+                self.ensure_buffer()
+            except RecorderError:
+                pass  # e.g. buffer not enabled yet: the health check keeps retrying and reports it
+
+    def _connect(self) -> None:
+        import obsws_python as obs
+        try:
+            self.cl = obs.ReqClient(host=self.cfg["obs_host"], port=int(self.cfg["obs_port"]),
+                                    password=self.cfg["obs_password"] or None, timeout=4)
+        except Exception as e:  # noqa: BLE001 - obsws raises a few different types
+            self.cl = None
+            raise RecorderError(friendly_obs_error(e)) from e
+
+    def _req(self, name: str, *args):
+        """Call an OBS request; reconnect once if OBS was restarted since we connected."""
+        for attempt in (1, 2):
+            if self.cl is None:
+                self._connect()
+            try:
+                return getattr(self.cl, name)(*args)
+            except Exception as e:  # noqa: BLE001
+                is_request_error = "code" in str(e) and "returned" in str(e)
+                if attempt == 1 and not is_request_error:
+                    self.close()
+                    self.cl = None
+                    continue
+                raise RecorderError(friendly_obs_error(e)) from e
+
+    def ensure_buffer(self) -> bool:
+        """Start the replay buffer if it's stopped. Returns True if we had to start it."""
+        if self._req("get_replay_buffer_status").output_active:
+            return False
+        self._req("start_replay_buffer")
+        t0 = time.time()
+        while time.time() - t0 < 4:  # OBS accepts the request even when it then fails to start
+            if self._req("get_replay_buffer_status").output_active:
+                return True
+            time.sleep(0.25)
+        raise RecorderError(
+            "OBS won't start its replay buffer. Close OBS's Settings window if it's open, then press "
+            "'Start Replay Buffer' in OBS's Controls panel: if it fails, OBS shows the reason "
+            "(often the encoder: try Settings > Output > Encoder 'x264' or 'NVENC').")
+
+    def ensure_game_capture(self) -> str:
+        """Add an Overwatch Game Capture source to the current OBS scene unless one exists.
+        Returns a short description of what happened."""
+        scene = self._req("get_current_program_scene").current_program_scene_name
+        for inp in self._req("get_input_list").inputs:
+            kind = inp.get("unversionedInputKind") or inp.get("inputKind", "")
+            if kind in ("game_capture", "monitor_capture"):
+                return f"OBS already has a capture source ('{inp['inputName']}'), nothing added."
+        settings = {
+            "capture_mode": "window",
+            "window": "Overwatch:TankWindowClass:Overwatch.exe",
+            "priority": 2,            # match by executable, so it finds Overwatch whatever the window title
+            "capture_cursor": False,
+        }
+        self._req("create_input", scene, "Overwatch", "game_capture", settings, True)
+        return f"Added an 'Overwatch' Game Capture source to OBS scene '{scene}'."
+
+    # ---- separate sound tracks ------------------------------------------
+    def _set_tracks(self, name: str, wanted: set[int]) -> bool:
+        cur = self._req("get_input_audio_tracks", name).input_audio_tracks
+        want = {str(i): i in wanted for i in range(1, 7)}
+        if {k: bool(v) for k, v in cur.items()} == want:
+            return False
+        self._req("set_input_audio_tracks", name, want)
+        return True
+
+    def _profile(self, section: str, key: str, value: str) -> bool:
+        if self._req("get_profile_parameter", section, key).parameter_value == value:
+            return False
+        self._req("set_profile_parameter", section, key, value)
+        return True
+
+    def setup_audio_tracks(self) -> bool:
+        """Give the game, Discord, mic and Spotify a sound track each. Safe to run every time: it only
+        changes what isn't set up yet. Returns True if it had to change something."""
+        no = {key: i for i, key in enumerate(AUDIO_TRACKS, 1)}
+        special = self._req("get_special_inputs")
+        desktop = [n for n in (special.desktop1, special.desktop2) if n]
+        mics = [n for n in (special.mic1, special.mic2, special.mic3, special.mic4) if n]
+        ours = {name for name, _ in APP_CAPTURES.values()}
+        inputs = {i["inputName"]: i for i in self._req("get_input_list").inputs}
+        scene = self._req("get_current_program_scene").current_program_scene_name
+        in_scene = {i["sourceName"] for i in self._req("get_scene_item_list", scene).scene_items}
+        changed = False
+        for key, (name, window) in APP_CAPTURES.items():
+            if name not in inputs:
+                self._req("create_input", scene, name, APP_KIND, {"window": window, "priority": 2}, True)
+                changed = True
+            elif name not in in_scene:  # you switched scenes in OBS
+                self._req("create_scene_item", scene, name, True)
+                changed = True
+            # with no desktop sound in OBS, the full mix has to come from these
+            changed |= self._set_tracks(name, {no[key]} if desktop else {no[key], no["all"]})
+        for name in desktop:
+            changed |= self._set_tracks(name, {no["all"]})
+        for name in mics:
+            changed |= self._set_tracks(name, {no["all"], no["mic"]})
+        for name in inputs:
+            if name in ours or name in desktop or name in mics:
+                continue
+            try:
+                changed |= self._set_tracks(name, {no["all"]})  # e.g. a media source: full mix only
+            except RecorderError:
+                pass  # no sound of its own
+        mask = str(2 ** len(AUDIO_TRACKS) - 1)
+        simple = self._req("get_profile_parameter", "Output", "Mode").parameter_value != "Advanced"
+        changed |= self._profile("SimpleOutput" if simple else "AdvOut", "RecTracks", mask)
+        # "Same as stream" can only record one track, so use OBS's next step up. OBS reads this one only
+        # when a profile loads, and its replay buffer won't start until then.
+        if simple and self._req("get_profile_parameter", "SimpleOutput", "RecQuality").parameter_value == "Stream":
+            self._stop_buffer()
+            self._profile("SimpleOutput", "RecQuality", "Small")
+            self._reload_profile()
+            changed = True
+        return changed
+
+    def _reload_profile(self) -> None:
+        """Hop to a temporary profile and back: the only way to make OBS re-read its output settings."""
+        current, temp = self._req("get_profile_list").current_profile_name, "CLUTCH refresh"
+        if temp not in self._req("get_profile_list").profiles:
+            self._req("create_profile", temp)
+            time.sleep(1)
+        for _ in range(5):
+            self._req("set_current_profile", current)
+            time.sleep(1)
+            if self._req("get_profile_list").current_profile_name == current:
+                break
+        self._req("remove_profile", temp)
+        time.sleep(0.5)
+
+    def prepare_audio(self) -> bool:
+        """Turn separate sound tracks on (or back off). Returns True if OBS had to be changed."""
+        self.split_audio = False
+        if self._req("get_record_status").output_active or self._req("get_stream_status").output_active:
+            return False  # never interrupt a recording or stream: next start does it
+        if self.cfg.get("split_audio", True):
+            changed = self.setup_audio_tracks()
+            self.split_audio = True
+        else:
+            mask = str(2 ** len(AUDIO_TRACKS) - 1)
+            changed = False
+            for sec in ("SimpleOutput", "AdvOut"):
+                if self._req("get_profile_parameter", sec, "RecTracks").parameter_value == mask:
+                    changed |= self._profile(sec, "RecTracks", "1")
+        if changed:
+            self.restart_buffer()
+        return changed
+
+    def prepare_video(self) -> str:
+        """Make OBS save clips at the screen's resolution (up to 1080p) and 60 fps. OBS's own default is
+        720p30. Never lowers anything. Returns the new quality ("1080p60") if OBS had to be changed."""
+        if not self.cfg.get("hd_video", True):
+            return ""
+        if self._req("get_record_status").output_active or self._req("get_stream_status").output_active:
+            return ""  # never interrupt a recording or stream: next start does it
+        v = self._req("get_video_settings")
+        height = min(HD_HEIGHT, v.base_height)
+        width = round(v.base_width * height / v.base_height / 2) * 2
+        num, den = v.fps_numerator, v.fps_denominator
+        if v.output_height >= height:  # already sharp enough
+            width, height = v.output_width, v.output_height
+        if num / den < HD_FPS - 1:     # 59.94 counts as 60
+            num, den = HD_FPS, 1
+        if (width, height, num, den) == (v.output_width, v.output_height, v.fps_numerator, v.fps_denominator):
+            return ""
+        self._stop_buffer()  # OBS refuses video changes while anything is recording
+        try:
+            self._req("set_video_settings", num, den, v.base_width, v.base_height, width, height)
+            # Bigger clips need more room, or OBS quietly keeps less than the full 30 s.
+            sec = "AdvOut" if self._req("get_profile_parameter", "Output", "Mode").parameter_value == "Advanced" \
+                else "SimpleOutput"
+            size = self._req("get_profile_parameter", sec, "RecRBSize").parameter_value
+            if int(size or 0) < HD_BUFFER_MB:
+                self._profile(sec, "RecRBSize", str(HD_BUFFER_MB))
+        finally:
+            if self.cfg.get("auto_start_replay_buffer", True):
+                self.ensure_buffer()
+        return f"{height}p{round(num / den)}"
+
+    def _stop_buffer(self) -> None:
+        if self._req("get_replay_buffer_status").output_active:
+            self._req("stop_replay_buffer")
+            t0 = time.time()
+            while time.time() - t0 < 10 and self._req("get_replay_buffer_status").output_active:
+                time.sleep(0.2)
+            time.sleep(0.5)
+
+    def restart_buffer(self) -> None:
+        """Track changes only apply when the replay buffer starts."""
+        self._stop_buffer()
+        self.ensure_buffer()
+
+    def _last(self) -> Optional[str]:
+        try:
+            return self._req("get_last_replay_buffer_replay").saved_replay_path
+        except RecorderError:
+            return None
+
+    def save(self, req: ClipRequest, hero: str) -> Optional[Path]:
+        if self.ensure_buffer():
+            raise RecorderError("OBS's replay buffer was stopped, so there was nothing to save for this one. "
+                                "CLUTCH has started it again: your next clips will save.")
+        before = self._last()
+        self._req("save_replay_buffer")
+        saved_at = time.monotonic()  # the replay ends (about) now: kill markers are measured back from here
+        path = None
+        t0 = time.time()
+        while time.time() - t0 < 15:
+            cur = self._last()
+            if cur and cur != before and Path(cur).exists():
+                path = Path(cur)
+                break
+            time.sleep(0.2)
+        if path is None:
+            raise RecorderError("OBS didn't report a saved replay. Check OBS's replay buffer is running.")
+        _wait_until_stable(path)
+        now = datetime.now()
+        review = Path(self.cfg["review_dir"])
+        dst = review / (format_name(self.cfg["filename"], req, hero, now) + path.suffix)
+        final = _move_with_retry(path, dst)
+        meta = {**req.to_dict(), "hero": hero or "Unknown", "markers": _markers(req, saved_at),
+                "captured_at": now.isoformat(timespec="seconds")}
+        if self.split_audio and _audio_streams(final) == len(AUDIO_TRACKS):
+            meta["audio_tracks"] = AUDIO_TRACKS
+        write_sidecar(final, meta)
+        return final
+
+    def toggle_record(self) -> tuple[bool, str]:
+        """Start/stop a full OBS recording. Returns (now_recording, saved_path_if_stopped)."""
+        if self._req("get_record_status").output_active:
+            resp = self._req("stop_record")
+            return False, getattr(resp, "output_path", "") or ""
+        self._req("start_record")
+        return True, ""
+
+    def close(self) -> None:
+        try:
+            if self.cl:
+                self.cl.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class HotkeyRecorder:
+    """Presses another recorder's 'save clip' hotkey (ShadowPlay, Game Bar, AMD ReLive...)."""
+    can_rename = False
+
+    def __init__(self, cfg: dict):
+        import keyboard
+        self.keyboard = keyboard
+        self.cfg = cfg
+
+    def save(self, req: ClipRequest, hero: str) -> Optional[Path]:
+        watch = Path(self.cfg["import_dir"]) if self.cfg.get("import_dir") else None
+        exts = {".mp4", ".mkv", ".mov"}
+        before = {p for p in watch.rglob("*") if p.suffix.lower() in exts} if watch and watch.exists() else set()
+        self.keyboard.send(self.cfg["hotkey"])
+        saved_at = time.monotonic()
+        if not watch:
+            return None
+        t0 = time.time()
+        while time.time() - t0 < 20:  # pull the new file into the review queue so it can be kept/deleted
+            new = [p for p in watch.rglob("*") if p.suffix.lower() in exts and p not in before]
+            if new:
+                src = max(new, key=lambda p: p.stat().st_mtime)
+                _wait_until_stable(src)
+                now = datetime.now()
+                dst = Path(self.cfg["review_dir"]) / (format_name(self.cfg["filename"], req, hero, now) + src.suffix)
+                final = _move_with_retry(src, dst)
+                write_sidecar(final, {**req.to_dict(), "hero": hero or "Unknown", "markers": _markers(req, saved_at),
+                                      "captured_at": now.isoformat(timespec="seconds")})
+                return final
+            time.sleep(0.5)
+        return None
+
+    def close(self) -> None:
+        pass
+
+
+class NullRecorder:
+    can_rename = False
+
+    def __init__(self, cfg: dict):
+        pass
+
+    def save(self, req: ClipRequest, hero: str) -> Optional[Path]:
+        return None
+
+    def close(self) -> None:
+        pass
+
+
+def make_recorder(cfg: dict):
+    return {"obs": OBSRecorder, "hotkey": HotkeyRecorder}.get(cfg["backend"], NullRecorder)(cfg)

@@ -1,0 +1,74 @@
+"""Small helpers shared by the pages."""
+from __future__ import annotations
+
+import threading
+import time
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import QApplication, QVBoxLayout
+
+from .store import ClipItem, ClipStore
+from .widgets import lbl
+
+
+def retry(fn, tries: int = 15):
+    """Windows can hold a file lock briefly after the player lets go."""
+    for i in range(tries):
+        try:
+            return fn()
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            QApplication.processEvents()
+            time.sleep(0.12)
+
+
+def bin_clip(store: ClipStore, item: ClipItem) -> bool:
+    """Delete a clip, waiting out a brief file lock. True if this call is what deleted it."""
+    there = item.path.exists()
+    retry(lambda: store.discard(item))
+    return there
+
+
+def run_with_progress(parent, title: str, fn):
+    """Run fn(progress_cb) on a worker thread behind a small progress window; returns its result or
+    re-raises its error. The UI stays responsive meanwhile."""
+    from PySide6.QtCore import QEventLoop
+    from PySide6.QtWidgets import QProgressDialog
+
+    class _Sig(QObject):
+        prog = Signal(float)
+        fin = Signal()
+
+    sig, box = _Sig(), {}
+    dlg = QProgressDialog(title, None, 0, 1000, parent)
+    dlg.setWindowTitle("CLUTCH")
+    dlg.setWindowModality(Qt.WindowModal)
+    dlg.setMinimumDuration(0)
+    dlg.setMinimumWidth(360)
+    sig.prog.connect(lambda f: dlg.setValue(int(f * 1000)))
+    loop = QEventLoop()
+    sig.fin.connect(loop.quit)
+
+    def work():
+        try:
+            box["ok"] = fn(sig.prog.emit)
+        except Exception as e:  # noqa: BLE001
+            box["err"] = e
+        sig.fin.emit()
+    threading.Thread(target=work, daemon=True).start()
+    dlg.show()
+    if "ok" not in box and "err" not in box:
+        loop.exec()
+    dlg.close()
+    if "err" in box:
+        raise box["err"]
+    return box.get("ok")
+
+
+def page_header(title: str, sub: str) -> QVBoxLayout:
+    v = QVBoxLayout()
+    v.setSpacing(2)
+    v.addWidget(lbl(title, "h1"))
+    v.addWidget(lbl(sub, "muted"))
+    return v

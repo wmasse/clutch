@@ -1,0 +1,489 @@
+"""Detection engine (UI-agnostic) and the live capture loop.
+
+Memory/CPU notes: the live loop never grabs a full frame. It grabs only the few small screen
+regions the engine reads (elimination text, kill feed, and the ability bar every couple of
+seconds), converts each to grayscale and drops it right after matching. Nothing is kept between frames.
+"""
+from __future__ import annotations
+
+import queue
+import threading
+import time
+import traceback
+from pathlib import Path
+from typing import Callable, Optional
+
+import cv2
+import numpy as np
+
+from .combo import ClipRequest, ComboTracker
+from .detect import HeroDetector, KillBarCounter, KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px
+from .killfeed import KillFeed
+from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration
+
+cv2.setNumThreads(1)  # no big OpenCV thread pool: we only match a few small crops
+
+Emit = Callable[[str, dict], None]
+
+
+HS_RED = 0.08  # share of crimson pixels a headshot mark needs
+HERO_STALE = 60  # seconds without seeing the current hero before it is forgotten
+HERO_SCAN = 3  # bump when hero detection improves, so Unknown review clips get another look
+
+
+class SetupError(Exception):
+    pass
+
+
+class Engine:
+    """Feed it {region_name: crop} + screen size + time; it emits events and clip requests.
+
+    Kills: Overwatch's red kill banners under the crosshair are counted by colour/shape, so
+    no calibration is needed. Headshots (optional) use a kill-feed icon taught in Setup.
+    The "elim" crop is BGR (colour matters); all other crops are grayscale.
+    """
+
+    def __init__(self, settings: dict, emit: Optional[Emit] = None):
+        self.s = settings
+        self.emit = emit or (lambda kind, data: None)
+        det = settings["detection"]
+        self.regions: dict[str, list] = dict(det["regions"])
+        cal = load_calibration()
+        base_h = int(cal.get("screen_height", 1080))
+
+        self.bars = KillBarCounter(min_sat=det.get("kill_min_saturation", 110), region=self.regions["elim"])
+        hs_tpl = TEMPLATES_DIR / "headshot.png"
+        self.hs = (TemplateWatcher("headshot", hs_tpl, self.regions["killfeed"], det["headshot_threshold"], base_h)
+                   if hs_tpl.exists() else None)
+        self.bonus: list[tuple[TemplateWatcher, dict, str]] = []
+        for b in cal.get("bonus", []):
+            try:
+                w = TemplateWatcher(b["name"], TEMPLATES_DIR / b["template"], b["region"],
+                                    b.get("threshold", 0.75), base_h)
+            except FileNotFoundError:
+                continue
+            key = f"bonus:{b['name']}"
+            self.regions[key] = b["region"]
+            self.bonus.append((w, b, key))
+
+        cf = det["confirm_frames"]
+        self.kills = KillTracker(cf)
+        # your name as it looks in the kill feed: with it, only your final blows count
+        self.feed = KillFeed(DATA_DIR / "player_name.png", self.regions["killfeed"])
+        self._name_warned = False
+        self.rises = {w.name: RiseDetector(cf) for w in [self.hs] + [b[0] for b in self.bonus] if w}
+        self.combo = ComboTracker({**settings["combo"], "headshot_link_seconds": det["headshot_link_seconds"]})
+        self.hero_det = HeroDetector(DATA_DIR / "heroes", self.regions["hero"], det["hero_min_score"])
+        self.manual_hero = settings["heroes"].get("manual_hero", "")
+        self.auto_hero: str = ""
+        self._next_hero_check = 0.0
+        self._hero_seen: list[tuple[float, str, int]] = []  # (time, hero, points) of recent checks
+        self._hero_at = float("-inf")  # when the current hero was last confirmed
+        self.stats = {"kills": 0, "headshots": 0, "clips": 0}
+        # Setup wizard: when on, send a preview of each detected kill + a kill-feed snapshot
+        self.snapshots = False
+        self._feed_snap_at: Optional[float] = None
+
+    @property
+    def hero(self) -> str:
+        return self.manual_hero or self.auto_hero or "Unknown"
+
+    def _hero_since(self, t: float) -> float:
+        """Last time the current hero was seen at all (even a single frame)."""
+        return max((v[0] for v in self._hero_seen if v[1] == self.auto_hero), default=float("-inf"))
+
+    def hero_for_clip(self, start: float, end: float) -> str:
+        """The hero seen while the clip was being played. 'Unknown' (so the recording itself gets
+        checked) rather than a hero left over from earlier."""
+        if self.manual_hero:
+            return self.manual_hero
+        for back in (6, 20):  # the play itself first, then the rest of the clip
+            name = self.hero_det.verdict([v[1:] for v in list(self._hero_seen) if start - back <= v[0] <= end])
+            if name:
+                return name
+        return "Unknown"
+
+    def wanted_regions(self, t: float) -> dict[str, list]:
+        """Which regions to grab this frame (the hero bar only when a hero check is due)."""
+        want = {"elim": self.regions["elim"]}
+        if self.hs or self.feed.ready or (self._feed_snap_at is not None and t >= self._feed_snap_at):
+            want["killfeed"] = self.regions["killfeed"]
+        for _, _, key in self.bonus:
+            want[key] = self.regions[key]
+        if not self.manual_hero and self.hero_det.prints and t >= self._next_hero_check:
+            want["hero"] = self.regions["hero"]
+        return want
+
+    @staticmethod
+    def color_regions() -> set[str]:
+        return {"elim", "killfeed"}
+
+    def process(self, crops: dict[str, np.ndarray], screen_w: int, screen_h: int, t: float
+                ) -> Optional[ClipRequest]:
+        elim = crops["elim"]
+        new_kills = self.kills.update(self.bars.count(elim, screen_w, screen_h), t)
+        was_combo = self.combo.in_combo
+        feed = crops.get("killfeed")
+        gray = cv2.cvtColor(feed, cv2.COLOR_BGR2GRAY) if feed is not None and (self.hs or self.feed.ready) else None
+        blows = []
+        if self.feed.ready and gray is not None:
+            blows = self.feed.update(self.feed.slots(gray, screen_w, screen_h), new_kills, t)
+            new_kills = len(blows)
+            if self.feed.unmatched >= 12 and not self.stats["kills"] and not self._name_warned:
+                self._name_warned = True
+                self.emit("warn", {"msg": "CLUTCH hasn't seen your name in the kill feed yet, so no kills are "
+                                          "counted. Did you change your Overwatch name?"})
+        for i in range(new_kills):
+            kill = self.combo.add_kill(t)
+            if blows:
+                blows[i].kill = kill
+            self.stats["kills"] += 1
+            self.emit("kill", {"t": t, "total": self.stats["kills"]})
+        if new_kills and self.snapshots:
+            self.emit("kill_preview", {"img": self.bars.annotate(elim, screen_w, screen_h)})
+            self._feed_snap_at = t + 0.5  # kill feed entry appears a moment later
+
+        if feed is not None and self._feed_snap_at is not None and t >= self._feed_snap_at:
+            self._feed_snap_at = None
+            self.emit("killfeed_snap", {"img": feed.copy(), "screen_h": screen_h})
+        if self.hs and gray is not None and self.feed.ready:
+            # the headshot mark has to be on one of your own lines
+            fresh = [ln for ln in self.feed.lines if ln.kill and not ln.kill.headshot and t - ln.born < 2]
+            marked = set()
+            for m in (self.hs.find(gray, screen_h) if fresh else ()):
+                th, tw = self.hs._tpl.shape[:2]
+                if self.feed.red_share(feed[m.y:m.y + th, m.x:m.x + tw]) >= HS_RED:
+                    marked.add(self.feed.mark_slot(m.x, m.y, screen_h))
+            for ln in fresh:
+                if ln.slot in marked and ln.seen == t:
+                    ln.kill.headshot = True
+                    self.stats["headshots"] += 1
+                    self.emit("headshot", {"t": t, "total": self.stats["headshots"]})
+        elif self.hs and gray is not None:
+            for _ in range(self.rises["headshot"].update(len(self.hs.find(gray, screen_h)))):
+                if self.combo.mark_headshot(t):
+                    self.stats["headshots"] += 1
+                    self.emit("headshot", {"t": t, "total": self.stats["headshots"]})
+
+        for w, b, key in self.bonus:
+            if key in crops and self.rises[w.name].update(len(w.find(crops[key], screen_h))):
+                self.combo.add_bonus(t, b["name"], b.get("points", 0.0), b.get("force_clip", False))
+                self.emit("bonus", {"t": t, "name": b["name"]})
+
+        if "hero" in crops:
+            self._next_hero_check = t + self.s["detection"]["hero_check_seconds"]
+            name, _score, points = self.hero_det.look(crops["hero"])
+            self._hero_seen = [v for v in self._hero_seen if t - v[0] < 60]
+            if name:
+                self._hero_seen.append((t, name, points))
+            now = self.hero_det.verdict([v[1:] for v in self._hero_seen if t - v[0] < 9])
+            if now:
+                self._hero_at = t
+            if now and now != self.auto_hero:
+                self.auto_hero = now
+                self.emit("hero", {"hero": now, "auto": True})
+            elif self.auto_hero and t - max(self._hero_at, self._hero_since(t)) > HERO_STALE:
+                self.auto_hero = ""  # not seen for a while: better Unknown than the previous hero
+                self.emit("hero", {"hero": "Unknown", "auto": True})
+
+        req = self.combo.tick(t)
+        if self.combo.in_combo and not was_combo:
+            self.emit("combo", {"kills": len(self.combo.active["kills"])})
+        if req:
+            self.stats["clips"] += 1
+        return req
+
+    def process_full_frame(self, bgr: np.ndarray, t: float) -> Optional[ClipRequest]:
+        """Convenience for offline tuning on recorded video (full BGR frames)."""
+        gray = None
+        crops = {}
+        for k, r in self.wanted_regions(t).items():
+            if k in self.color_regions():
+                crops[k] = crop(bgr, r)
+            else:
+                gray = gray if gray is not None else cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+                crops[k] = crop(gray, r)
+        return self.process(crops, bgr.shape[1], bgr.shape[0], t)
+
+    def tick_idle(self, t: float) -> Optional[ClipRequest]:
+        """Advance timers when not grabbing frames (paused / game not focused)."""
+        req = self.combo.tick(t)
+        if req:
+            self.stats["clips"] += 1
+        return req
+
+    def debug_scores(self) -> dict:
+        out = {"kill_banner": round(self.bars.last_best, 2)}
+        if self.hs:
+            out["headshot"] = round(self.hs.last_best, 3)
+        return out
+
+
+def grab_region(sct, mon: dict, region, color: bool = False) -> np.ndarray:
+    x1, y1, x2, y2 = frac_to_px(region, mon["width"], mon["height"])
+    shot = np.asarray(sct.grab({"left": mon["left"] + x1, "top": mon["top"] + y1,
+                                "width": x2 - x1, "height": y2 - y1}))
+    return cv2.cvtColor(shot, cv2.COLOR_BGRA2BGR if color else cv2.COLOR_BGRA2GRAY)
+
+
+def teach_hero_from_screen(settings: dict, hero: str) -> str:
+    """Grab the ability bar right now and store it as this hero's fingerprint."""
+    import mss
+    det = settings["detection"]
+    hd = HeroDetector(DATA_DIR / "heroes", det["regions"]["hero"], det["hero_min_score"])
+    with mss.mss() as sct:
+        mon = sct.monitors[min(settings["general"]["monitor"], len(sct.monitors) - 1)]
+        img = grab_region(sct, mon, det["regions"]["hero"])
+    return str(hd.learn(hero, img))
+
+
+class LiveRunner:
+    """Background thread: grab regions -> engine -> recorder. Talks to the UI only via emit()."""
+
+    def __init__(self, settings: dict, emit: Emit):
+        self.s = settings
+        self.emit = emit
+        self.paused = False
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._saves: "queue.Queue[Optional[ClipRequest]]" = queue.Queue()
+        self.engine: Optional[Engine] = None
+        self.recorder = None
+        self._reload_heroes = threading.Event()
+
+    # ---- control --------------------------------------------------------
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="clipper-capture", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._saves.put(None)
+        if self._thread:
+            self._thread.join(timeout=5)
+
+    def clip_now(self) -> None:
+        now = time.monotonic()
+        self._saves.put(ClipRequest(start=now, end=now, kills=0, headshots=0, score=0.0, manual=True))
+
+    def toggle_record(self) -> None:
+        def work():
+            rec = self.recorder
+            if not rec or not hasattr(rec, "toggle_record"):
+                self.emit("error", {"msg": "Full recording needs the OBS recorder (Settings > Recording)."})
+                return
+            try:
+                on, path = rec.toggle_record()
+                self.emit("record", {"on": on, "path": path})
+            except Exception as e:  # noqa: BLE001
+                self.emit("error", {"msg": f"OBS recording failed: {e}"})
+        threading.Thread(target=work, daemon=True).start()
+
+    def set_manual_hero(self, hero: str) -> None:
+        if self.engine:
+            self.engine.manual_hero = hero
+
+    def set_snapshots(self, on: bool) -> None:
+        """Setup wizard: emit a preview of each detected kill and a kill-feed snapshot."""
+        self._snapshots = on
+        if self.engine:
+            self.engine.snapshots = on
+
+    def reload_heroes(self) -> None:
+        self._reload_heroes.set()
+
+    # ---- threads --------------------------------------------------------
+    def _save_worker(self) -> None:
+        from .combo import SaveGate
+        last_health = ""
+        gate, last_skip_note = SaveGate(), float("-inf")
+        self._relabel_unknown()
+        while True:
+            try:
+                req = self._saves.get(timeout=15)
+            except queue.Empty:
+                # health check: if OBS was closed, reopen it in the tray; if its buffer stopped, restart it
+                if self.s["recorder"]["backend"] == "obs" and not self._stop.is_set():
+                    last_health = self._obs_health(last_health)
+                continue
+            if req is None:
+                return
+            why = gate.check(req, time.monotonic())
+            if why:
+                now = time.monotonic()
+                if now - last_skip_note > 3:  # a held hotkey fires many times: say it once
+                    self.emit("warn", {"msg": why})
+                last_skip_note = now
+                continue
+            hero = self.engine.hero_for_clip(req.start, time.monotonic()) if self.engine else "Unknown"
+            buf = self.s["recorder"].get("replay_buffer_seconds", 30)
+            if req.duration + 4 > buf:
+                self.emit("warn", {"msg": f"Combo lasted {req.duration:.0f}s but the replay buffer is {buf}s: "
+                                          "the start may be cut. Raise it in OBS."})
+            try:
+                path = self.recorder.save(req, hero) if self.recorder else None
+                if path:
+                    gate.mark_saved(time.monotonic())
+                    if hero == "Unknown":
+                        hero = self._hero_from_clip(Path(path)) or hero
+                self.emit("clip", {"req": req, "hero": hero, "path": str(path) if path else ""})
+            except Exception as e:  # noqa: BLE001
+                self.emit("error", {"msg": f"Saving clip failed: {e}"})
+
+    def _hero_from_clip(self, path: Path) -> str:
+        """The live scan didn't know the hero: look at the recording itself and tag the clip."""
+        from .recorder import read_sidecar, write_sidecar
+        try:
+            if not self.engine or not self.engine.hero_det.prints:
+                return ""
+            name = self.engine.hero_det.identify_clip(path) or ""
+            if path.exists():  # you may have kept or binned it meanwhile
+                write_sidecar(path, {**read_sidecar(path), "hero": name or "Unknown", "hero_scanned": HERO_SCAN})
+            return name
+        except Exception as e:  # noqa: BLE001
+            print(f"hero scan of {path.name} failed: {e}")
+            return ""
+
+    def _relabel_unknown(self) -> None:
+        """Once per clip: name the hero on review clips an earlier scan left as Unknown."""
+        from .store import ClipStore
+        fixed = 0
+        for it in ClipStore(self.s).review_clips():
+            if self._stop.is_set() or not self._saves.empty():
+                break  # saving a new clip comes first; the rest wait for the next start
+            if it.hero == "Unknown" and it.meta.get("hero_scanned") != HERO_SCAN:
+                fixed += bool(self._hero_from_clip(it.path))
+        if fixed:
+            self.emit("relabeled", {"count": fixed})
+
+    def _obs_autolaunch(self) -> bool:
+        rc = self.s["recorder"]
+        return (rc["backend"] == "obs" and rc.get("launch_obs", True)
+                and rc.get("obs_host") in ("localhost", "127.0.0.1"))
+
+    def _connect_recorder(self) -> None:
+        """Connect to the recorder. If OBS is closed (and that option is on), open it hidden in the
+        tray with its replay buffer on first, then wait for it to accept connections. Raises on failure."""
+        from . import winutil
+        from .recorder import make_recorder
+        rc = self.s["recorder"]
+        launched = False
+        if self._obs_autolaunch() and not winutil.process_running("obs64.exe"):
+            why = winutil.launch_obs_hidden()
+            if why:
+                self.emit("warn", {"msg": why})
+            else:
+                launched = True
+        deadline = time.time() + (30 if launched else 0)  # a fresh OBS needs a few seconds
+        while True:
+            try:
+                self.recorder = make_recorder(rc)
+                break
+            except Exception:  # noqa: BLE001
+                self.recorder = None
+                if time.time() >= deadline or self._stop.is_set():
+                    raise
+                time.sleep(1)
+        if hasattr(self.recorder, "prepare_audio"):
+            for wait in (0, 2, 3):  # a fresh OBS answers "not ready" for a moment
+                self._stop.wait(wait)
+                try:
+                    self.recorder.prepare_audio()
+                    break
+                except Exception as e:  # noqa: BLE001 - clips still record, just without separate sounds
+                    why = str(e)
+            else:
+                self.emit("warn", {"msg": f"Clips will have one combined sound track for now. {why}"})
+        if hasattr(self.recorder, "prepare_video"):
+            for wait in (0, 2, 3):
+                self._stop.wait(wait)
+                try:
+                    quality = self.recorder.prepare_video()
+                    if quality:
+                        self.emit("warn", {"msg": f"Clips now record in {quality}."})
+                    break
+                except Exception as e:  # noqa: BLE001 - clips still record, just at OBS's own quality
+                    why = str(e)
+            else:
+                self.emit("warn", {"msg": f"Couldn't switch OBS to 1080p60, so clips keep its current quality. {why}"})
+        self.emit("recorder", {"ok": True, "backend": rc["backend"]})
+        if launched:
+            self.emit("warn", {"msg": "Opened OBS in the tray with the replay buffer on."})
+
+    def _obs_health(self, last: str) -> str:
+        """Runs every 15 s while idle. Returns the current problem text ('' if all good)."""
+        from . import winutil
+        try:
+            if self.recorder is None or (self._obs_autolaunch() and not winutil.process_running("obs64.exe")):
+                self.recorder = None  # OBS was closed: the old connection is dead
+                self._connect_recorder()
+            if hasattr(self.recorder, "ensure_buffer") and self.recorder.ensure_buffer():
+                self.emit("warn", {"msg": "OBS's replay buffer had stopped. CLUTCH started it again."})
+            self.emit("recorder", {"ok": True, "backend": "obs"})
+            return ""
+        except Exception as e:  # noqa: BLE001
+            if str(e) != last:  # report each new problem once, not every 15 s
+                self.emit("recorder", {"ok": False, "msg": str(e)})
+            return str(e)
+
+    def _run(self) -> None:
+        from . import winutil
+
+        try:
+            self.engine = Engine(self.s, self.emit)
+            self.engine.snapshots = getattr(self, "_snapshots", False)
+        except Exception as e:  # noqa: BLE001
+            self.emit("error", {"msg": str(e), "fatal": True})
+            return
+        try:
+            self._connect_recorder()
+        except Exception as e:  # noqa: BLE001
+            self.recorder = None
+            self.emit("recorder", {"ok": False, "msg": str(e)})
+
+        threading.Thread(target=self._save_worker, name="clipper-save", daemon=True).start()
+
+        import mss
+        g = self.s["general"]
+        period = 1.0 / max(1, g["fps"])
+        procs = {p.lower() for p in g["process_names"]}
+        focus_ok, next_focus = True, 0.0
+        last_state, next_dbg = None, 0.0
+        try:
+            with mss.mss() as sct:
+                mon = sct.monitors[min(g["monitor"], len(sct.monitors) - 1)]
+                while not self._stop.is_set():
+                    t0 = time.monotonic()
+                    if self._reload_heroes.is_set():
+                        self._reload_heroes.clear()
+                        self.engine.hero_det.reload()
+                    if g["only_when_overwatch_focused"] and t0 >= next_focus:
+                        focus_ok = winutil.foreground_process_name().lower() in procs
+                        next_focus = t0 + 1.0
+                    state = "paused" if self.paused else ("watching" if focus_ok else "waiting")
+                    if state != last_state:
+                        self.emit("state", {"state": state})
+                        last_state = state
+
+                    if state == "watching":
+                        colored = self.engine.color_regions()
+                        crops = {k: grab_region(sct, mon, r, k in colored)
+                                 for k, r in self.engine.wanted_regions(t0).items()}
+                        req = self.engine.process(crops, mon["width"], mon["height"], t0)
+                        del crops
+                        if t0 >= next_dbg:
+                            self.emit("scores", self.engine.debug_scores())
+                            next_dbg = t0 + 1.0
+                    else:
+                        req = self.engine.tick_idle(t0)
+                    if req:
+                        self._saves.put(req)
+                    # idle states poll slowly: no point burning cycles while you're in menus / alt-tabbed
+                    wait = period if state == "watching" else 0.5
+                    self._stop.wait(max(0.0, wait - (time.monotonic() - t0)))
+        except Exception:  # noqa: BLE001
+            self.emit("error", {"msg": "Capture crashed:\n" + traceback.format_exc(), "fatal": True})
+        finally:
+            if self.recorder:
+                self.recorder.close()
