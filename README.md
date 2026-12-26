@@ -2,6 +2,8 @@
 
 **Saves your best Overwatch moments by itself, and cuts them into a montage.**
 
+https://github.com/user-attachments/assets/3088154c-1360-4dcd-8e43-6ba3ac4f30fa
+
 - **You never press a button.** Chain a few kills (3 within 8 seconds, unless you change it) and the last 30 seconds
   are saved, tagged with your hero.
 - **It reads the screen, never the game's memory or files.** It shows you nothing about the match while you play.
