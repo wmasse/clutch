@@ -118,6 +118,22 @@ def test_favorite_is_saved_and_survives_keeping(page):
     assert read_sidecar(dst)["fav"] is True
 
 
+def test_favorite_never_wipes_details_it_cannot_read(page, monkeypatch):
+    it = page.current()
+    side = it.path.with_suffix(".json")
+    side.write_text(json.dumps({"hero": "Ana", "montages": ["Midnight Drive"]}))
+    before, said = side.read_bytes(), []
+
+    def locked(_path):
+        raise OSError(5, "in use")
+
+    monkeypatch.setattr(store, "read_json", locked)
+    monkeypatch.setattr(review_page.QMessageBox, "warning", lambda *a: said.append(a[3]))
+    page.toggle_fav()
+    assert side.read_bytes() == before and not it.meta.get("fav")
+    assert len(said) == 1 and "Nothing changed" in said[0] and "in use" not in said[0]
+
+
 def test_favorite_keeps_details_written_meanwhile(page):
     p = page.current().path
     p.with_suffix(".json").write_text(json.dumps({"hero": "Ana"}))

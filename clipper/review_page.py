@@ -14,7 +14,7 @@ from .cards import ClipView
 from .combo import ASSIST_REASON
 from .common import bin_clip, retry as _retry, run_with_progress
 from .settings import DATA_DIR
-from .store import ClipItem
+from .store import ClipItem, details
 from .widgets import Player, TrimRow, UploadDialog, fill_hero_combo, hero_color
 
 if TYPE_CHECKING:
@@ -426,16 +426,18 @@ class ReviewPage(QWidget):
 
     # ---- what you can do with a clip
     def toggle_fav(self) -> None:
-        from .recorder import read_sidecar, write_sidecar
+        from .recorder import write_sidecar
         it = self.current()
         if self._busy or not it:
             return
-        it.meta["fav"] = not it.meta.get("fav")
-        try:
-            write_sidecar(it.path, {**read_sidecar(it.path), "fav": it.meta["fav"]})
-        except OSError as e:
-            it.meta["fav"] = not it.meta["fav"]
-            QMessageBox.warning(self, "Couldn't change favorite", str(e))
+        fav = not it.meta.get("fav")
+        try:  # what's on disk may be newer than the copy here, and is never written over unread
+            _retry(lambda: write_sidecar(it.path, {**(details(it.path, {}) or it.meta), "fav": fav}))
+        except OSError:
+            QMessageBox.warning(self, "Couldn't change favorite", "Another program is using this clip's details, or "
+                                "the drive is full. Nothing changed. Try again in a moment.")
+            return
+        it.meta["fav"] = fav
         self.list.refresh(it.path)
         self._describe(it)
 
