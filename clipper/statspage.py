@@ -11,7 +11,7 @@ from . import theme as T
 from .controls import Elided, PageHeader, card, label
 from .widgets import hero_color
 
-WIDE = 1200          # the page grows no wider than this
+BESIDE = 1240        # from this width your heroes go beside the tiles instead of under the chart
 TWO_COLUMNS = 700    # under this the tiles go two across
 FROM_NOW = "Counted from now on"
 
@@ -33,7 +33,8 @@ def kills_per_death(stats) -> float | None:
 
 def day_of(when: str) -> str:
     try:
-        return datetime.fromisoformat(when).strftime("%b %d, %Y")
+        d = datetime.fromisoformat(when)
+        return f"{d:%b} {d.day}, {d.year}"
     except (TypeError, ValueError):
         return ""
 
@@ -64,15 +65,25 @@ class StatTile(QWidget):
 
 class DayChart(QWidget):
     """Clips and kills per day: two charts over one row of dates, each with its own scale."""
-    TITLE, VALUE, PLOT, GAP, DATES = 20, 18, 84, 16, 22  # heights
+    TITLE, VALUE, GAP, DATES = 20, 18, 16, 22  # heights
+    PLOT, PLOT_MOST = 84, 190
 
     def __init__(self):
         super().__init__()
         self.clips: list[tuple] = []
         self.kills: list[tuple] = []
         self._hover = -1
+        self.plot = 0
         self.setMouseTracking(True)
-        self.setFixedHeight(2 * (self.TITLE + self.VALUE + self.PLOT) + self.GAP + self.DATES)
+        self.use_height(0)
+
+    def use_height(self, room: int) -> None:
+        """Taller bars if there's room to spare."""
+        around = 2 * (self.TITLE + self.VALUE) + self.GAP + self.DATES
+        plot = max(self.PLOT, min(self.PLOT_MOST, (room - around) // 2))
+        if plot != self.plot:
+            self.plot = plot
+            self.setFixedHeight(around + 2 * plot)
 
     def set(self, clips, kills) -> None:
         self.clips, self.kills = clips, kills
@@ -86,7 +97,7 @@ class DayChart(QWidget):
 
     def tip(self, i: int) -> str:
         day, clips = self.clips[i]
-        when = "Today" if i == len(self.clips) - 1 else day.strftime("%a %b %d")
+        when = "Today" if i == len(self.clips) - 1 else f"{day:%a %b} {day.day}"
         return f"{when}: {plural(clips, 'clip')}, {plural(self.kills[i][1], 'kill')}"
 
     def mouseMoveEvent(self, e) -> None:
@@ -118,7 +129,7 @@ class DayChart(QWidget):
             p.drawText(QRectF(0, y, self.width(), self.TITLE), Qt.AlignLeft | Qt.AlignVCenter, name)
             y += self.TITLE + self.VALUE
             self._bars(p, y, slot, rows)
-            y += self.PLOT + self.GAP
+            y += self.plot + self.GAP
         y -= self.GAP
         p.setFont(T.Fonts.role("caption"))
         last = len(self.clips) - 1
@@ -128,16 +139,16 @@ class DayChart(QWidget):
                 continue
             p.setPen(QColor(T.TEXT if i == last else T.MUTED))
             p.drawText(QRectF(i * slot - 30, y + 4, slot + 60, self.DATES - 4), Qt.AlignCenter,
-                       "Today" if i == last else day.strftime("%b %d"))
+                       "Today" if i == last else f"{day:%b} {day.day}")
 
     def _bars(self, p: QPainter, top: int, slot: float, rows) -> None:
         most = max([v for _, v in rows] + [1])
-        base, bw, last = top + self.PLOT, min(36.0, slot * 0.6), len(rows) - 1
+        base, bw, last = top + self.plot, min(48.0, slot * 0.6), len(rows) - 1
         p.setFont(T.Fonts.role("caption"))
         for i, (_, v) in enumerate(rows):
             x = i * slot + (slot - bw) / 2
             if v:
-                h = max(3.0, v / most * self.PLOT)
+                h = max(3.0, v / most * self.plot)
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(T.ACCENT if i == last else T.CONTROL))
                 p.drawRoundedRect(QRectF(x, base - h, bw, h), 3, 3)
@@ -202,15 +213,12 @@ class StatsPage(QWidget):
         back = QWidget()
         back.setObjectName("page")
         self.scroll.setWidget(back)
-        side = QHBoxLayout(back)
-        side.setContentsMargins(0, 0, 0, 0)
-        self.body = QWidget()
-        self.body.setMaximumWidth(WIDE + 2 * T.MARGIN)
-        side.addWidget(self.body, 1000)
-        side.addStretch(1)
-        v = QVBoxLayout(self.body)
+        v = self.v = QVBoxLayout(back)
         v.setContentsMargins(T.MARGIN, T.MARGIN, T.MARGIN, T.MARGIN)
         v.setSpacing(T.S3)
+        bar = self.scroll.verticalScrollBar()  # it takes its room from the margin, so the cards stay put
+        bar.rangeChanged.connect(lambda _low, high: v.setContentsMargins(
+            T.MARGIN, T.MARGIN, T.MARGIN - (bar.sizeHint().width() if high else 0), T.MARGIN))
         self.head = PageHeader("STATS", " ")
         v.addWidget(self.head)
         v.addSpacing(T.S1)
@@ -218,7 +226,7 @@ class StatsPage(QWidget):
         self.grid = QGridLayout()
         self.grid.setSpacing(T.S3)
         self.t_kills = StatTile("Kills")
-        self.t_hs = StatTile("Lethal headshots")
+        self.t_hs = StatTile("Headshot kills")
         self.t_clips = StatTile("Clips captured", T.ACCENT)
         self.t_best = StatTile("Best combo")
         self.t_life = StatTile("Best life")
@@ -230,7 +238,11 @@ class StatsPage(QWidget):
                       self.t_keep, self.t_lib)
         self.columns = 0
         self._place(3)
-        v.addLayout(self.grid)
+        self.top = QHBoxLayout()
+        self.top.setSpacing(T.S3)
+        self.top.addLayout(self.grid, 5)
+        v.addLayout(self.top)
+        self.beside = False
 
         for title, attr, widget, none in (
                 ("Last 14 days", "chart", DayChart(), "Nothing in the last 14 days. Clips and kills show up here "
@@ -242,6 +254,8 @@ class StatsPage(QWidget):
             empty = label(none, "body", T.TEXT_2, wrap=True)
             cv.addWidget(empty)
             setattr(self, attr, widget)
+            cv.addStretch()
+            setattr(self, attr + "_card", frame)
             setattr(self, f"no_{attr}", empty)
             v.addWidget(frame)
         v.addStretch()
@@ -260,6 +274,21 @@ class StatsPage(QWidget):
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         self._place(2 if self.width() < TWO_COLUMNS else 3)
+        beside = self.width() >= BESIDE
+        if beside != self.beside:
+            self.beside = beside
+            (self.v if beside else self.top).removeWidget(self.bars_card)
+            if beside:
+                self.top.addWidget(self.bars_card, 2)
+            else:
+                self.v.insertWidget(self.v.count() - 1, self.bars_card)
+        self._fit_chart()
+
+    def _fit_chart(self) -> None:
+        """With the heroes out of the way, the chart gets the height that's left."""
+        above = self.head.sizeHint().height() + max(self.grid.sizeHint().height(), self.bars_card.sizeHint().height())
+        words = self.chart_card.sizeHint().height() - self.chart.height()
+        self.chart.use_height(self.height() - 2 * T.MARGIN - T.S1 - 3 * T.S3 - above - words if self.beside else 0)
 
     def showEvent(self, e) -> None:
         self.refresh()
@@ -268,7 +297,8 @@ class StatsPage(QWidget):
     def refresh(self) -> None:
         st = self.win.stats
         try:
-            since = date.fromisoformat(st.d["since"]).strftime("%b %d, %Y")
+            d = date.fromisoformat(st.d["since"])
+            since = f"{d:%b} {d.day}, {d.year}"
         except (TypeError, ValueError):
             since = st.d["since"]
         self.head.set_sub(f"Everything CLUTCH has seen since {since}")
@@ -314,3 +344,4 @@ class StatsPage(QWidget):
                               (self.bars, self.no_bars, bool(heroes))):
             w.setVisible(some)
             none.setVisible(not some)
+        self._fit_chart()

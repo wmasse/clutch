@@ -77,7 +77,21 @@ def test_figures_are_never_cut_and_tiles_reflow(page):
         assert page.columns == columns
         for t in page.tiles:
             assert t.num.height() >= t.num.fontMetrics().height() and t.num.width() >= t.num.sizeHint().width()
-    assert page.body.width() <= 1200 + 2 * T.MARGIN
+
+
+def test_a_wide_window_is_used(page):
+    for n, hero in enumerate(("Ana", "Genji", "Hanzo")):
+        page.win.stats.add("kills", hero, 5 + n)
+    page.refresh()
+    under = page.chart.height()
+    page.resize(1704, 1080)
+    QApplication.processEvents()
+    assert page.top.indexOf(page.bars_card) >= 0 and page.bars_card.y() < page.chart_card.y()
+    assert page.bars_card.geometry().right() == page.chart_card.geometry().right() == page.width() - T.MARGIN - 1
+    assert page.chart.height() > under and not page.scroll.verticalScrollBar().maximum()  # taller, and all in view
+    page.resize(900, 700)
+    QApplication.processEvents()
+    assert page.bars_card.y() > page.chart_card.y() and page.chart.height() == under
 
 
 def test_chart_tells_the_day(page):
