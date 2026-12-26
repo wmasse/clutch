@@ -28,10 +28,18 @@ def wiz(tmp_path, monkeypatch):
     monkeypatch.setattr(S, "CALIBRATION_PATH", tmp_path / "calibration.json")
     monkeypatch.setattr(Z, "TEMPLATES_DIR", tmp_path / "templates")
     saved = []
-    monkeypatch.setattr(Z, "save_settings", saved.append)
     w = QWidget()
     w.s, w.bridge, w.runner, w._quitting, w.applied = copy.deepcopy(S.DEFAULTS), Bridge(), None, False, []
-    w.raw_settings, w.apply_settings = lambda: copy.deepcopy(w.s), lambda: w.applied.append(1)
+    w.apply_settings, w.locked = lambda: w.applied.append(1), False
+
+    def save_raw(change):
+        if w.locked:
+            return False
+        raw = copy.deepcopy(w.s)
+        change(raw)
+        saved.append(raw)
+        return True
+    w.save_raw = save_raw
     z = Z.SetupWizard(w)
     z.saved = saved
     z.show()
@@ -92,6 +100,11 @@ def test_a_failure_is_not_shown_in_green(wiz):
 def test_finish_saves_the_password_and_nothing_else_changes(wiz):
     wiz._go(3)
     wiz.obs_pw.setText("not-a-real-one")
+    wiz.win.locked = True
+    wiz.next.click()
+    assert wiz.isVisible() and not wiz.saved and "Not saved yet" in wiz.obs_status.text()  # nothing you typed is lost
+    assert wiz.obs_pw.text() == "not-a-real-one"
+    wiz.win.locked = False
     wiz.next.click()
     want = copy.deepcopy(wiz.win.s)
     want["general"]["setup_done"], want["recorder"]["obs_password"] = True, "not-a-real-one"

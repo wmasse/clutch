@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdi
 from . import icons
 from . import theme as T
 from .controls import button, card, label, no_wheel
-from .settings import TEMPLATES_DIR, load_calibration, save_calibration, save_settings
+from .settings import TEMPLATES_DIR, load_calibration, save_calibration
 from .widgets import fill_hero_combo
 
 if TYPE_CHECKING:
@@ -365,10 +365,13 @@ class SetupWizard(QDialog):
         (self.obs_pw if last else self.next).setFocus()
 
     def _finish(self) -> None:
-        s = self.win.raw_settings()
-        s["general"]["setup_done"] = True
-        s["recorder"]["obs_password"] = self.obs_pw.text()
-        save_settings(s)
+        def change(raw: dict) -> None:
+            raw["general"]["setup_done"] = True
+            raw["recorder"]["obs_password"] = self.obs_pw.text()
+
+        if not self.win.save_raw(change):  # it has said why
+            _say(self.obs_status, "Not saved yet. Press Finish again in a moment.", T.WARN)
+            return
         self.accept()
 
     def done(self, r: int) -> None:  # noqa: D401 - Qt override, runs on Finish, Esc or close
