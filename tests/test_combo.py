@@ -107,3 +107,16 @@ def test_assists_keep_the_headshot_rule():
     assert play(headshots=False, need=2) == []
     assert len(play(headshots=True, need=2)) == 1
     assert len(play(headshots=False, need=0)) == 1
+
+
+def test_a_long_play_is_saved_before_obs_forgets_its_start():
+    from clipper.engine import longest_play
+    s = {"combo": {"max_combo_seconds": 30.0}, "recorder": {"backend": "obs", "replay_buffer_seconds": 30}}
+    assert longest_play(s) == 24.0
+    out = run([(t, "k") for t in range(1, 40, 4)], {**CFG, "min_kills": 2, "post_roll_seconds": 5.0,
+                                                    "max_combo_seconds": longest_play(s)})
+    assert out[0].start == 1 and out[0].end - out[0].start <= 24 and len(out) == 2  # the rest is a clip of its own
+    s["recorder"]["replay_buffer_seconds"] = 90
+    assert longest_play(s) == 30.0
+    s["recorder"] = {"backend": "hotkey", "replay_buffer_seconds": 30}
+    assert longest_play(s) == 30.0

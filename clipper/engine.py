@@ -44,6 +44,15 @@ class SetupError(Exception):
     pass
 
 
+def longest_play(settings: dict) -> float:
+    """How long a play may run before it's saved. OBS remembers a few seconds less than its replay length, so a longer
+    play would lose its first kill."""
+    longest, rec = settings["combo"]["max_combo_seconds"], settings.get("recorder", {})
+    if rec.get("backend") != "obs":
+        return longest
+    return min(longest, max(5.0, rec.get("replay_buffer_seconds", 30) - 6.0))
+
+
 def next_clip(combo: ComboTracker, extra: ProfileWatcher, hero: str, t: float) -> Optional[ClipRequest]:
     """A clip from the main rule, or from this hero's profile when the main rule didn't take the kills."""
     req = combo.tick(t)
@@ -93,7 +102,8 @@ class Engine:
         self.feed = KillFeed(DATA_DIR / "player_name.png", self.regions["killfeed"])
         self._name_warned = False
         self.rises = {w.name: RiseDetector(cf) for w in [self.hs] + [b[0] for b in self.bonus] if w}
-        self.combo = ComboTracker({**settings["combo"], "headshot_link_seconds": det["headshot_link_seconds"]})
+        self.combo = ComboTracker({**settings["combo"], "headshot_link_seconds": det["headshot_link_seconds"],
+                                   "max_combo_seconds": longest_play(settings)})
         self.env = EnvKillWatcher(DATA_DIR / "env_kill_samples") if settings.get("profiles", {}).get("env") else None
         self.extra = ProfileWatcher(settings)  # smaller plays that matter for some heroes
         self.hero_det = HeroDetector(DATA_DIR / "heroes", self.regions["hero"], det["hero_min_score"])
