@@ -990,12 +990,16 @@ class UploadDialog(QDialog):
 
     def _done(self, url: str) -> None:
         self.item.meta["youtube_url"] = url
+        path, noted = Path(self.item.path), ""
         try:
-            write_sidecar(self.item.path, self.item.meta)
+            if path.exists():  # moved while it was uploading: don't leave a details file with no clip
+                write_sidecar(path, {**store.details(path, {}), "youtube_url": url})  # the disk may be newer
+            else:
+                noted = "<br>The clip was moved meanwhile, so CLUTCH can't mark it as uploaded."
         except OSError:
-            pass
+            noted = "<br>CLUTCH couldn't save the link with the clip, so keep it somewhere."
         QApplication.clipboard().setText(url)
-        self.result.setText(f'Uploaded.  <a style="color:{T.ACCENT}" href="{url}">{url}</a>  (link copied)')
+        self.result.setText(f'Uploaded.  <a style="color:{T.ACCENT}" href="{url}">{url}</a>  (link copied){noted}')
         self.go.setText("Done")
         self.go.setEnabled(True)
         self.go.clicked.disconnect()

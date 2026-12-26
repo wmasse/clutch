@@ -6,14 +6,16 @@ from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
+from . import icons
 from . import theme as T
+from .controls import button, card, label, no_wheel
 from .settings import TEMPLATES_DIR, load_calibration, save_calibration, save_settings
-from .widgets import fill_hero_combo, lbl
+from .widgets import fill_hero_combo
 
 if TYPE_CHECKING:
     from .gui import MainWindow
@@ -25,22 +27,16 @@ def to_pixmap(bgr: np.ndarray) -> QPixmap:
     return QPixmap.fromImage(QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy())
 
 
-def para(text: str) -> QLabel:
-    w = QLabel(text)
-    w.setWordWrap(True)
+def para(text: str, color: str = "") -> QLabel:
+    w = label(text, "body", color, wrap=True)
     w.setTextFormat(Qt.RichText)
-    w.setStyleSheet(f"color:{T.TEXT}; font-size:14px; line-height:150%;")
     return w
 
 
 def steps_list(items: list[str]) -> QLabel:
-    html = "".join(f'<tr><td style="color:{T.ACCENT}; font-weight:700; padding:4px 12px 4px 0;">{i}</td>'
-                   f'<td style="padding:4px 0;">{t}</td></tr>' for i, t in enumerate(items, 1))
-    w = QLabel(f"<table>{html}</table>")
-    w.setTextFormat(Qt.RichText)
-    w.setWordWrap(True)
-    w.setStyleSheet("font-size:14px;")
-    return w
+    return para("<table>" + "".join(f'<tr><td style="color:{T.TEXT_2}; font-weight:600; padding:3px 12px 3px 0;">{i}</td>'
+                                    f'<td style="padding:3px 0;">{t}</td></tr>' for i, t in enumerate(items, 1))
+                + "</table>")
 
 
 class BoxPicker(QLabel):
@@ -49,9 +45,11 @@ class BoxPicker(QLabel):
 
     def __init__(self):
         super().__init__()
-        self.setMinimumSize(560, 240)
+        self.setMinimumSize(320, 170)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)  # a picture never stretches the page
         self.setAlignment(Qt.AlignCenter)
-        self.setStyleSheet(f"background:#000; border:1px solid {T.LINE}; border-radius:8px;")
+        self.setStyleSheet(f"background:{T.PANEL}; border:1px solid {T.LINE}; border-radius:{T.R_CARD}px;"
+                           f"color:{T.MUTED};")
         self.setCursor(Qt.CrossCursor)
         self.img: np.ndarray | None = None
         self.scale = 1.0
@@ -111,8 +109,57 @@ class BoxPicker(QLabel):
         return (x1, y1, x2, y2) if x2 - x1 >= 4 and y2 - y1 >= 4 else None
 
 
+class _Steps(QWidget):
+    """The four steps along the top: a tick for the ones that are done, orange for the one you're on."""
+
+    def __init__(self, names: list[str]):
+        super().__init__()
+        self.names, self.at, self.finished = names, 0, set()
+        self.setFixedHeight(28)
+
+    def show_step(self, at: int, finished: set[int]) -> None:
+        self.at, self.finished = at, set(finished)
+        self.setAccessibleName(f"Step {at + 1} of {len(self.names)}: {self.names[at]}")
+        self.update()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        strong = T.Fonts.role("strong")
+        fm, mid = QFontMetrics(strong), self.height() / 2
+        words = [22 + 8 + fm.horizontalAdvance(n) for n in self.names]
+        gap = (self.width() - sum(words) - 2) / max(1, len(words) - 1)
+        x = 1.0
+        for i, name in enumerate(self.names):
+            now, ok = i == self.at, i in self.finished
+            r = QRectF(x, mid - 11, 22, 22)
+            p.setPen(QPen(QColor(T.ACCENT if now else T.GOOD if ok else T.CONTROL), 1.5))
+            p.setBrush(QColor(T.ACCENT) if now else Qt.NoBrush)
+            p.drawEllipse(r)
+            if ok and not now:
+                pm = icons.pixmap("tick", T.GOOD, 12, self.devicePixelRatioF())
+                p.drawPixmap(QPoint(int(r.center().x() - 6), int(mid - 6)), pm)
+            else:
+                p.setFont(strong)
+                p.setPen(QColor(T.BG if now else T.MUTED))
+                p.drawText(r, Qt.AlignCenter, str(i + 1))
+            p.setFont(strong)
+            p.setPen(QColor(T.TEXT if now else T.TEXT_2 if ok else T.MUTED))
+            p.drawText(QRectF(x + 30, 0, words[i], self.height()), Qt.AlignLeft | Qt.AlignVCenter, name)
+            x += words[i]
+            if i < len(words) - 1:
+                p.setPen(QPen(QColor(T.LINE), 2))
+                p.drawLine(QPointF(x + 12, mid), QPointF(x + gap - 12, mid))
+            x += gap
+
+
+def _say(w: QLabel, text: str, color: str = T.TEXT_2) -> None:
+    w.setText(text)
+    w.setStyleSheet(f"color:{color};")
+
+
 class SetupWizard(QDialog):
-    TITLES = ["KILLS", "HEADSHOTS", "HEROES", "OBS"]
+    TITLES = ["Kill detection", "Headshots", "Heroes", "Recording with OBS"]
     taught = Signal(str, str)
     obs_result = Signal(bool, str)
 
@@ -120,27 +167,17 @@ class SetupWizard(QDialog):
         super().__init__(win)
         self.win = win
         self.setWindowTitle("CLUTCH Setup")
-        self.setMinimumSize(860, 640)
-        self.setStyleSheet(f"QDialog {{ background:{T.BG}; }}")
+        self.setMinimumSize(760, 560)
         self.kills_seen = 0
         self.snaps: list[tuple[np.ndarray, int]] = []
         self.changed_detection = False
+        self.passed: set[int] = set()  # steps you went through with Next, not Skip
 
         v = QVBoxLayout(self)
-        v.setContentsMargins(30, 24, 30, 22)
-        v.setSpacing(14)
-        self.crumbs = QHBoxLayout()
-        self.crumb_lbls = []
-        for i, t in enumerate(self.TITLES):
-            c = lbl(f"{i + 1}  {t}", font=T.Fonts.disp(15))
-            self.crumb_lbls.append(c)
-            self.crumbs.addWidget(c)
-            if i < len(self.TITLES) - 1:
-                line = QFrame()
-                line.setFixedHeight(2)
-                line.setStyleSheet(f"background:{T.LINE};")
-                self.crumbs.addWidget(line, 1)
-        v.addLayout(self.crumbs)
+        v.setContentsMargins(T.S5, T.S5, T.S5, T.S5)
+        v.setSpacing(T.S4)
+        self.steps = _Steps(self.TITLES)
+        v.addWidget(self.steps)
 
         self.pages = QStackedWidget()
         for build in (self._page_kills, self._page_headshots, self._page_heroes, self._page_obs):
@@ -148,20 +185,20 @@ class SetupWizard(QDialog):
         v.addWidget(self.pages, 1)
 
         nav = QHBoxLayout()
-        self.back = QPushButton("← Back")
-        self.back.setObjectName("ghost")
-        self.back.clicked.connect(lambda: self._go(-1))
-        self.skip = QPushButton("Skip this step")
-        self.skip.setObjectName("ghost")
-        self.skip.clicked.connect(lambda: self._go(1))
+        nav.setSpacing(T.S2)
+        self.back = button("Back", lambda: self._go(-1), icon="back")
+        self.skip = button("Skip this step", lambda: self._go(1), "quiet")
         self.next = T.SlantButton("Next", T.ACCENT)
-        self.next.setMinimumWidth(200)
-        self.next.clicked.connect(lambda: self._go(1))
+        self.next.setMinimumWidth(180)
+        self.next.clicked.connect(self._next)
         nav.addWidget(self.back)
         nav.addStretch()
         nav.addWidget(self.skip)
         nav.addWidget(self.next)
         v.addLayout(nav)
+        for b in self.findChildren(QPushButton):
+            b.setAutoDefault(False)  # Enter presses the one chosen in _go, whatever has the keyboard
+        no_wheel(self)
 
         self.win.bridge.event.connect(self._on_event)
         self.taught.connect(self._taught)
@@ -174,133 +211,144 @@ class SetupWizard(QDialog):
     def _page(self, title: str, sub: str) -> tuple[QWidget, QVBoxLayout]:
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(0, 8, 0, 0)
-        v.setSpacing(12)
-        v.addWidget(lbl(title, "h1"))
-        s = para(sub)
-        s.setStyleSheet(f"color:{T.MUTED}; font-size:14px;")
-        v.addWidget(s)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(T.S3)
+        v.addWidget(label(title.upper(), "title"))
+        v.addWidget(para(sub, T.TEXT_2))
         return w, v
 
     def _page_kills(self) -> QWidget:
-        w, v = self._page("KILL DETECTION",
+        w, v = self._page(self.TITLES[0],
                           "Nothing to set up here. CLUTCH watches for the <b>red banners</b> that pop up under "
-                          "your crosshair every time you get a kill. Let's make sure it can see them:")
+                          "your crosshair when you get a kill. Let's check that it can see them.")
         v.addWidget(steps_list([
-            "In Overwatch, set <b>Display Mode</b> to <b>Borderless Windowed</b> (Options → Video).",
+            "In Overwatch, set <b>Display Mode</b> to <b>Borderless Windowed</b> (Options, then Video).",
             "Go to the <b>Practice Range</b> and kill 2 or 3 bots.",
-            "Come back here: the counter below should go up.",
+            "Come back here. The number below should have gone up.",
         ]))
         row = QHBoxLayout()
-        col = QVBoxLayout()
-        self.kill_count = lbl("0", font=T.Fonts.disp(64))
-        self.kill_count.setStyleSheet(f"color:{T.ACCENT};")
-        col.addWidget(self.kill_count, 0, Qt.AlignCenter)
-        col.addWidget(lbl("KILLS SEEN", "h2"), 0, Qt.AlignCenter)
-        self.kill_status = lbl("Waiting for you to get a kill…", "muted")
-        self.kill_status.setWordWrap(True)
+        row.setSpacing(T.S3)
+        box, col = card(gap=0)
+        box.setFixedWidth(216)
+        col.addStretch()
+        self.kill_count = label("0", "hero_num")
+        self.kill_count.setAlignment(Qt.AlignCenter)
+        col.addWidget(self.kill_count)
+        words = label("Kills seen", "section")
+        words.setAlignment(Qt.AlignCenter)
+        col.addWidget(words)
+        col.addSpacing(T.S2)
+        self.kill_status = label("Waiting for you to get a kill…", "body", T.TEXT_2, wrap=True)
         self.kill_status.setAlignment(Qt.AlignCenter)
         col.addWidget(self.kill_status)
-        row.addLayout(col, 1)
-        self.kill_preview = QLabel("The last kill CLUTCH saw shows up here,\nwith a green box on each banner.")
+        col.addStretch()
+        row.addWidget(box)
+        self.kill_preview = QLabel("The last kill CLUTCH saw shows up here,\nwith a green box around each banner.")
         self.kill_preview.setAlignment(Qt.AlignCenter)
-        self.kill_preview.setMinimumSize(420, 230)
-        self.kill_preview.setStyleSheet(f"background:{T.PANEL}; border:1px solid {T.LINE}; border-radius:8px;"
-                                        f"color:{T.MUTED};")
-        row.addWidget(self.kill_preview, 2)
+        self.kill_preview.setMinimumSize(320, 170)
+        self.kill_preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)  # a picture never stretches the page
+        self.kill_preview.setStyleSheet(f"background:{T.PANEL}; border:1px solid {T.LINE};"
+                                        f"border-radius:{T.R_CARD}px; color:{T.MUTED};")
+        row.addWidget(self.kill_preview, 1)
         v.addLayout(row, 1)
         return w
 
     def _page_headshots(self) -> QWidget:
-        w, v = self._page("HEADSHOTS  (optional)",
-                          "Want your lethal headshots (headshots that kill) counted? CLUTCH needs to know what the little headshot icon in your "
-                          "<b>kill feed</b> (top-right) looks like. Get a headshot kill in the Practice Range "
-                          "(aim for a bot's head); a snapshot of your kill feed appears below.")
+        w, v = self._page(self.TITLES[1],
+                          "Optional. To count headshots that kill, CLUTCH needs to know what the small headshot icon in "
+                          "your <b>kill feed</b> (top right) looks like. Get a headshot kill in the Practice Range and a "
+                          "picture of your kill feed appears here. Then <b>drag a box around just the icon</b>.")
         row = QHBoxLayout()
+        row.setSpacing(T.S3)
         self.snap_list = QListWidget()
-        self.snap_list.setFixedWidth(200)
-        self.snap_list.setIconSize(QSize(180, 100))
+        self.snap_list.setFixedWidth(180)
+        self.snap_list.setIconSize(QSize(156, 88))
+        self.snap_list.setAccessibleName("Pictures of your kill feed")
+        self.snap_list.setStyleSheet(f"QListWidget {{ background:{T.PANEL}; border:1px solid {T.LINE};"
+                                     f"border-radius:{T.R_CARD}px; }}")
         self.snap_list.currentRowChanged.connect(self._pick_snap)
+        self.snap_list.hide()  # until there is one
         row.addWidget(self.snap_list)
-        right = QVBoxLayout()
-        right.addWidget(para("<b>Drag a box around just the headshot icon</b> in the picture:"))
         self.picker = BoxPicker()
-        self.picker.setText("Kill-feed snapshots appear here after you get a kill in game.")
-        self.picker.setStyleSheet(self.picker.styleSheet() + f" color:{T.MUTED};")
+        self.picker.setText("Pictures of your kill feed appear here\nafter you get a kill in the game.")
         self.picker.changed.connect(self._box_changed)
-        right.addWidget(self.picker, 1)
+        row.addWidget(self.picker, 1)
+        v.addLayout(row, 1)
         prow = QHBoxLayout()
-        prow.addWidget(lbl("You picked:", "muted"))
+        prow.setSpacing(T.S3)
         self.hs_preview = QLabel()
-        self.hs_preview.setFixedSize(96, 64)
+        self.hs_preview.setFixedSize(72, 48)
         self.hs_preview.setStyleSheet(f"background:{T.PANEL}; border:1px solid {T.LINE}; border-radius:6px;")
         self.hs_preview.setAlignment(Qt.AlignCenter)
         prow.addWidget(self.hs_preview)
-        prow.addStretch()
-        self.hs_save = T.SlantButton("Use this icon", T.GOOD)
+        self.hs_status = label("No icon picked yet.", "body", T.TEXT_2, wrap=True)
+        prow.addWidget(self.hs_status, 1)
+        self.hs_save = button("Use this icon", self._save_headshot)
         self.hs_save.setEnabled(False)
-        self.hs_save.clicked.connect(self._save_headshot)
         prow.addWidget(self.hs_save)
-        right.addLayout(prow)
-        self.hs_status = lbl("", "muted")
-        right.addWidget(self.hs_status)
-        row.addLayout(right, 1)
-        v.addLayout(row, 1)
+        v.addLayout(prow)
         return w
 
     def _page_heroes(self) -> QWidget:
-        w, v = self._page("HEROES",
-                          "So clips get filed by hero, CLUTCH learns each hero's <b>ability bar</b> "
-                          "(bottom-right of your screen) once. Do this for the heroes you play; you can add "
-                          "more any time: open a hero in the Library and press Teach.")
+        w, v = self._page(self.TITLES[2],
+                          "To file clips by hero, CLUTCH learns what each hero's <b>ability bar</b> (bottom right of "
+                          "your screen) looks like. Once per hero is enough. You can add more any time from the Library.")
         v.addWidget(steps_list([
-            "Pick the hero you're about to play below.",
-            "Press <b>Teach</b>, then switch to Overwatch within 5 seconds (in a match or the Practice Range).",
-            "Done. Repeat for your other heroes whenever you swap.",
+            "Pick the hero you're about to play.",
+            "Press <b>Teach</b>, then switch to Overwatch within 5 seconds, in a match or the Practice Range.",
+            "That's it. Do the same for your other heroes.",
         ]))
+        v.addSpacing(T.S2)
         row = QHBoxLayout()
+        row.setSpacing(T.S2)
         self.hero_pick = QComboBox()
-        self.hero_pick.setMinimumWidth(220)
+        self.hero_pick.setMinimumWidth(240)
         self.hero_pick.setMaxVisibleItems(18)
+        self.hero_pick.setAccessibleName("Hero")
         fill_hero_combo(self.hero_pick, self.win.s, first="Choose a hero…")
         row.addWidget(self.hero_pick)
-        self.teach = T.SlantButton("Teach", T.ACCENT)
-        self.teach.setMinimumWidth(180)
-        self.teach.clicked.connect(self._teach)
+        self.teach = button("Teach", self._teach)
+        self.teach.setMinimumWidth(170)
         row.addWidget(self.teach)
         row.addStretch()
         v.addLayout(row)
-        self.teach_status = lbl("", "muted")
+        self.teach_status = label("", "body", T.TEXT_2, wrap=True)
         v.addWidget(self.teach_status)
         v.addStretch()
         return w
 
     def _page_obs(self) -> QWidget:
-        w, v = self._page("OBS (does the actual recording)",
-                          "CLUTCH tells OBS to save the last ~30 seconds whenever you pop off. In OBS Studio:")
+        w, v = self._page(self.TITLES[3],
+                          "OBS Studio does the actual recording. CLUTCH tells it to save the last 30 seconds or so "
+                          "when something good happens. In OBS:")
         v.addWidget(steps_list([
-            "<b>Settings → Output → Replay Buffer</b>: tick <i>Enable Replay Buffer</i>, set it to 30 seconds.",
-            "<b>Tools → WebSocket Server Settings</b>: tick <i>Enable WebSocket server</i>. "
-            "Click <i>Show Connect Info</i> and copy the password.",
-            "Paste the password here and press Test.",
+            "<b>Settings, Output, Replay Buffer</b>: tick <b>Enable Replay Buffer</b> and set it to 30 seconds.",
+            "<b>Tools, WebSocket Server Settings</b>: tick <b>Enable WebSocket server</b>. "
+            "Press <b>Show Connect Info</b> and copy the password.",
+            "Paste the password here and press <b>Test</b>.",
         ]))
+        v.addSpacing(T.S2)
         row = QHBoxLayout()
+        row.setSpacing(T.S2)
         self.obs_pw = QLineEdit(self.win.s["recorder"]["obs_password"])
         self.obs_pw.setEchoMode(QLineEdit.Password)
         self.obs_pw.setPlaceholderText("OBS WebSocket password")
+        self.obs_pw.setAccessibleName("OBS WebSocket password")
         row.addWidget(self.obs_pw, 1)
-        test = T.SlantButton("Test", T.ACCENT_2, filled=False)
-        test.setMinimumWidth(150)
-        test.clicked.connect(self._test_obs)
-        row.addWidget(test)
+        self.test = button("Test", self._test_obs)
+        self.test.setMinimumWidth(110)
+        row.addWidget(self.test)
         v.addLayout(row)
-        self.obs_status = lbl("", "muted")
-        self.obs_status.setWordWrap(True)
+        self.obs_status = label("", "body", T.TEXT_2, wrap=True)
         v.addWidget(self.obs_status)
         v.addStretch()
         return w
 
     # ------------------------------------------------------------------ navigation
+    def _next(self) -> None:
+        self.passed.add(self.pages.currentIndex())
+        self._go(1)
+
     def _go(self, d: int) -> None:
         i = self.pages.currentIndex() + d
         if i >= self.pages.count():
@@ -308,12 +356,13 @@ class SetupWizard(QDialog):
             return
         i = max(0, i)
         self.pages.setCurrentIndex(i)
-        for j, c in enumerate(self.crumb_lbls):
-            c.setStyleSheet(f"color:{T.ACCENT if j == i else (T.TEXT if j < i else T.MUTED)};")
+        self.steps.show_step(i, self.passed)
         self.back.setEnabled(i > 0)
         last = i == self.pages.count() - 1
         self.next.setText("Finish" if last else "Next")
         self.skip.setVisible(not last)
+        (self.test if last else self.next).setDefault(True)  # Enter after pasting the password tests it
+        (self.obs_pw if last else self.next).setFocus()
 
     def _finish(self) -> None:
         s = self.win.raw_settings()
@@ -338,8 +387,8 @@ class SetupWizard(QDialog):
         if kind == "kill":
             self.kills_seen += 1
             self.kill_count.setText(str(self.kills_seen))
-            self.kill_status.setText("✔  It works! CLUTCH is seeing your kills." if self.kills_seen else "")
-            self.kill_status.setStyleSheet(f"color:{T.GOOD}; font-size:14px;")
+            self.kill_count.setStyleSheet(f"color:{T.GOOD};")
+            _say(self.kill_status, "It works. CLUTCH sees your kills.", T.GOOD)
         elif kind == "kill_preview":
             pm = to_pixmap(d["img"])
             self.kill_preview.setPixmap(pm.scaled(self.kill_preview.size(), Qt.KeepAspectRatio,
@@ -351,9 +400,10 @@ class SetupWizard(QDialog):
             self.snap_list.clear()
             for img, _ in self.snaps:
                 it = QListWidgetItem()
-                it.setIcon(to_pixmap(img).scaled(180, 100, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                it.setIcon(to_pixmap(img).scaled(156, 88, Qt.KeepAspectRatio, Qt.SmoothTransformation))
                 self.snap_list.addItem(it)
             self.snap_list.blockSignals(False)
+            self.snap_list.show()
             self.snap_list.setCurrentRow(0)
         elif kind == "state" and d["state"] == "waiting" and not self.kills_seen:
             self.kill_status.setText("Waiting for you to get a kill in Overwatch…")
@@ -367,6 +417,7 @@ class SetupWizard(QDialog):
     def _box_changed(self) -> None:
         b = self.picker.box()
         self.hs_save.setEnabled(b is not None)
+        _say(self.hs_status, "Is this just the headshot icon?" if b else "Drag a box around the headshot icon.")
         if b and self.picker.img is not None:
             x1, y1, x2, y2 = b
             pm = to_pixmap(np.ascontiguousarray(self.picker.img[y1:y2, x1:x2]))
@@ -386,13 +437,12 @@ class SetupWizard(QDialog):
         cal["screen_height"] = screen_h
         save_calibration(cal)
         self.changed_detection = True
-        self.hs_status.setText("✔  Saved. Lethal headshots will be counted from now on.")
-        self.hs_status.setStyleSheet(f"color:{T.GOOD};")
+        _say(self.hs_status, "Saved. Headshots that kill are counted from now on.", T.GOOD)
 
     # ------------------------------------------------------------------ heroes
     def _teach(self) -> None:
         if self.hero_pick.currentIndex() <= 0:
-            self.teach_status.setText("Pick a hero first.")
+            _say(self.teach_status, "Pick a hero first.", T.WARN)
             return
         self._count = 5
         self.teach.setEnabled(False)
@@ -400,7 +450,7 @@ class SetupWizard(QDialog):
 
     def _tick(self) -> None:
         if self._count > 0:
-            self.teach.setText(f"Switch to game… {self._count}")
+            self.teach.setText(f"Switch to the game… {self._count}")
             self._count -= 1
             QTimer.singleShot(1000, self._tick)
             return
@@ -418,15 +468,15 @@ class SetupWizard(QDialog):
         self.teach.setEnabled(True)
         self.teach.setText("Teach")
         if result.startswith("ERROR"):
-            self.teach_status.setText(f"Couldn't capture: {result[6:]}")
+            _say(self.teach_status, f"That didn't work: {result[6:]}", T.DANGER)
             return
         self.win.runner_reload_heroes()
-        self.teach_status.setText(f"✔  Learned {hero}. Pick another hero to teach, or press Next.")
-        self.teach_status.setStyleSheet(f"color:{T.GOOD};")
+        _say(self.teach_status, f"Learned {hero}. Pick another hero, or press Next.", T.GOOD)
 
     # ------------------------------------------------------------------ OBS
     def _test_obs(self) -> None:
-        self.obs_status.setText("Connecting…")
+        self.test.setEnabled(False)
+        _say(self.obs_status, "Connecting…")
         cfg = dict(self.win.s["recorder"], obs_password=self.obs_pw.text(), auto_start_replay_buffer=False)
 
         def work():
@@ -435,13 +485,13 @@ class SetupWizard(QDialog):
                 r = OBSRecorder(cfg)
                 on = r.cl.get_replay_buffer_status().output_active
                 r.close()
-                self.obs_result.emit(True, "✔  Connected to OBS. Replay buffer is "
-                                     + ("running." if on else "off: CLUTCH will start it for you."))
+                self.obs_result.emit(True, "Connected to OBS. The replay buffer is "
+                                     + ("running." if on else "off; CLUTCH starts it for you."))
             except Exception as e:  # noqa: BLE001
                 from .recorder import RecorderError, friendly_obs_error
                 self.obs_result.emit(False, str(e) if isinstance(e, RecorderError) else friendly_obs_error(e))
         threading.Thread(target=work, daemon=True).start()
 
     def _obs_done(self, ok: bool, msg: str) -> None:
-        self.obs_status.setText(msg)
-        self.obs_status.setStyleSheet(f"color:{T.GOOD if ok else T.DANGER};")
+        self.test.setEnabled(True)
+        _say(self.obs_status, msg, T.GOOD if ok else T.DANGER)

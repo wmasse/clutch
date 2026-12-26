@@ -255,6 +255,19 @@ def test_trim_row(app):
     assert row.label.text() == "Whole clip" and not row.clear_btn.isEnabled()
 
 
+def test_trim_length_is_never_chopped(app):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QHelpEvent
+    k = W._Kept()
+    k.say("Keeps 4.0 s (2.0 to 6.0)", "Keeps 4.0 s", "4.0 s")
+    fm = k.fontMetrics()
+    for words in k.ways:
+        k.resize(fm.horizontalAdvance(words) + 1, 20)
+        assert k.shown_text() == words
+    k.event(QHelpEvent(QEvent.ToolTip, QPoint(1, 1), QPoint(1, 1)))
+    assert k.toolTip() == "Keeps 4.0 s (2.0 to 6.0)"
+
+
 def test_space_and_enter_press_only_the_focused_button(app):
     page, hits = QWidget(), []
     v = W.QVBoxLayout(page)
@@ -336,3 +349,30 @@ def test_thumbnail_remembers_the_length(app, clip, tmp_path, monkeypatch):
     monkeypatch.setattr(W, "_make_thumb", lambda v: pytest.fail("opened the video again"))
     W.ThumbHub().request(clip, got.append)
     assert len(got) == 2 and abs(hub.length_of(clip) - 4) < 0.1
+
+
+# ------------------------------------------------------------------------------- upload window (nothing is uploaded)
+def test_after_an_upload_only_the_link_is_added(win, tmp_path, monkeypatch):
+    from clipper.recorder import read_sidecar, write_sidecar
+    monkeypatch.setattr(W.youtube, "connected_channel", lambda interactive=False: "Example")
+    monkeypatch.setattr(W.youtube, "upload", lambda *a, **k: pytest.fail("uploaded"))
+    p = tmp_path / "u.mp4"
+    p.write_bytes(b"x")
+    write_sidecar(p, {"kills": 3, "title": "New name"})
+    d = W.UploadDialog(ClipItem(p, {"kills": 3, "title": "Old name"}), win.s, win)
+    assert d.privacy.currentText() == "Private" and d.privacy.currentData() == "private"
+    d._done("https://example.com/v")
+    assert read_sidecar(p) == {"kills": 3, "title": "New name", "youtube_url": "https://example.com/v"}
+
+    def full(*_a):
+        raise OSError("disk full")
+    monkeypatch.setattr(W, "write_sidecar", full)
+    d = W.UploadDialog(ClipItem(p, {}), win.s, win)
+    d._done("https://example.com/w")
+    assert d.result.text().startswith("Uploaded.") and "couldn't save" in d.result.text()
+    assert QApplication.clipboard().text() == "https://example.com/w" and d.go.text() == "Done"
+    p.unlink()
+    p.with_suffix(".json").unlink()
+    d = W.UploadDialog(ClipItem(p, {}), win.s, win)
+    d._done("https://example.com/x")
+    assert "moved meanwhile" in d.result.text() and not p.with_suffix(".json").exists()
