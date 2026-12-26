@@ -53,6 +53,12 @@ def _check(out: Path, problems: list[str]) -> None:
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
     from . import editing, gui
+    from .detect import TAUGHT_HEADSHOT, TAUGHT_HEROES, HeroDetector, imread
+    from .heroes import all_heroes
+    unknown = {n for names in all_heroes().values() for n in names} - set(
+        HeroDetector(data / "heroes", [0, 0, 1, 1], defaults=TAUGHT_HEROES).prints)
+    if unknown or imread(TAUGHT_HEADSHOT) is None:
+        problems.append(f"The pictures that come with CLUTCH are missing: {', '.join(sorted(unknown)) or 'headshot'}")
     clip = out / "Saved" / "Hanzo" / "check.mp4"
     clip.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run([editing.ffmpeg_exe(), "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=3",

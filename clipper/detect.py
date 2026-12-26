@@ -5,6 +5,7 @@ import logging
 import subprocess
 import sys
 import time
+import unicodedata
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,9 @@ def _check(stop) -> None:
 
 
 ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets"
+# What CLUTCH knows before you teach it anything. Only read; a picture of your own in the data folder comes first.
+TAUGHT_HEROES = ASSETS / "taught" / "heroes"
+TAUGHT_HEADSHOT, TAUGHT_HEADSHOT_H = ASSETS / "taught" / "headshot.png", 1080  # and the screen height it's from
 
 
 def imread(path, flags=cv2.IMREAD_COLOR) -> Optional[np.ndarray]:
@@ -263,7 +267,8 @@ class HeroDetector:
     Only the icons are compared: the near-white ability tiles and the weapon. Everything around them
     is see-through, so comparing the whole corner mostly compares scenery (that's what made bright maps
     come out as Unknown). Abilities on cooldown turn dark, so any two matching icons are enough.
-    Snapshots live in data/heroes/<Hero>.png and are taught from the app ("Teach hero").
+    Snapshots live in data/heroes/<Hero>.png and are taught from the app ("Teach hero"). `defaults` is a folder
+    with the ones that come with CLUTCH: they stand in for heroes without a usable snapshot of your own.
     """
 
     W, H = 518, 130          # working size of the hero region (its size on a 1080p screen)
@@ -275,8 +280,9 @@ class HeroDetector:
     WEAK_MIN, WEAK_GAP = 0.66, 0.08      # a likely match: only counts when several frames agree
     STRONG, WEAK, NEEDED = 2, 1, 4       # points per frame, and points needed to name a hero
 
-    def __init__(self, folder: Path, region, min_score: float = 0.55):
+    def __init__(self, folder: Path, region, min_score: float = 0.55, defaults: Optional[Path] = None):
         self.folder = folder
+        self.defaults = defaults
         self.region = region
         self.min_score = min_score  # kept for old settings files; icon matching has its own limits
         self.prints: dict[str, list] = {}   # hero -> [(kind, x, y, template)]
@@ -331,9 +337,21 @@ class HeroDetector:
         return parts
 
     def reload(self) -> None:
-        from .heroes import all_heroes
         self.prints.clear()
         self.unusable = []
+        self._read_own()
+        for hero, p in default_heroes(self.defaults).items():
+            if hero in self.prints:
+                continue
+            img = imread(p, cv2.IMREAD_GRAYSCALE)
+            parts = self.icons(img) if img is not None else []
+            if parts:
+                self.prints[hero] = parts
+                if hero in self.unusable:
+                    self.unusable.remove(hero)
+
+    def _read_own(self) -> None:
+        from .heroes import all_heroes
         if not self.folder.exists():
             return
         fix_garbled_names(self.folder)
@@ -490,6 +508,16 @@ class HeroDetector:
         return self.verdict(votes)
 
 
+def default_heroes(folder: Optional[Path] = TAUGHT_HEROES) -> dict[str, Path]:
+    """hero -> the picture that comes with CLUTCH. Its files have plain names (Lucio.png), so that no unzip program
+    can garble them."""
+    from .heroes import all_heroes
+    if not folder:
+        return {}
+    files = ((n, folder / f"{ascii_name(n)}.png") for names in all_heroes().values() for n in names)
+    return {n: p for n, p in files if p.exists()}
+
+
 def fix_garbled_names(folder: Path) -> None:
     """Older builds saved 'Lúcio.png' as 'LÃºcio.png' (cv2 + Windows code page). Rename them back."""
     for p in folder.glob("*.png"):
@@ -508,6 +536,10 @@ def fix_garbled_names(folder: Path) -> None:
                     p.rename(dst)
             except OSError:
                 pass
+
+
+def ascii_name(s: str) -> str:
+    return unicodedata.normalize("NFKD", safe_name(s)).encode("ascii", "ignore").decode()
 
 
 def safe_name(s: str) -> str:

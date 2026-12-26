@@ -20,10 +20,12 @@ import numpy as np
 
 from . import ultkill
 from .combo import STREAK_GAP, ClipRequest, ComboTracker
-from .detect import HeroDetector, Interrupted, KillBarCounter, KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px
+from .detect import (TAUGHT_HEADSHOT, TAUGHT_HEADSHOT_H, TAUGHT_HEROES, HeroDetector, Interrupted, KillBarCounter,
+                     KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px)
 from .envkill import EnvKillWatcher
 from .hero_profiles import ProfileWatcher
 from .killfeed import KillFeed
+from .namefind import NameFinder
 from .recordcheck import RecordCheck
 from .sessions import SessionLog
 from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration
@@ -69,7 +71,7 @@ class Engine:
     """Feed it {region_name: crop} + screen size + time; it emits events and clip requests.
 
     Kills: Overwatch's red kill banners under the crosshair are counted by colour/shape, so
-    no calibration is needed. Headshots (optional) use a kill-feed icon taught in Setup.
+    no calibration is needed. Headshots use a kill-feed icon that comes with CLUTCH, or your own from Setup.
     The "elim" crop is BGR (colour matters); all other crops are grayscale.
     """
 
@@ -82,9 +84,15 @@ class Engine:
         base_h = int(cal.get("screen_height", 1080))
 
         self.bars = KillBarCounter(min_sat=det.get("kill_min_saturation", 110), region=self.regions["elim"])
+        # your name as it looks in the kill feed: with it, only your final blows count
+        self.feed = KillFeed(DATA_DIR / "player_name.png", self.regions["killfeed"])
+        self.finder = None if self.feed.ready else NameFinder(self.regions["killfeed"])
         hs_tpl = TEMPLATES_DIR / "headshot.png"
         self.hs = (TemplateWatcher("headshot", hs_tpl, self.regions["killfeed"], det["headshot_threshold"], base_h)
                    if hs_tpl.exists() else None)
+        if not self.hs and self.feed.ready:  # without your name, half of what it finds are teammates' headshots
+            self.hs = TemplateWatcher("headshot", TAUGHT_HEADSHOT, self.regions["killfeed"], det["headshot_threshold"],
+                                      TAUGHT_HEADSHOT_H)
         self.bonus: list[tuple[TemplateWatcher, dict, str]] = []
         for b in cal.get("bonus", []):
             try:
@@ -98,15 +106,13 @@ class Engine:
 
         cf = det["confirm_frames"]
         self.kills = KillTracker(cf)
-        # your name as it looks in the kill feed: with it, only your final blows count
-        self.feed = KillFeed(DATA_DIR / "player_name.png", self.regions["killfeed"])
         self._name_warned = False
         self.rises = {w.name: RiseDetector(cf) for w in [self.hs] + [b[0] for b in self.bonus] if w}
         self.combo = ComboTracker({**settings["combo"], "headshot_link_seconds": det["headshot_link_seconds"],
                                    "max_combo_seconds": longest_play(settings)})
         self.env = EnvKillWatcher(DATA_DIR / "env_kill_samples") if settings.get("profiles", {}).get("env") else None
         self.extra = ProfileWatcher(settings)  # smaller plays that matter for some heroes
-        self.hero_det = HeroDetector(DATA_DIR / "heroes", self.regions["hero"], det["hero_min_score"])
+        self.hero_det = HeroDetector(DATA_DIR / "heroes", self.regions["hero"], det["hero_min_score"], TAUGHT_HEROES)
         self.manual_hero = settings["heroes"].get("manual_hero", "")
         self.auto_hero: str = ""
         self._next_hero_check = 0.0
@@ -124,6 +130,10 @@ class Engine:
     @property
     def hero(self) -> str:
         return self.manual_hero or self.auto_hero or "Unknown"
+
+    def find_name(self) -> None:
+        """Look for your name again: you changed it."""
+        self.finder = NameFinder(self.regions["killfeed"])
 
     def _hero_since(self, t: float) -> float:
         """Last time the current hero was seen at all (even a single frame)."""
@@ -143,7 +153,7 @@ class Engine:
     def wanted_regions(self, t: float) -> dict[str, list]:
         """Which regions to grab this frame (the hero bar only when a hero check is due)."""
         want = {"elim": self.regions["elim"]}
-        if self.hs or self.feed.ready or (self._feed_snap_at is not None and t >= self._feed_snap_at):
+        if self.hs or self.feed.ready or self.finder or (self._feed_snap_at is not None and t >= self._feed_snap_at):
             want["killfeed"] = self.regions["killfeed"]
         for _, _, key in self.bonus:
             want[key] = self.regions[key]
@@ -162,6 +172,9 @@ class Engine:
         was_combo = self.combo.in_combo
         feed = crops.get("killfeed")
         gray = cv2.cvtColor(feed, cv2.COLOR_BGR2GRAY) if feed is not None and (self.hs or self.feed.ready) else None
+        if self.finder and feed is not None and self.finder.update(feed, screen_w, screen_h, elims, t):
+            picture, sure = self.finder.guess()
+            self.emit("name_guess", {"img": picture, "sure": sure})
         blows = []
         if self.feed.ready and gray is not None:
             blows = self.feed.update(self.feed.slots(gray, screen_w, screen_h), new_kills, t)
@@ -451,6 +464,14 @@ class LiveRunner:
 
     def reload_heroes(self) -> None:
         self._reload_heroes.set()
+
+    def find_name(self) -> None:
+        if self.engine:
+            self.engine.find_name()
+
+    def not_my_name(self, picture: np.ndarray) -> None:
+        if self.engine and self.engine.finder:
+            self.engine.finder.refuse(picture)
 
     # ---- threads --------------------------------------------------------
     def _save_all(self) -> None:

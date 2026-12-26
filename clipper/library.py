@@ -260,7 +260,7 @@ class HeroGrid(QWidget):
             QTimer.singleShot(0, self.build)  # after the resize settles
 
     def build(self) -> None:
-        from .detect import fix_garbled_names
+        from .detect import default_heroes, fix_garbled_names
         counts: dict[str, int] = {}
         for c in self.page.clips():
             counts[c.hero] = counts.get(c.hero, 0) + 1
@@ -268,7 +268,7 @@ class HeroGrid(QWidget):
         if hero_dir.exists():
             fix_garbled_names(hero_dir)
         self._built_cols = self._cols()
-        again = self.page.teach_again()
+        again, known = self.page.teach_again(), default_heroes()
         roles = all_heroes(self.win.s["heroes"].get("extra"))
         color = {n: ROLE_COLORS.get(role, T.MUTED) for role, names in roles.items() for n in names}
 
@@ -276,7 +276,7 @@ class HeroGrid(QWidget):
             out = []
             for n in names:
                 t = HeroTile(n, color.get(n, ROLE_COLORS["Other"]), counts.get(n, 0),
-                             (hero_dir / f"{safe_name(n)}.png").exists(), n in again)
+                             n in known or (hero_dir / f"{safe_name(n)}.png").exists(), n in again)
                 t.clicked.connect(lambda _=False, n=n: self.page.open_hero(n))
                 out.append(t)
             return out
@@ -334,8 +334,8 @@ class HeroGrid(QWidget):
         mh = self.win.s["heroes"].get("manual_hero")
         self.unlock.setVisible(bool(mh))
         self.mode.setText(f"Locked to {mh}: every new clip is tagged {mh}." if mh else
-                          "New clips are tagged by reading your ability bar. If a hero has no green tick, "
-                          "open them and press Teach.")
+                          "New clips are tagged by reading your ability bar. If a hero has no green tick, or "
+                          "is tagged wrong, open them and press Teach.")
 
     def _add_hero(self) -> None:
         name, ok = QInputDialog.getText(self, "Add hero", "Hero name:")
