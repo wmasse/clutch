@@ -7,7 +7,7 @@ import mss
 import numpy as np
 import pytest
 
-from clipper import detect, engine, recorder, settings, winutil
+from clipper import detect, engine, recorder, settings, store, winutil
 from clipper.combo import ClipRequest
 from clipper.recorder import read_sidecar, write_sidecar
 
@@ -54,6 +54,7 @@ class Screen:
 def live(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(engine, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(store, "THUMBS", tmp_path / "data" / "thumbs")
     monkeypatch.setattr(engine, "TEMPLATES_DIR", tmp_path / "data" / "templates")
     for k in ("opened", "closed", "looks", "broken"):
         setattr(Screen, k, 0)
@@ -252,8 +253,9 @@ def test_a_scan_does_not_hold_up_the_next_clip(unknown):
     until(lambda: unknown.saw("clip"), 2)
     unknown.go.set()
     until(lambda: len(unknown.saw("relabeled")) == 2)
-    assert read_sidecar(unknown.review / "a.mp4") == {"hero": "Mei", "kills": 3, "hero_scanned": engine.HERO_SCAN}
-    assert unknown.saw("relabeled")[0]["clips"][0]["hero"] == "Mei"
+    assert read_sidecar(unknown.review / "a.mp4") == {"hero": "Mei", "kills": 3}
+    c = unknown.saw("relabeled")[0]["clips"][0]
+    assert c["hero"] == "Mei" and c["path"] == c["old"]
 
 
 def test_no_scan_while_you_play(unknown):
@@ -291,6 +293,131 @@ def test_clip_moved_or_named_while_it_is_scanned(unknown):
     assert not unknown.saw("relabeled")
 
 
-def test_details_are_never_written_for_a_clip_that_is_gone(tmp_path):
-    clip = tmp_path / "gone.mp4"
-    assert not engine._name_clip(clip, "Mei") and not list(tmp_path.iterdir())
+def test_details_are_never_written_for_a_clip_that_is_gone(unknown):
+    s = store.ClipStore(unknown.r.s)
+    clip, before = s.review_dir / "gone.mp4", sorted(s.review_dir.iterdir())
+    assert not engine._nobody_there(clip) and s.file_hero(clip, "Mei") is None
+    assert sorted(s.review_dir.iterdir()) == before
+
+
+# ------------------------------------------------------------------ clips you kept before they were scanned
+def in_folder(s, name, **meta):
+    p = s.save_dir / "Unknown" / f"{name}.mp4"
+    p.parent.mkdir(exist_ok=True)
+    p.write_bytes(name.encode())
+    write_sidecar(p, {"hero": "Unknown", "kills": 3, **meta})
+    return p
+
+
+@pytest.fixture
+def kept(unknown):
+    """One such clip, and what the window does when a hero is found."""
+    unknown.store = s = store.ClipStore(unknown.r.s)
+    for p in unknown.review.iterdir():
+        p.unlink()
+    unknown.clip = in_folder(s, "mine", hero_unsure=True, title="mine", captured_at="2026-12-25T20:00:00", fav=True)
+    unknown.asked, unknown.free = [], True
+
+    def file_clip(path, hero):
+        unknown.asked.append((path, hero))
+        return s.file_hero(path, hero) if unknown.free else None
+    unknown.r.file_clip = file_clip
+    unknown.go.set()
+    return unknown
+
+
+def test_kept_before_the_scan_is_filed_under_its_hero(kept):
+    s = kept.store
+    old = in_folder(s, "from before there was a mark")
+    chosen = in_folder(s, "you said Unknown", hero_unsure=False)
+    kept.start()
+    until(lambda: kept.saw("relabeled"))
+    now = s.save_dir / "Mei" / "mine.mp4"
+    assert kept.saw("relabeled") == [{"count": 1, "clips": [{"path": str(now), "old": str(kept.clip), "hero": "Mei"}]}]
+    m = read_sidecar(now)
+    assert now.exists() and not kept.clip.exists() and not kept.clip.with_suffix(".json").exists()
+    assert (m["hero"], m["title"], m["captured_at"], m["fav"], m["hero_unsure"]) == (
+        "Mei", "mine", "2026-12-25T20:00:00", True, False)
+    assert old.exists() and chosen.exists() and kept.scans == ["mine.mp4"]
+
+
+def test_kept_while_it_is_being_scanned(unknown):
+    s = store.ClipStore(unknown.r.s)
+    unknown.r.file_clip = s.file_hero
+    for n in "ab":
+        write_sidecar(unknown.review / f"{n}.mp4", {"hero": "Unknown", "hero_unsure": True})
+    unknown.start()
+    until(lambda: unknown.scans)
+    for it in s.review_clips():
+        s.keep(it, it.hero, f"renamed {it.path.stem}")  # Alt+K
+    unknown.go.set()
+    until(lambda: len(unknown.saw("relabeled")) == 2, 10)
+    assert sorted(p.name for p in (s.save_dir / "Mei").glob("*.mp4")) == ["renamed a.mp4", "renamed b.mp4"]
+    assert not list((s.save_dir / "Unknown").iterdir())
+
+
+def test_a_clip_in_use_waits_and_is_scanned_once(kept, monkeypatch):
+    monkeypatch.setattr(engine.LiveRunner, "LATER", 0.05)
+    kept.free = False
+    kept.start()
+    until(lambda: len(kept.asked) > 3)
+    assert kept.clip.exists() and kept.scans == ["mine.mp4"] and not kept.saw("relabeled")
+    kept.free = True
+    with open(kept.clip, "rb"):  # another program has it
+        seen = len(kept.asked)
+        until(lambda: len(kept.asked) > seen + 2)
+        assert kept.clip.exists() and read_sidecar(kept.clip)["hero"] == "Unknown"
+    until(lambda: kept.saw("relabeled"))
+    assert kept.scans == ["mine.mp4"]
+
+
+def test_kept_clips_stay_without_a_window(kept):
+    kept.r.file_clip = None
+    kept.start()
+    time.sleep(0.4)
+    assert kept.clip.exists() and not kept.scans
+
+
+def test_nothing_found_is_remembered(kept, monkeypatch):
+    monkeypatch.setattr(detect.HeroDetector, "identify_clip",
+                        lambda self, video, samples=14, stop=None: kept.scans.append(video.name))
+    kept.start()
+    until(lambda: read_sidecar(kept.clip).get("hero_scanned") == engine.HERO_SCAN)
+    kept.r._scan.set()  # as at the next start
+    time.sleep(0.3)
+    assert kept.scans == ["mine.mp4"] and not kept.asked and kept.clip.exists()
+
+
+def test_the_mark_follows_the_clip(kept, tmp_path):
+    """Renaming, trimming, deleting and undoing keep it; picking any hero, Unknown too, ends it for good."""
+    s = kept.store
+    it = lambda p: store.ClipItem(p, read_sidecar(p))
+    p = s.rename(it(kept.clip), "other name")
+    p = s.restore(s.discard(it(p)))
+    short = tmp_path / "short.mp4"
+    short.write_bytes(b"short")
+    p = s.swap_in_trim(p, short, 30, 10, 20)
+    assert s.unsure(it(p)) and p.parent.name == "Unknown"
+    stale = it(p)
+    p = s.retag(stale, "Unknown")
+    assert not s.unsure(it(p)) and s.file_hero(p, "Mei") is None and p.exists()
+    p = s.rename(stale, "once more")  # an older copy of the details doesn't bring it back
+    assert not s.unsure(it(p))
+    q = in_folder(s, "second", hero_unsure=True)
+    q = s.retag(it(s.retag(it(q), "Ana")), "Unknown")  # changed your mind
+    assert q.parent.name == "Unknown" and not s.unsure(it(q))
+
+
+def test_kept_just_after_the_scan_named_it(kept):
+    """The page or the key still thought it was Unknown."""
+    p = kept.store.review_dir / "late.mp4"
+    p.write_bytes(b"v")
+    write_sidecar(p, {"hero": "Unknown", "hero_unsure": True})
+    stale = store.ClipItem(p, read_sidecar(p))
+    assert kept.store.file_hero(p, "Mei") == p
+    assert kept.store.keep(stale, "Unknown").parent.name == "Mei"
+
+
+@pytest.mark.parametrize("hero, unsure", [("Unknown", True), ("Ana", None)])
+def test_new_clips_say_if_nobody_knew(hero, unsure):
+    assert recorder._who(hero) == ({"hero": hero, "hero_unsure": True} if unsure else {"hero": hero})

@@ -1355,7 +1355,7 @@ class ClipPage(QWidget):
 
     def retag(self, *_a) -> None:
         it, hero = self.current(), self.hero.currentText()
-        if it and hero != it.hero:
+        if it and (hero != it.hero or self.win.store.unsure(it)):  # Unknown on purpose is a choice too
             self._change(lambda: self.win.store.retag(it, hero), "Couldn't change hero")
 
     def do_trim(self) -> None:
@@ -1461,7 +1461,7 @@ class ClipPage(QWidget):
             # Space presses the button you've tabbed to, and only that. An open list keeps every key.
             if e.key() == Qt.Key_Space or (box and box.view().isVisible()):
                 e.accept()
-                return True
+                return e.key() not in (Qt.Key_Return, Qt.Key_Enter)  # the list only chooses if it sees this too
         if obj is self.player.video and e.type() == QEvent.MouseButtonDblClick:
             self.toggle_fullscreen()
             return True

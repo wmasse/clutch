@@ -250,3 +250,16 @@ def test_small_even_with_thousands_of_clips(env):
     for i in range(300):
         clip(env.store.save_dir / "Ana" / f"2026-12-24_{i:06}_Quad.mp4", **meta, n=i)
     assert B.make(env.s).stat().st_size < 60_000
+
+
+def test_who_it_is_stays_settled_after_a_restore(env):
+    """The mark for the hero scan comes back with lost details, but not over a hero you've settled since."""
+    p = clip(env.store.save_dir / "Unknown" / "u.mp4", hero="Unknown", hero_unsure=True)
+    item = lambda: store.ClipItem(p, read_sidecar(p))
+    path = B.make(env.s)
+    p.with_suffix(".json").unlink()
+    B.restore(path, S.load_settings())
+    assert env.store.unsure(item())
+    env.store.retag(item(), "Unknown")
+    B.restore(path, S.load_settings())
+    assert not env.store.unsure(item())

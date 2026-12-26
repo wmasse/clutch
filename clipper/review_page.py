@@ -145,6 +145,8 @@ class ReviewPage(QWidget):
         self.hero.setToolTip("Who you were playing (H)")
         self.hero.setMinimumWidth(170)
         self.hero.setMaxVisibleItems(18)
+        self.hero.activated.connect(self._hero_picked)
+        self._chosen = False  # you picked the hero yourself, Unknown included
         edit.addWidget(self.hero)
         self.rename = QLineEdit()
         self.rename.setAccessibleName("Name")
@@ -264,7 +266,7 @@ class ReviewPage(QWidget):
             self.list.set_current_row(row, emit=False)
             it = self.items[row]
             if it.hero != cur.hero:  # found out who you were playing meanwhile
-                if self.hero.currentText() == cur.hero:
+                if self.hero.currentText() == cur.hero and not self._chosen:
                     self._set_hero(it.hero)
             self._describe(it)
             self.load_current()
@@ -276,6 +278,9 @@ class ReviewPage(QWidget):
     def current(self) -> ClipItem | None:
         r = self.list.current_row()
         return self.items[r] if 0 <= r < len(self.items) else None
+
+    def _hero_picked(self, *_a) -> None:
+        self._chosen = True
 
     def _set_hero(self, hero: str) -> None:
         if self.hero.findText(hero) < 0:  # or keeping the clip would file it under Unknown
@@ -308,6 +313,7 @@ class ReviewPage(QWidget):
         self._describe(it)
         fill_hero_combo(self.hero, self.win.s)
         self._set_hero(it.hero)
+        self._chosen = False
         self.rename.clear()
         self._loaded = self._draft = None
         self.load_current()
@@ -367,7 +373,7 @@ class ReviewPage(QWidget):
                     open_ and e.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End, Qt.Key_Return, Qt.Key_Enter,
                                           Qt.Key_Escape, Qt.Key_Delete, Qt.Key_Left, Qt.Key_Right)):
                 e.accept()
-                return True
+                return e.key() not in (Qt.Key_Return, Qt.Key_Enter)  # the list only chooses if it sees this too
         return super().eventFilter(obj, e)
 
     def escape(self) -> None:
@@ -492,7 +498,8 @@ class ReviewPage(QWidget):
         row = self.list.current_row()
         a, b = self.player.trim_seconds()
         duration = self.player.player.duration() / 1000
-        hero, name = self.hero.currentText(), self.rename.text()  # now: new clips may arrive while it trims
+        # now: new clips may arrive while it trims
+        hero, name, chosen = self.hero.currentText(), self.rename.text(), self._chosen
         trimmed = None
         self.unload()
         if b is not None or a > 0:
@@ -507,7 +514,7 @@ class ReviewPage(QWidget):
                 QMessageBox.warning(self, "Couldn't trim clip", f"{e}\n\nThe clip is still in Review, untouched.")
                 return None
         try:
-            dst = _retry(lambda: self.win.store.keep(it, hero, name))
+            dst = _retry(lambda: self.win.store.keep(it, hero, name, chosen))
             self.win.stats.add("kept")
             if trimmed:
                 dst = self.win.store.swap_in_trim(dst, trimmed, duration, a, b if b is not None else duration)

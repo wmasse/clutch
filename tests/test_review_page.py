@@ -220,3 +220,30 @@ def test_every_shortcut_is_a_key_qt_knows(win):  # noqa: F811
     from PySide6.QtGui import QShortcut
     keys = win.findChildren(QShortcut)
     assert len(keys) > 30 and all(k.key().toString() for k in keys)
+
+
+def test_escape_leaves_the_hero_list_as_it_was(page, win):  # noqa: F811
+    was = page.hero.currentText()
+    key(Qt.Key_H)
+    for k in (Qt.Key_End, Qt.Key_Escape):
+        QTest.keyClick(page.hero.view(), k)
+    QTest.qWait(20)
+    assert page.hero.currentText() == was and not page.hero.view().isVisible() and not page._chosen
+    assert len(page.items) == 2
+
+
+@pytest.mark.parametrize("pick", [True, False])
+def test_unknown_on_purpose_and_unknown_because_nobody_knew(page, win, pick):  # noqa: F811
+    it = page.current()
+    it.path.with_suffix(".json").write_text(json.dumps({"hero": "Unknown", "hero_unsure": True}))
+    page.refresh()
+    if pick:
+        key(Qt.Key_H)
+        for k in (Qt.Key_Home, Qt.Key_Return):  # Unknown, from the list
+            QTest.keyClick(page.hero.view(), k)
+        QApplication.processEvents()
+        assert page.hero.currentText() == "Unknown" and not page.hero.view().isVisible()
+    page.list.setFocus()
+    key(Qt.Key_K)
+    (c,) = win.store.saved_clips()
+    assert c.hero == "Unknown" and win.store.unsure(c) is not pick

@@ -219,6 +219,12 @@ def _shared(path: Path) -> bool:
     return any(x != path.suffix.lower() and path.with_suffix(x).exists() for x in VIDEO_EXT)
 
 
+def hero_known(meta: dict) -> dict:
+    """The hero is settled: found, or chosen by you, Unknown included. Says so instead of leaving it out, or an
+    older copy of the details (in memory, in a backup) would bring the mark back."""
+    return {**meta, "hero_unsure": False} if meta.get("hero_unsure") else meta
+
+
 def _relocate(src: Path, dst: Path, meta: dict, anyway: bool = False) -> None:
     """Move a clip and its details. The details go first, so whenever this is interrupted they're next to the
     video. `anyway`: with no room for new details, move the clip with the ones it has. Details that are another
@@ -316,18 +322,51 @@ class ClipStore:
                 it.meta.setdefault("hero", it.path.parent.name)
         return items
 
-    def keep(self, item: ClipItem, hero: str, title: str = "") -> Path:
+    # ---- whose clip it is ------------------------------------------------
+    def unsure(self, item: ClipItem) -> bool:
+        """May the hero scan name this clip? Not if you've said who it is. Clips from before there was a mark for
+        that count as unsure in Review, but in the Library they stay as they are."""
+        return item.hero == "Unknown" and bool(item.meta.get("hero_unsure", item.path.parent == self.review_dir))
+
+    def unsure_clips(self, kept: bool) -> list[ClipItem]:
+        """Clips in Review, and with `kept` in the Library too, whose hero nobody knows yet."""
+        clips = self.review_clips() + (self._items(_videos(self.save_dir / "Unknown")) if kept else [])
+        return [c for c in clips if self.unsure(c)]
+
+    def file_hero(self, path: Path, hero: str) -> Optional[Path]:
+        """The hero scan found out who it is: name a clip in Review, or move one you kept to its hero's folder.
+        Returns where it is now; None if it's gone, or you've settled its hero meanwhile."""
+        try:
+            with open(path, "rb"):  # Windows doesn't let it be moved meanwhile
+                item = ClipItem(path, details(path, {}))
+                if not self.unsure(item):
+                    return None
+                if path.parent == self.review_dir:
+                    write_json(path.with_suffix(".json"), hero_known({**item.meta, "hero": hero}))
+                    return path
+            return self.keep(item, hero, item.meta.get("title", ""))
+        except FileNotFoundError:
+            if path.exists():
+                raise
+            self._free(path)  # its drive may have gone just now
+            return None
+
+    def keep(self, item: ClipItem, hero: str, title: str = "", chosen: bool = False) -> Path:
+        """`chosen`: you picked this hero yourself. Any hero but Unknown settles it anyway."""
         self._free(item.path)
-        hero = hero or "Unknown"
+        old = details(item.path, item.meta)
+        if (hero or "Unknown") == "Unknown" and not chosen:
+            hero = old.get("hero") or "Unknown"  # the hero scan may have found out just now
+        chosen = chosen or hero != "Unknown"
         folder = self.save_dir / fit_name(safe_name(hero), self.save_dir)
         folder.mkdir(parents=True, exist_ok=True)
         stem = safe_name(title) if title.strip() else item.path.stem
         dst = free_path(folder, stem, item.path.suffix, item.path)
-        meta = {**details(item.path, item.meta), "hero": hero,
+        meta = {**old, "hero": hero,
                 "kept_at": datetime.now().isoformat(timespec="seconds")}
         if title.strip():
             meta["title"] = title.strip()
-        _relocate(item.path, dst, meta)
+        _relocate(item.path, dst, hero_known(meta) if chosen else meta)
         return dst
 
     def swap_in_trim(self, kept: Path, trimmed: Path, full_dur: float, start: float, end: float) -> Path:
@@ -373,8 +412,11 @@ class ClipStore:
     def retag(self, item: ClipItem, hero: str) -> Path:
         """Move an already-saved clip to another hero folder."""
         if hero == item.hero:
+            if self.unsure(item):  # you say it's Unknown
+                self._free(item.path)
+                write_json(item.path.with_suffix(".json"), hero_known(details(item.path, item.meta)))
             return item.path
-        return self.keep(item, hero, item.meta.get("title", ""))
+        return self.keep(item, hero, item.meta.get("title", ""), chosen=True)
 
     # ---- deleting, and getting clips back --------------------------------
     def _bin(self, item: ClipItem, reason: str) -> ClipItem:

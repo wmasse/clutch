@@ -335,9 +335,9 @@ def _low_priority() -> None:
         k.SetThreadPriority(k.GetCurrentThread(), -2)
 
 
-def _name_clip(path: Path, hero: str) -> bool:
-    """Write down what the hero scan found ("" = nothing). False if the clip was moved, kept or deleted meanwhile,
-    or has a hero by now: then nothing is written."""
+def _nobody_there(path: Path) -> bool:
+    """The hero scan found nothing: write that down, so the clip isn't scanned at every start. False if it was
+    moved, deleted or named meanwhile: then nothing is written."""
     from .recorder import write_sidecar
     from .store import details
     try:
@@ -345,7 +345,7 @@ def _name_clip(path: Path, hero: str) -> bool:
             meta = details(path, {})
             if meta.get("hero", "Unknown") != "Unknown":
                 return False
-            write_sidecar(path, {**meta, "hero": hero or "Unknown", "hero_scanned": HERO_SCAN})
+            write_sidecar(path, {**meta, "hero": "Unknown", "hero_scanned": HERO_SCAN})
             return True
     except FileNotFoundError:
         return False
@@ -361,7 +361,10 @@ class LiveRunner:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._saver: Optional[threading.Thread] = None
-        self._scan = threading.Event()  # a clip in Review has no hero yet
+        self._scan = threading.Event()  # a clip has no hero yet
+        # Set by the window: give a clip its hero with ClipStore.file_hero, unless it's in use. Returns where the
+        # clip is now, or None to try again later. Without a window, clips you kept are left alone.
+        self.file_clip: Optional[Callable[[Path, str], Optional[Path]]] = None
         self._saves: "queue.Queue[Optional[ClipRequest]]" = queue.Queue()
         self.engine: Optional[Engine] = None
         self.recorder = None
@@ -492,6 +495,7 @@ class LiveRunner:
 
     # ---- naming the hero afterwards --------------------------------------
     SCAN_WAIT = 5.0  # seconds between looks at whether you're still playing; only while a clip has no hero
+    LATER = 30.0     # until a clip that was in use is tried again
 
     def _scan_worker(self) -> None:
         """The live scan didn't always know the hero: look at those clips themselves. That takes seconds for each,
@@ -499,15 +503,16 @@ class LiveRunner:
         _low_priority()
         self._scan.set()  # clips an earlier version, or an evening that ended early, left as Unknown
         failed: set[Path] = set()
+        found: dict[Path, str] = {}  # clips that are in use: the hero they get as soon as they aren't
         while True:
-            self._scan.wait()
+            self._scan.wait(self.LATER if found else None)
             while not self._stop.is_set() and self._playing():
                 self._stop.wait(self.SCAN_WAIT)
             if self._stop.is_set():
                 return
             self._scan.clear()
             try:
-                self._name_heroes(failed)
+                self._name_heroes(failed, found)
             except Interrupted:  # you're playing again, or CLUTCH closes
                 self._scan.set()
             except Exception:  # noqa: BLE001 - the clips are fine without
@@ -520,27 +525,43 @@ class LiveRunner:
     def _busy(self) -> bool:
         return self._stop.is_set() or self._playing()
 
-    def _name_heroes(self, failed: set) -> None:
-        """Once per clip in Review. Raises Interrupted when there's something better to do."""
+    def _name_heroes(self, failed: set, found: dict) -> None:
+        """Once per clip: those in Review, and those you kept before they had been looked at. Raises Interrupted
+        when there's something better to do."""
         from .store import ClipStore
         if not self.engine or not self.engine.hero_det.prints:
             return
-        for it in ClipStore(self.s).review_clips():
-            if it.hero != "Unknown" or it.meta.get("hero_scanned") == HERO_SCAN or it.path in failed:
-                continue
+        store = ClipStore(self.s)
+        todo = [it.path for it in store.unsure_clips(kept=self.file_clip is not None)
+                if it.meta.get("hero_scanned") != HERO_SCAN and it.path not in failed]
+        for path in set(found) - set(todo):
+            del found[path]
+        for path in todo:
             if self._busy():
                 raise Interrupted()
             try:
-                hero = self.engine.hero_det.identify_clip(it.path, stop=self._busy) or ""
-                named = _name_clip(it.path, hero)
+                hero = found.get(path) or self.engine.hero_det.identify_clip(path, stop=self._busy)
+                if not hero:
+                    if not _nobody_there(path):
+                        self._scan.set()  # you kept or renamed it meanwhile: look where it is now
+                    continue
+                found[path] = hero
+                now = (self.file_clip or store.file_hero)(path, hero)
             except Interrupted:
                 raise
-            except Exception as e:  # noqa: BLE001
-                log.warning("hero scan of %s: %s", it.path.name, e)
-                failed.add(it.path)  # not again until CLUTCH restarts
+            except OSError as e:  # another program has it: later
+                log.info("%s can't get its hero yet: %s", path.name, e)
                 continue
-            if named and hero:
-                self.emit("relabeled", {"count": 1, "clips": [{"path": str(it.path), "hero": hero}]})
+            except Exception as e:  # noqa: BLE001
+                log.warning("hero scan of %s: %s", path.name, e)
+                failed.add(path)  # not again until CLUTCH restarts
+                found.pop(path, None)
+                continue
+            if now:
+                del found[path]
+                self.emit("relabeled", {"count": 1, "clips": [{"path": str(now), "old": str(path), "hero": hero}]})
+            elif not path.exists():
+                self._scan.set()
 
     def _obs_autolaunch(self) -> bool:
         rc = self.s["recorder"]

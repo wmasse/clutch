@@ -64,6 +64,11 @@ def _move_with_retry(src: Path, dst: Path, tries: int = 20) -> Path:
     raise RecorderError(f"The clip couldn't be moved to {dst.parent}: {why}. It's safe in {src}")
 
 
+def _who(hero: str) -> dict:
+    """hero_unsure: nobody has said who it is, so the hero scan may still file the clip under its hero."""
+    return {"hero": hero} if hero and hero != "Unknown" else {"hero": "Unknown", "hero_unsure": True}
+
+
 def _markers(req: ClipRequest, saved_at: float) -> list[dict]:
     return [{"t_from_end": round(t - saved_at, 3), "hs": bool(hs)} for t, hs in getattr(req, "marks", [])]
 
@@ -437,7 +442,7 @@ class OBSRecorder:
         review = Path(self.cfg["review_dir"])
         dst = review / (format_name(self.cfg["filename"], req, hero, now) + path.suffix)
         final = _move_with_retry(path, dst)
-        meta = {**req.to_dict(), "hero": hero or "Unknown", "markers": _markers(req, saved_at),
+        meta = {**req.to_dict(), **_who(hero), "markers": _markers(req, saved_at),
                 "captured_at": now.isoformat(timespec="seconds")}
         _describe_clip(final, {**meta, **_about(final, self.split_audio)})
         return final
@@ -495,7 +500,7 @@ class HotkeyRecorder:
                 now = datetime.now()
                 dst = Path(self.cfg["review_dir"]) / (format_name(self.cfg["filename"], req, hero, now) + src.suffix)
                 final = _move_with_retry(src, dst)
-                _describe_clip(final, {**req.to_dict(), "hero": hero or "Unknown", "markers": _markers(req, saved_at),
+                _describe_clip(final, {**req.to_dict(), **_who(hero), "markers": _markers(req, saved_at),
                                        "captured_at": now.isoformat(timespec="seconds"), **_about(final)})
                 return final
             time.sleep(0.5)

@@ -643,3 +643,25 @@ def test_filtering_300_clips_is_quick(lib, win):
         best = min(best, time.perf_counter() - t)
         print(text, round((time.perf_counter() - t) * 1000, 1), "ms")
     assert best < 0.05
+
+
+def test_unknown_on_purpose_from_the_hero_list(win):
+    """Choosing Unknown for a clip nobody could name is a choice: the hero scan leaves it there."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    lib = win.library
+    add(win, "who", "Unknown", hero_unsure=True)
+    lib.reload()
+    lib.grid.show_hero("Unknown")
+    lib.grid.watch(0)
+    page = lib.clip
+    assert win.store.unsure(page.current())
+    page.hero.setFocus()
+    page.hero.showPopup()
+    view = page.hero.view()
+    QTest.keyClick(view, Qt.Key_Home)
+    QTest.keyClick(view, Qt.Key_Return)
+    QApplication.processEvents()
+    it = page.current()
+    assert it.hero == "Unknown" and it.path.exists() and not win.store.unsure(it)
+    assert not win.store.unsure(store.ClipItem(it.path, read_sidecar(it.path)))
