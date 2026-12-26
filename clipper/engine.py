@@ -24,6 +24,7 @@ from .envkill import EnvKillWatcher
 from .hero_profiles import ProfileWatcher
 from .killfeed import KillFeed
 from .recordcheck import RecordCheck
+from .sessions import Cutter, SessionLog
 from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration
 
 cv2.setNumThreads(1)  # no big OpenCV thread pool: we only match a few small crops
@@ -39,6 +40,18 @@ HERO_SCAN = 3  # bump when hero detection improves, so Unknown review clips get 
 
 class SetupError(Exception):
     pass
+
+
+def next_clip(combo: ComboTracker, extra: ProfileWatcher, hero: str, t: float) -> Optional[ClipRequest]:
+    """A clip from the main rule, or from this hero's profile when the main rule didn't take the kills."""
+    req = combo.tick(t)
+    hit = extra.tick(t, hero, combo.in_combo or req is not None)
+    if req or not hit or not hit.reason:
+        return req
+    return ClipRequest(start=hit.start, end=hit.end, kills=len(hit.kills),
+                       headshots=sum(k.headshot for k in hit.kills), score=combo._score(hit.kills, []),
+                       marks=[(k.t, k.headshot) for k in hit.kills], reason=hit.reason,
+                       env_kills=sum(k.env for k in hit.kills), ult_kills=sum(k.ult for k in hit.kills))
 
 
 class Engine:
@@ -93,6 +106,7 @@ class Engine:
         self.stats = {"kills": 0, "headshots": 0, "clips": 0}
         # Setup wizard: when on, send a preview of each detected kill + a kill-feed snapshot
         self.snapshots = False
+        self.session: Optional[SessionLog] = None  # notes your plays while a full recording runs
         self._feed_snap_at: Optional[float] = None
 
     @property
@@ -155,6 +169,8 @@ class Engine:
         for i in range(new_kills):
             kill = self.combo.add_kill(t)
             self.extra.add_kill(kill)
+            if self.session:
+                self.session.kill(t, kill, self.hero)
             self._streak_blows += 1
             self.life_kills += 1
             log.info("final blow (%s)%s", self.hero,
@@ -206,6 +222,8 @@ class Engine:
             if self.feed.death(t):
                 log.info("you died, %d final blows this life", self.life_kills)
                 self.emit("death", {"t": t, "kills": self.life_kills})
+                if self.session:
+                    self.session.death(t)
                 self.life_kills = 0
 
         for w, b, key in self.bonus:
@@ -228,6 +246,8 @@ class Engine:
             elif self.auto_hero and t - max(self._hero_at, self._hero_since(t)) > HERO_STALE:
                 self.auto_hero = ""  # not seen for a while: better Unknown than the previous hero
                 self.emit("hero", {"hero": "Unknown", "auto": True})
+        if self.session:
+            self.session.hero(t, self.hero)
 
         req = self._tick(t)
         if req:
@@ -265,15 +285,7 @@ class Engine:
         return self.process(crops, bgr.shape[1], bgr.shape[0], t)
 
     def _tick(self, t: float) -> Optional[ClipRequest]:
-        """A clip from the main rule, or from this hero's profile when the main rule didn't take the kills."""
-        req = self.combo.tick(t)
-        hit = self.extra.tick(t, self.hero, self.combo.in_combo or req is not None)
-        if req or not hit or not hit.reason:
-            return req
-        return ClipRequest(start=hit.start, end=hit.end, kills=len(hit.kills),
-                           headshots=sum(k.headshot for k in hit.kills), score=self.combo._score(hit.kills, []),
-                           marks=[(k.t, k.headshot) for k in hit.kills], reason=hit.reason,
-                           env_kills=sum(k.env for k in hit.kills), ult_kills=sum(k.ult for k in hit.kills))
+        return next_clip(self.combo, self.extra, self.hero, t)
 
     def tick_idle(self, t: float) -> Optional[ClipRequest]:
         """Advance timers when not grabbing frames (paused / game not focused)."""
@@ -322,17 +334,22 @@ class LiveRunner:
         self._reload_heroes = threading.Event()
         self._watching = False       # Overwatch is in front right now
         self._check = RecordCheck()
+        self.session = SessionLog(lambda: self.recorder, emit)
+        self.cutter = Cutter(settings, emit)
+        self._record_key = threading.Lock()
         self.recording_ok_at = 0.0  # when OBS was last seen recording a real, moving picture (time.time())
 
     # ---- control --------------------------------------------------------
     def start(self) -> None:
         self._stop.clear()
+        self.session.start()
         self._thread = threading.Thread(target=self._run, name="clipper-capture", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
         self._saves.put(None)
+        self.session.stop()
         if self._thread:
             self._thread.join(timeout=5)
 
@@ -346,11 +363,15 @@ class LiveRunner:
             if not rec or not hasattr(rec, "toggle_record"):
                 self.emit("error", {"msg": "Full recording needs the OBS recorder (Settings > Recording)."})
                 return
-            try:
-                on, path = rec.toggle_record()
-                self.emit("record", {"on": on, "path": path})
-            except Exception as e:  # noqa: BLE001
-                self.emit("error", {"msg": f"OBS recording failed: {e}"})
+            with self._record_key:  # pressed twice: one after the other
+                try:
+                    self.session.sync()  # the last marks, on the clock of the recording that may end now
+                    on, path = rec.toggle_record()
+                    self.emit("record", {"on": on, "path": path})
+                except Exception as e:  # noqa: BLE001
+                    self.emit("error", {"msg": f"OBS recording failed: {e}"})
+                    return
+                self.session.started() if on else self.session.stopped(path)
         threading.Thread(target=work, daemon=True).start()
 
     def set_manual_hero(self, hero: str) -> None:
@@ -371,6 +392,7 @@ class LiveRunner:
         from .combo import SaveGate
         last_health = ""
         gate, last_skip_note = SaveGate(), float("-inf")
+        self.session.sync()  # CLUTCH was closed during a recording: carry on with it, or finish it
         self._relabel_unknown()
         while True:
             try:
@@ -406,13 +428,14 @@ class LiveRunner:
 
     def _hero_from_clip(self, path: Path) -> str:
         """The live scan didn't know the hero: look at the recording itself and tag the clip."""
-        from .recorder import read_sidecar, write_sidecar
+        from .recorder import write_sidecar
+        from .store import details
         try:
             if not self.engine or not self.engine.hero_det.prints:
                 return ""
             name = self.engine.hero_det.identify_clip(path) or ""
             if path.exists():  # you may have kept or binned it meanwhile
-                write_sidecar(path, {**read_sidecar(path), "hero": name or "Unknown", "hero_scanned": HERO_SCAN})
+                write_sidecar(path, {**details(path, {}), "hero": name or "Unknown", "hero_scanned": HERO_SCAN})
             return name
         except Exception as e:  # noqa: BLE001
             print(f"hero scan of {path.name} failed: {e}")
@@ -493,6 +516,7 @@ class LiveRunner:
                 self._connect_recorder()
             if hasattr(self.recorder, "ensure_buffer") and self.recorder.ensure_buffer():
                 self.emit("warn", {"msg": "OBS's replay buffer had stopped. CLUTCH started it again."})
+            self.session.sync()
             why = self._look_at_recording()
             if why:
                 if why != last:  # you're in the game: say it there, not only in the window
@@ -503,6 +527,9 @@ class LiveRunner:
             self.emit("recorder", {"ok": True, "backend": "obs"})
             return ""
         except Exception as e:  # noqa: BLE001
+            if (self.s["recorder"].get("obs_host") in ("localhost", "127.0.0.1")
+                    and not winutil.process_running("obs64.exe")):
+                self.session.lost()  # OBS closed, so its recording ended too
             if str(e) != last:  # report each new problem once, not every 15 s
                 self.emit("recorder", {"ok": False, "msg": str(e)})
             return str(e)
@@ -524,6 +551,7 @@ class LiveRunner:
         try:
             self.engine = Engine(self.s, self.emit)
             self.engine.snapshots = getattr(self, "_snapshots", False)
+            self.engine.session = self.session
         except Exception as e:  # noqa: BLE001
             self.emit("error", {"msg": str(e), "fatal": True})
             return

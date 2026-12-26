@@ -1,15 +1,18 @@
 """Recording backends. OBS replay buffer is the recommended one (it lets us rename/move the file)."""
 from __future__ import annotations
 
-import json
-import shutil
+import logging
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from .combo import ClipRequest
 from .detect import safe_name
+from .settings import Damaged, read_json, set_aside, write_json
+
+log = logging.getLogger("clutch.recorder")
 
 
 class RecorderError(Exception):
@@ -44,60 +47,89 @@ def _wait_until_stable(p: Path, timeout: float = 20.0) -> bool:
 
 
 def _move_with_retry(src: Path, dst: Path, tries: int = 20) -> Path:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    base, n = dst, 1
-    while dst.exists():
-        dst = base.with_name(f"{base.stem} ({n}){base.suffix}")
-        n += 1
-    for _ in range(tries):
-        try:
-            from .store import move_file
-            move_file(Path(src), Path(dst))
-            return dst
-        except PermissionError:
-            time.sleep(0.5)
-    raise RecorderError(f"Could not move {src} (still locked)")
+    """To dst, or the nearest free name. If it can't, the clip is still where it was, and the error says where."""
+    from .store import free_path, move_file
+    why = "another program is using it"
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(tries):
+            free = free_path(dst.parent, dst.name[:-len(dst.suffix)] if dst.suffix else dst.name, dst.suffix)
+            try:
+                move_file(Path(src), free)
+                return free
+            except (PermissionError, FileExistsError):
+                time.sleep(0.5)
+    except OSError as e:
+        why = e.strerror or str(e)
+    raise RecorderError(f"The clip couldn't be moved to {dst.parent}: {why}. It's safe in {src}")
 
 
 def _markers(req: ClipRequest, saved_at: float) -> list[dict]:
     return [{"t_from_end": round(t - saved_at, 3), "hs": bool(hs)} for t, hs in getattr(req, "marks", [])]
 
 
-def _audio_streams(video: Path) -> int:
+def _about(video: Path, tracks: bool = False) -> dict:
+    """What the file itself says: its length in seconds and, if `tracks`, which sound is on which track.
+    Reads only the start of the file (about 50 ms). Empty if it can't be read."""
     from .editing import EditError, probe
     try:
-        return probe(video).audio_streams
+        info = probe(video)
     except (EditError, OSError):
-        return 0
+        return {}
+    out = {"duration": round(info.duration, 2)} if info.duration > 0 else {}
+    if tracks and info.audio_streams == len(AUDIO_TRACKS):
+        out["audio_tracks"] = AUDIO_TRACKS
+    return out
+
+
+def on_disk(path: Path) -> dict:
+    """What a file holds that is about to be written again: {} if there's none, or if it's damaged (then it's
+    set aside first). OSError if it can't be read now: writing would lose what's in it."""
+    for wait in (0.05, 0.1, 0.2, None):
+        try:
+            return read_json(path)
+        except FileNotFoundError:
+            return {}
+        except Damaged:
+            set_aside(path)
+            return {}
+        except OSError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+    return {}
 
 
 def write_sidecar(video: Path, meta: dict) -> Path:
+    """OSError if it can't be written or the details already there can't be read now. Those are then unchanged."""
     side = video.with_suffix(".json")
     # The montage maker tags clips while CLUTCH is open, so the tag on disk beats the copy in memory.
-    if "montages" in (old := read_sidecar(video)):
+    if "montages" in (old := on_disk(side)):
         meta["montages"] = old["montages"]
-    tmp = side.with_suffix(".json.new")  # a half-written file would lose the clip's details
-    tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    tmp.replace(side)
+    write_json(side, meta)
     return side
 
 
 def read_sidecar(video: Path) -> dict:
-    side = video.with_suffix(".json")
-    if side.exists():
-        try:
-            return json.loads(side.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            pass
-    return {}
+    """For showing. Before writing something back, use store.details: it says when the file can't be read."""
+    try:
+        return read_json(video.with_suffix(".json"))
+    except (OSError, Damaged):
+        return {}
+
+
+def _describe_clip(video: Path, meta: dict) -> None:
+    """The clip is already safe, so failing to write its details must not look like losing it."""
+    try:
+        write_sidecar(video, meta)
+    except OSError as e:
+        log.warning("no details for %s: %s", video.name, e)
 
 
 def set_montages(video: Path, names: list[str]) -> list[str]:
     """Which montages a clip has been used in. An empty list means it hasn't been used."""
     side, names = video.with_suffix(".json"), list(dict.fromkeys(names))
-    tmp = side.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps({**read_sidecar(video), "montages": names}, indent=2), encoding="utf-8")
-    tmp.replace(side)
+    write_json(side, {**on_disk(side), "montages": names})
     return names
 
 
@@ -141,8 +173,17 @@ HD_HEIGHT, HD_FPS = 1080, 60
 HD_BUFFER_MB = 1024  # upper limit on OBS's replay memory; 30 s of 1080p60 normally needs far less
 
 
+class RecordClock(NamedTuple):
+    """OBS's own recording clock: how much is in the recording at time `at` (time.monotonic())."""
+    active: bool
+    paused: bool
+    seconds: float
+    at: float
+
+
 class OBSRecorder:
     can_rename = True
+    _lock = threading.RLock()  # one connection, several threads: a request and its answer stay together
     split_audio = False  # True once OBS is recording the tracks above
 
     def __init__(self, cfg: dict):
@@ -170,18 +211,19 @@ class OBSRecorder:
 
     def _req(self, name: str, *args):
         """Call an OBS request; reconnect once if OBS was restarted since we connected."""
-        for attempt in (1, 2):
-            if self.cl is None:
-                self._connect()
-            try:
-                return getattr(self.cl, name)(*args)
-            except Exception as e:  # noqa: BLE001
-                is_request_error = "code" in str(e) and "returned" in str(e)
-                if attempt == 1 and not is_request_error:
-                    self.close()
-                    self.cl = None
-                    continue
-                raise RecorderError(friendly_obs_error(e)) from e
+        with self._lock:
+            for attempt in (1, 2):
+                if self.cl is None:
+                    self._connect()
+                try:
+                    return getattr(self.cl, name)(*args)
+                except Exception as e:  # noqa: BLE001
+                    is_request_error = "code" in str(e) and "returned" in str(e)
+                    if attempt == 1 and not is_request_error:
+                        self.close()
+                        self.cl = None
+                        continue
+                    raise RecorderError(friendly_obs_error(e)) from e
 
     def ensure_buffer(self) -> bool:
         """Start the replay buffer if it's stopped. Returns True if we had to start it."""
@@ -394,9 +436,7 @@ class OBSRecorder:
         final = _move_with_retry(path, dst)
         meta = {**req.to_dict(), "hero": hero or "Unknown", "markers": _markers(req, saved_at),
                 "captured_at": now.isoformat(timespec="seconds")}
-        if self.split_audio and _audio_streams(final) == len(AUDIO_TRACKS):
-            meta["audio_tracks"] = AUDIO_TRACKS
-        write_sidecar(final, meta)
+        _describe_clip(final, {**meta, **_about(final, self.split_audio)})
         return final
 
     def toggle_record(self) -> tuple[bool, str]:
@@ -406,6 +446,16 @@ class OBSRecorder:
             return False, getattr(resp, "output_path", "") or ""
         self._req("start_record")
         return True, ""
+
+    def record_clock(self) -> RecordClock:
+        """OBS counts the frames it has written, so pauses and a slow start are already left out."""
+        before = time.monotonic()
+        st = self._req("get_record_status")
+        return RecordClock(bool(st.output_active), bool(st.output_paused), st.output_duration / 1000,
+                           (before + time.monotonic()) / 2)
+
+    def record_folder(self) -> str:
+        return self._req("get_record_directory").record_directory or ""
 
     def close(self) -> None:
         try:
@@ -441,8 +491,8 @@ class HotkeyRecorder:
                 now = datetime.now()
                 dst = Path(self.cfg["review_dir"]) / (format_name(self.cfg["filename"], req, hero, now) + src.suffix)
                 final = _move_with_retry(src, dst)
-                write_sidecar(final, {**req.to_dict(), "hero": hero or "Unknown", "markers": _markers(req, saved_at),
-                                      "captured_at": now.isoformat(timespec="seconds")})
+                _describe_clip(final, {**req.to_dict(), "hero": hero or "Unknown", "markers": _markers(req, saved_at),
+                                       "captured_at": now.isoformat(timespec="seconds"), **_about(final)})
                 return final
             time.sleep(0.5)
         return None
