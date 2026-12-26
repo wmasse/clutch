@@ -74,6 +74,9 @@ def win(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
     monkeypatch.setattr(stats, "STATS_PATH", tmp_path / "stats.json", raising=False)
     monkeypatch.setattr(library, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(S, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(S, "SETTINGS_PATH", tmp_path / "data" / "settings.json")
+    monkeypatch.setattr(S, "CALIBRATION_PATH", tmp_path / "data" / "calibration.json")
     monkeypatch.setattr(winutil, "foreground_process_name", lambda: "")
     monkeypatch.setattr(send2trash, "send2trash", lambda p: os.unlink(p))
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: pytest.fail(str(a[2:])))
@@ -280,7 +283,7 @@ def test_actions_on_a_selection(lib, win, monkeypatch):
     pick(0)
     assert g.bars.currentIndex() == 1 and g.copy_btn.isEnabled() and not g.montage_btn.isEnabled()
     pick(0, 1)
-    assert not g.copy_btn.isEnabled() and g.montage_btn.isEnabled() and g.picked.text() == "2 selected"
+    assert not g.copy_btn.isEnabled() and g.montage_btn.isEnabled() and g.picked.text() == "2 selected · 1 MB"
     g.fav_btn.click()  # one of them already is: both are now
     assert [bool(read_sidecar(c.path).get("fav")) for c in g.shown()] == [True, True, False, False]
     assert g.list.selected_rows() == [0, 1] and g.fav_btn.text() == "Unfavorite"
@@ -391,9 +394,247 @@ def test_clip_page_keys(win):
     assert len(page.items) == 1 and len(win.store.binned_clips()) == 1
 
 
+# ---- tags and a note
+def saved(path, key):
+    return read_sidecar(path).get(key)
+
+
+def test_note_and_tags_are_never_lost(win, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    lib, page = win.library, win.library.clip
+    lib.grid.watch(0)
+    d, first = page.details, page.current().path
+    before = read_sidecar(first)
+    d.new.setFocus()
+    QTest.keyClicks(d.new, "#Clutch,1v3 bad idea")  # letters only type here; a comma ends a tag
+    assert d.tags == ["Clutch"] and page.i == 0 and len(page.items) == 2
+    QTest.keyClick(d.new, Qt.Key_Return)
+    assert saved(first, "tags") == ["Clutch", "1v3 bad idea"]
+    QTest.keyClicks(d.new, "half typed")
+    d.note.setPlainText("Replay code 7KX2QM")
+    page.step(1)  # another clip
+    second = page.current().path
+    assert second != first and d.tags == [] and d.note.toPlainText() == "" and d.new.text() == ""
+    after = read_sidecar(first)
+    assert after["note"] == "Replay code 7KX2QM" and after["tags"] == ["Clutch", "1v3 bad idea", "half typed"]
+    assert {k: after[k] for k in before} == before  # nothing else changed
+    d.note.setPlainText("two")
+    win.set_gaming(True)  # into the game
+    assert saved(second, "note") == "two"
+    win.set_gaming(False)
+    d.note.setPlainText("three")
+    page.close_clip()  # back to the clips
+    assert saved(second, "note") == "three"
+    lib.grid.watch(1)
+    d.note.setPlainText("four")
+    win._go(3)  # another page
+    assert saved(second, "note") == "four"
+    win._go(1)
+    d.note.setPlainText("five")
+    page.name.setText("renamed")
+    page.rename()
+    renamed = page.current().path
+    assert renamed.stem == "renamed" and saved(renamed, "note") == "five" and d.note.toPlainText() == "five"
+    d.note.setPlainText("six")
+    page.delete()
+    assert saved(win.undo_delete(), "note") == "six"
+
+
+def test_note_saves_itself_and_keeps_newer_details(win):
+    page = win.library.clip
+    win.library.grid.watch(0)
+    p = page.current().path
+    p.with_suffix(".json").write_text(json.dumps({**read_sidecar(p), "duration": 4.0, "montages": ["New"]}))
+    page.details.note.setPlainText("x" * 500)
+    assert wait(lambda: saved(p, "note") == "x" * 400, 3)
+    page.toggle_fav()
+    assert saved(p, "duration") == 4.0 and saved(p, "montages") == ["New"] and saved(p, "fav")
+    page.details.note.setPlainText("")
+    page.details.save()
+    assert "note" not in read_sidecar(p)
+
+
+def test_a_note_that_cant_be_saved_stays(win, monkeypatch):
+    from clipper import library
+    page, asked = win.library.clip, []
+    win.library.grid.watch(0)
+    monkeypatch.setattr(library, "save_details", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "Disk full")))
+    monkeypatch.setattr(library, "confirm", lambda *a, **k: asked.append(a) and False)
+    page.details.note.setPlainText("keep me")
+    page.step(1)
+    assert page.i == 0 and page.details.note.toPlainText() == "keep me" and "Disk full" in asked[0][2]
+    page.toggle_fav()  # says so, and doesn't pretend
+    assert page.fav.text() == "Favorite"
+    page.details.note.setPlainText("")
+
+
+def test_tag_field_keys_and_suggestions(win):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    lib, page = win.library, win.library.clip
+    lib.grid.set_tag([lib.grid.shown()[1]], "Clutch, funny", True)
+    lib.grid.watch(0)
+    d = page.details
+    assert sorted(d.found.model().stringList()) == ["Clutch", "funny"]
+    d.new.setFocus()
+    QTest.keyClicks(d.new, "clutch")
+    QTest.keyClick(d.new, Qt.Key_Return)
+    assert d.tags == ["Clutch"] and d.found.model().stringList() == ["funny"]  # spelled as before, not suggested again
+    d._picked("funny")
+    QApplication.processEvents()
+    assert d.tags == ["Clutch", "funny"] and d.new.text() == ""
+    d._remove("Clutch")
+    QApplication.processEvents()
+    assert saved(page.current().path, "tags") == ["funny"]
+    d._add(", ".join(f"t{i}" for i in range(30)))
+    assert len(d.tags) == 12
+    d.note.setFocus()
+    QTest.keyClick(d.note, Qt.Key_Escape)  # out of the field, not out of the clip
+    assert lib.currentIndex() == 2 and not d.note.hasFocus()
+
+
+def test_details_can_be_sized_before_a_clip_is_shown(win):
+    """An error in resizeEvent made every event filter after it fail inside the next one, until Python crashed."""
+    from clipper.library import Details
+    errors, was = [], sys.excepthook
+    sys.excepthook = lambda *a: errors.append(a)
+    try:
+        d = Details(win.library, win.library.clip)
+        d.resize(264, 300)
+        d.show()
+        QApplication.processEvents()
+        d.hide()
+    finally:
+        sys.excepthook = was
+    assert not errors
+
+
+def test_broken_tags_and_notes_do_no_harm(lib, win):
+    add(win, "odd", "Ana", 0, tags="clutch", note=5)
+    add(win, "odder", "Ana", 0, tags=[1, None, "ok"], note=["x"])
+    lib.reload()
+    assert search(lib, "ok") == ["odder"] and lib.grid.tag.count() == 2
+    lib.grid.watch(0)
+    assert lib.clip.details.tags == ["ok"] and lib.clip.details.note.toPlainText() == ""
+
+
+def test_search_and_filter_by_tag(lib, win):
+    g = lib.grid
+    assert g.tag.isHidden()  # no tags, no filter
+    g.set_tag([g.shown()[0], g.shown()[2]], "Clutch", True)
+    lib.grid.watch(1)
+    lib.clip.details.note.setPlainText("Best 1v3, code 7KX2QM")
+    lib.clip.close_clip()
+    assert not g.tag.isHidden() and [g.tag.itemText(i) for i in range(g.tag.count())] == ["Any tag", "Clutch"]
+    for text, want in (("clutch", ["alpha", "charlie"]), ("#clu", ["alpha", "charlie"]), ("7kx2", ["bravo"]),
+                       ("#", ["alpha", "bravo", "charlie", "delta"])):
+        assert search(lib, text) == want, text
+    g.clear_filters()
+    g.tag.setCurrentText("Clutch")
+    assert names(lib) == ["alpha", "charlie"] and not g.clear_btn.isHidden()
+    g.set_tag(g.shown(), "clutch", False)  # the last ones: the filter goes, and everything is back
+    assert g.tag.isHidden() and len(names(lib)) == 4 and g.clear_btn.isHidden()
+    assert "tags" not in read_sidecar(g.shown()[0].path)
+
+
+def test_tagging_a_selection(lib, win, monkeypatch):
+    from clipper import library
+    g = lib.grid
+    g.list.select_paths([c.path for c in g.shown()[:3]], emit=True)
+    g.set_tag(g.selected()[:1], "Clutch", True)
+    menu = g.tag_menu(g.selected())
+    tag = menu.actions()[-1]
+    assert tag.text() == "Clutch  (1 of 3)" and not tag.isChecked()
+    tag.trigger()
+    assert [library.tags_of(c) for c in g.shown()] == [["Clutch"]] * 3 + [[]] and len(g.selected()) == 3
+    menu = g.tag_menu(g.selected())
+    assert menu.actions()[-1].isChecked()
+    menu.actions()[-1].trigger()
+    assert not lib.tags() and len(g.selected()) == 3
+    monkeypatch.setattr(library.QInputDialog, "getText", lambda *a, **k: ("a & b, two", True))
+    g._new_tag(g.selected())
+    assert lib.tags() == {"a & b": 3, "two": 3}
+
+
+# ---- storage
+def test_storage_suggests_and_only_selects(lib, win):
+    from clipper import library
+    for i in range(14):
+        p = add(win, f"m{i:02}", "Genji", 20 + i, montages=["X"], fav=i == 13)
+        p.write_bytes(b"x" * (1000 + i * 1000))
+    lib.reload()
+    before = lib.grid.sort.currentText()
+    lib.show_storage()
+    s = lib.storage
+    bars = s.findChildren(library.HeroBar)
+    assert bars[0].hero == "Genji" and bars[0].clips == 14 and bars[0].share == 1
+    biggest, oldest = (items for _b, items in s.picks)
+    assert [c.title for c in biggest] == [f"m{i:02}" for i in range(12, 2, -1)]  # not the favorite
+    assert [c.title for c in oldest] == [f"m{i:02}" for i in range(12, 2, -1)]
+    s.picks[0][0].click()
+    assert lib.currentIndex() == library.CLIPS and {c.title for c in lib.grid.selected()} == {c.title for c in biggest}
+    assert len(win.store.saved_clips()) == 18 and not win.store.binned_clips()  # nothing deleted
+    lib.grid.clear_filters()
+    assert lib.grid.sort.currentText() == before and len(names(lib)) == 18
+    lib.show_storage()
+    s.findChildren(library.HeroBar)[0].click()
+    assert lib.grid.hero == "Genji"
+
+
+def test_storage_with_few_clips(lib, win):
+    lib.show_storage()
+    assert [len(items) for _b, items in lib.storage.picks] == [1]  # charlie, by name
+    for c in list(lib.clips()):
+        c.path.unlink()
+    lib.refresh()
+    assert not lib.storage.picks
+
+
+def test_sizes_in_words():
+    from clipper.library import space
+    mb = 1024 ** 2
+    assert [space(n) for n in (0, 5, 702 * mb, 1012 * mb, 5.1 * 1024 * mb, 412 * 1024 * mb, 1.8 * 1024 ** 2 * mb)] == [
+        "0 MB", "1 MB", "702 MB", "1.0 GB", "5.1 GB", "412 GB", "1.8 TB"]
+
+
+def test_a_missing_drive_is_the_reason(lib, win, monkeypatch):
+    for c in list(lib.clips()):
+        c.path.unlink()
+    lib.reload()
+    assert lib.grid.empty.title.text() == "No clips yet"
+    monkeypatch.setattr(win.store, "offline", lambda: "Drive E: isn't connected.")
+    lib.reload()
+    assert "Drive E:" in lib.grid.empty.text.text() and lib.grid.empty.title.text() != "No clips yet"
+    lib.show_deleted()
+    assert "Drive E:" in lib.deleted.empty.text.text()
+    lib.show_heroes()
+    assert "Drive E:" in lib.heroes.header.sub.text()
+
+
+def test_joining_survives_a_locked_details_file(lib, win, monkeypatch):
+    from clipper import editing, library, recorder
+    said = []
+    monkeypatch.setattr(library, "run_with_progress", lambda _p, _t, fn: None)
+    monkeypatch.setattr(editing, "export_montage", lambda *a, **k: None)
+    monkeypatch.setattr(library.widgets, "show_in_folder", lambda *a: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: said.append(a[2]))
+    real = recorder.set_montages
+
+    def locked(path, names):
+        if path.stem == "alpha":
+            raise OSError(28, "Disk full")
+        return real(path, names)
+    monkeypatch.setattr(recorder, "set_montages", locked)
+    lib.grid.list.select_paths([c.path for c in lib.grid.shown()[:2]], emit=True)
+    lib.grid.montage()
+    assert len(said) == 1 and "alpha" in said[0] and "ready" in said[0]
+    assert [bool(c.montages) for c in lib.grid.shown()] == [False, True, True, False]
+
+
 def test_filtering_300_clips_is_quick(lib, win):
     for i in range(300):
-        add(win, f"n{i:03}", "Genji" if i % 2 else "Ana", i / 10)
+        add(win, f"n{i:03}", "Genji" if i % 2 else "Ana", i / 10, tags=["clutch"] * (i % 3 == 0), note="n" * 300)
     lib.reload()
     best = 9.0
     for text in ("genji", "", "dec", "genji 3 kills", ""):

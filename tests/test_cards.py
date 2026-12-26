@@ -157,6 +157,49 @@ def test_grid_columns_fill_the_width(make, width, cols):
             assert 0 <= v.viewport().width() - 1 - r[-1].right() <= cols + 3
 
 
+def test_few_clips_get_bigger_cards(make):
+    v = make("grid", 9, (1656, 930))
+    assert v.cols == 6  # unless the page says how many clips there are
+    normal = v._card_w
+    v.grow_for = 9
+    v.set_items(clips(9))
+    big = v._card_w
+    assert v.cols == 5 and normal < big <= 380 and v.card_rect(8).bottom() < 930
+    v.set_items(clips(2))  # a search: the cards stay as they were
+    assert v._card_w == big
+    v.grow_for = 300
+    v.set_items(clips(9))
+    assert v._card_w == normal
+
+
+def test_length_comes_with_the_picture(app):
+    class Lengths(Hub):
+        def length_of(self, key):
+            return {"0": 12.4, "1": 99.0}.get(Path(key).stem)
+    pm = QPixmap(320, 180)
+    pm.fill(Qt.red)
+    import tempfile
+    jpg = Path(tempfile.mkdtemp()) / "a.jpg"
+    pm.save(str(jpg))
+    v = ClipView("grid", {}, Lengths(jpg))
+    v.resize(900, 500)
+    v.set_items([ClipItem(Path(f"C:/nowhere/{i}.mp4"), {"duration": 5} if i == 1 else {}) for i in range(3)])
+    v.show()
+    app.processEvents()
+    v.grab()
+    assert [v.clips.card(i).length for i in range(3)] == ["0:12", "0:05", ""]  # the clip's own details come first
+    v.hide()
+
+
+def test_tags_on_a_card(make):
+    v = make("grid", items=[ClipItem(Path("C:/nowhere/a.mp4"), {"tags": ["clutch", "funny"], "note": "Best one"}),
+                            ClipItem(Path("C:/nowhere/b.mp4"), {"tags": "x", "note": 5})])
+    a, b = v.clips.card(0), v.clips.card(1)
+    assert "#clutch" in v.delegate._fit(a, 400)[2] and "#clutch" not in v.delegate._fit(a, 60)[2]
+    assert "Tags: clutch, funny" in a.tip() and "Best one" in a.tip()
+    assert b.tags == [] and b.remark == ""
+
+
 def test_scroll_bar_settles_at_any_height(make, app):
     v = make("grid", 12, (1040, 640))
     for h in range(600, 700):
@@ -168,7 +211,8 @@ def test_scroll_bar_settles_at_any_height(make, app):
 
 
 # ---- pictures
-def test_only_painted_cards_ask_for_pictures(make, hub, app):
+def test_only_painted_cards_ask_for_pictures(make, hub, app, monkeypatch):
+    monkeypatch.setattr(cards, "LOAD_TIME", 60)  # a busy computer puts some off until the next repaint
     v = make("grid", 300)
     first = len(hub.asked)
     assert 0 < first <= 16 and len(set(hub.asked)) == first

@@ -38,6 +38,7 @@ GAP = T.S3                      # between cards
 PAD = T.S2                      # inside a card
 ROW_H, ROW_GAP, ROW_THUMB = 84, T.S2, (112, 63)
 WIDTHS = {GRID: 262, PICK: 176}  # the card width to aim for, gap included; cards stretch from there
+WIDEST = 380                    # with only a few clips, a grid's cards may grow to this (see grow_for)
 KEEP_CARDS, KEEP_BYTES = 200, 48 * 1024 * 1024  # thumbnails held in memory, whichever is reached first
 LOAD_TIME = 0.03                # s of reading pictures per repaint; the rest follow in the next one
 LEFT = Qt.AlignLeft | Qt.AlignVCenter | Qt.TextSingleLine | Qt.TextDontClip
@@ -46,6 +47,10 @@ FORGET_AFTER = 60_000           # ms out of sight before the thumbnails are let 
 
 def _key(path) -> str:
     return str(path)
+
+
+def _clock(secs: float) -> str:
+    return f"{int(secs + .5) // 60}:{int(secs + .5) % 60:02d}"
 
 
 def _count(n, word: str) -> str:
@@ -80,6 +85,8 @@ class Card:
     timed: bool                   # CLUTCH knows when the kills are
     online: bool
     length: str
+    tags: list[str]
+    remark: str                   # the note you wrote on the clip
     note: Optional[tuple[str, str]] = None  # the view's own words: on the picture, and under the name
     fit: Optional[tuple] = None   # (width, elided title, caption, elided hero) from the last paint
 
@@ -98,6 +105,8 @@ class Card:
             bits.append(f"{self.when:%b} {self.when.day}, {self.when:%H:%M}")
         if self.length:
             bits.append(f"length {self.length}")
+        if self.tags:
+            bits.append("tags " + ", ".join(self.tags))
         bits += self.note[::-1] if self.note else [self.tag]
         return ", ".join(bits + ["favorite"] * self.fav + ["on YouTube"] * self.online)
 
@@ -107,6 +116,10 @@ class Card:
             lines.append(f"{self.when:%a %b} {self.when.day}, {self.when:%H:%M}")
         if self.note:
             lines += self.note[::-1]
+        if self.tags:
+            lines.append("Tags: " + ", ".join(self.tags))
+        if self.remark:
+            lines.append(self.remark if len(self.remark) <= 120 else self.remark[:119].rstrip() + "…")
         lines.append("Used in: " + ", ".join(self.montages) if self.montages else "Not used in a montage yet")
         if self.online:
             lines.append("Uploaded to YouTube")
@@ -128,9 +141,12 @@ def make_card(item: ClipItem, when: Optional[datetime]) -> Card:
     if m.get("env_kills"):
         kills.append((4, "environmental"))
     secs = m.get("duration")
-    length = f"{int(secs + .5) // 60}:{int(secs + .5) % 60:02d}" if isinstance(secs, (int, float)) and secs > 0 else ""
+    length = _clock(secs) if isinstance(secs, (int, float)) and secs > 0 else ""
+    tags, remark = m.get("tags"), m.get("note")
+    tags = [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else []
+    remark = " ".join(remark.split()) if isinstance(remark, str) else ""
     return Card(_key(item.path), " ".join(item.title.split()), item.hero, kills, when, list(item.montages),
-                bool(m.get("fav")), bool(m.get("markers")), bool(m.get("youtube_url")), length)
+                bool(m.get("fav")), bool(m.get("markers")), bool(m.get("youtube_url")), length, tags, remark)
 
 
 class ClipModel(QAbstractListModel):
@@ -141,6 +157,7 @@ class ClipModel(QAbstractListModel):
         self._cards: dict[str, Card] = {}
         self._dates: dict[str, Optional[datetime]] = {}  # of clips whose details don't say
         self._thumbs: dict[str, str] = {}
+        self._lengths: dict[str, float] = {}  # that came with the pictures, for clips whose details don't say
         self.describe: Optional[Callable[[ClipItem], tuple[str, str]]] = None
 
     # ---- clips
@@ -151,6 +168,7 @@ class ClipModel(QAbstractListModel):
                 old = self._items[r].meta
                 if old is not it.meta and any(old.get(k) != it.meta.get(k) for k in ("trimmed", "markers")):
                     self._thumbs.pop(key, None)  # cut since, so it has a new picture
+                    self._lengths.pop(key, None)
             if key not in self._dates and _saved_date(it) is None:
                 self._dates[key] = _file_date(it)  # here, so that painting never has to touch the file
         self.beginResetModel()
@@ -180,6 +198,8 @@ class ClipModel(QAbstractListModel):
         if c is None:
             c = self._cards[key] = make_card(it, _saved_date(it) or self._dates.get(key))
             c.note = self.describe(it) if self.describe else None
+            if not c.length and key in self._lengths:
+                c.length = _clock(self._lengths[key])
         return c
 
     def refresh(self, path: Path | str) -> None:
@@ -187,12 +207,19 @@ class ClipModel(QAbstractListModel):
         key = _key(path)
         self._cards.pop(key, None)
         self._thumbs.pop(key, None)
+        self._lengths.pop(key, None)
         if (r := self._rows.get(key)) is not None:
             self.dataChanged.emit(self.index(r), self.index(r))
 
     # ---- pictures
     def thumb(self, path: Path | str) -> str:
         return self._thumbs.get(_key(path), "")
+
+    def set_length(self, key: str, secs: Optional[float]) -> None:
+        if secs and secs > 0:
+            self._lengths[key] = secs
+            if (c := self._cards.get(key)) and not c.length:
+                c.length = _clock(secs)
 
     def set_thumb(self, path: Path | str, jpg: str) -> None:
         key = _key(path)
@@ -309,6 +336,8 @@ class ClipDelegate(QStyledItemDelegate):
         elif card.when:
             bits.append((8, f"{card.when:%H:%M}") if self.view.mode == ROW else
                         (2 if self.view.mode == GRID else 9.5, f"{card.when:%b} {card.when.day}"))
+        if card.tags and not card.note and self.view.mode == GRID:
+            bits.append((.5, "#" + card.tags[0]))  # only when everything else fits
         card.fit = (width, name, self._caption(bits, room), hero)
         return card.fit
 
@@ -473,6 +502,8 @@ class ClipView(QListView):
             raise ValueError(f"no such layout: {mode}")
         self.mode, self.settings, self.thumbs = mode, settings, thumbs
         self.cols, self.cell, self._card_w, self._card_h = 1, QSize(100, 100), 100, 100
+        self.grow_for: Optional[int] = None  # how many clips there are, filtered out ones too: if they'd all fit
+        # with bigger cards, a grid uses those. Set it before set_items(). None = always the normal size.
         self._quiet = False          # changing things from code
         self._focusing = False
         self._keys = False           # the last thing used was the keyboard, so show where it is
@@ -662,14 +693,24 @@ class ClipView(QListView):
         full, high = self.contentsRect().width(), self.contentsRect().height()
         bar = self.verticalScrollBar().sizeHint().width()
         gap = ROW_GAP if self.mode == ROW else GAP
-        for room, scrolls in ((full, False), (full - bar - 2, True)):
-            cols = 1 if self.mode == ROW else max(2, int((room + GAP) / WIDTHS[self.mode] + .5))
+
+        def sizes(room: int, cols: int) -> tuple[int, int, int, bool]:
             wide = max(80, (room - 1) // cols)  # 1 to spare: Qt starts a new line when it's an exact fit
             card = wide - -(-gap * (cols - 1) // cols)
             tall = self.delegate.height_for(card)
-            rows = -(-self.count() // cols)
-            if rows * (tall + gap) - gap <= high:  # also when it only fits because room was left for the bar
+            return wide, card, tall, -(-n // cols) * (tall + gap) - gap <= high
+        n = self.count()
+        for room, scrolls in ((full, False), (full - bar - 2, True)):
+            cols = 1 if self.mode == ROW else max(2, int((room + GAP) / WIDTHS[self.mode] + .5))
+            wide, card, tall, fits = sizes(room, cols)
+            if fits:  # also when it only fits because room was left for the bar
                 scrolls = False
+                n = max(n, self.grow_for or 0)
+                while self.mode == GRID and self.grow_for and cols > 2:
+                    bigger = sizes(room, cols - 1)
+                    if not bigger[3] or bigger[1] > WIDEST:
+                        break
+                    cols, (wide, card, tall, _) = cols - 1, bigger
                 break
         cell = QSize(wide, tall + gap)
         if (cols, cell, card) == (self.cols, self.cell, self._card_w) and not force:
@@ -807,6 +848,8 @@ class ClipView(QListView):
 
     def _got(self, key: str, jpg: str) -> None:
         self._drop_picture(key)
+        if length_of := getattr(self.thumbs, "length_of", None):
+            self.clips.set_length(key, length_of(key))
         if self._painting:  # it was ready and waiting; the painter picks it up right now
             self.clips._thumbs[key] = jpg
         else:
