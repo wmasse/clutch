@@ -36,6 +36,8 @@ DEFAULTS: dict = {
         "setup_done": False,             # first launch opens the Setup wizard
         "minimize_to_tray": True,
         "start_with_windows": False,     # sign-in starts CLUTCH hidden in the tray
+        "bin_days": 7,                   # deleted clips can be restored this long, then go to the Recycle Bin
+        "start_at_action": True,         # clips start playing just before the first kill
         "review_cleanup_days": 0,        # unreviewed clips older than this go to the Recycle Bin (0 = never)
     },
     "combo": {
@@ -87,6 +89,8 @@ DEFAULTS: dict = {
         "review_dir": str(_VIDEOS / "OW Clipper" / "Review"),
         "save_dir": str(_VIDEOS / "OW Clipper" / "Saved"),
         "export_dir": str(_VIDEOS / "OW Clipper" / "Exports"),  # trims, Discord and Shorts versions
+        "discord_mb": 20,             # Discord upload limit: 20 free, 50 Nitro Basic, 500 Nitro
+        "export_sounds": [],          # sounds picked in the last export, by name ([] = all)
         "filename": "{date}_{time}_{label}_{kills}K_{headshots}HS",
     },
 }

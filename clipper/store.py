@@ -1,4 +1,4 @@
-"""Clip files on disk: review inbox -> keep (Saved/<Hero>/) or discard (Recycle Bin)."""
+"""Clip files on disk: review inbox -> keep (Saved/<Hero>/) or bin (restorable, then the Recycle Bin)."""
 from __future__ import annotations
 
 import errno
@@ -82,6 +82,7 @@ class ClipStore:
     def update(self, settings: dict) -> None:
         self.review_dir = Path(settings["recorder"]["review_dir"])
         self.save_dir = Path(settings["recorder"]["save_dir"])
+        self.bin_dir = self.review_dir.parent / "Recently deleted"
         self.review_dir.mkdir(parents=True, exist_ok=True)
         self.save_dir.mkdir(parents=True, exist_ok=True)
 
@@ -118,13 +119,23 @@ class ClipStore:
         return dst
 
     def swap_in_trim(self, kept: Path, trimmed: Path, full_dur: float, start: float, end: float) -> Path:
-        """Replace a just-kept clip with its trimmed version. The untrimmed original goes to the
-        Recycle Bin (so it can be restored), and kill markers are shifted to the new end."""
-        from send2trash import send2trash
+        """Replace a just-kept clip with its trimmed version. The untrimmed original goes to Recently
+        deleted, and kill markers are shifted to the new end. If anything fails the original stays."""
         meta = read_sidecar(kept)
         new = kept.with_suffix(".mp4")
-        send2trash(str(kept))
-        shutil.move(str(trimmed), str(new))
+        ready = kept.with_name(f"{kept.stem}.trimming")  # not a video name, so no list picks it up
+        shutil.move(str(trimmed), str(ready))            # may cross drives: do the slow part first
+        try:
+            binned = self._bin(ClipItem(kept, meta), "trimmed")
+        except OSError:
+            ready.unlink(missing_ok=True)
+            raise
+        try:
+            os.rename(ready, new)
+        except OSError:
+            self.restore(binned)
+            ready.unlink(missing_ok=True)
+            raise
         shift, length = full_dur - end, end - start
         meta["markers"] = [{**m, "t_from_end": round(m["t_from_end"] + shift, 3)}
                            for m in meta.get("markers", []) if -length <= m["t_from_end"] + shift <= 0]
@@ -158,25 +169,90 @@ class ClipStore:
             return item.path
         return self.keep(item, hero, item.meta.get("title", ""))
 
-    def discard(self, item: ClipItem) -> bool:
-        """Clip to the Recycle Bin. A clip that's already gone is fine; returns whether it was there."""
+    # ---- deleting, and getting clips back --------------------------------
+    def _bin(self, item: ClipItem, reason: str) -> ClipItem:
+        """Move a clip and its details to Recently deleted. The video goes first: it's what matters."""
+        self.bin_dir.mkdir(parents=True, exist_ok=True)
+        dst, n = self.bin_dir / item.path.name, 1
+        while dst.exists() or dst.with_suffix(".json").exists():
+            dst = self.bin_dir / f"{item.path.stem} ({n}){item.path.suffix}"
+            n += 1
+        meta = {**item.meta, **read_sidecar(item.path)}
+        meta["binned"] = {"at": datetime.now().isoformat(timespec="seconds"), "from": str(item.path), "reason": reason}
+        move_file(item.path, dst)
+        write_sidecar(dst, meta)
+        item.path.with_suffix(".json").unlink(missing_ok=True)
+        try:
+            os.replace(thumb_path(item.path), thumb_path(dst))
+        except OSError:
+            pass  # remade when needed
+        return ClipItem(dst, meta)
+
+    def discard(self, item: ClipItem) -> Optional[ClipItem]:
+        """Clip to Recently deleted; returns it there. None if it was already gone, which is fine."""
+        try:
+            return self._bin(item, "deleted")
+        except FileNotFoundError:
+            if item.path.exists():
+                raise
+            return None
+
+    def binned_clips(self) -> list[ClipItem]:
+        items = [ClipItem(p, read_sidecar(p)) for p in _videos(self.bin_dir)]
+        return sorted(items, key=binned_at, reverse=True)
+
+    def restore(self, item: ClipItem) -> Path:
+        """Put a binned clip back where it was. Never replaces a clip that has taken its name."""
+        info = item.meta.get("binned") or {}
+        want = Path(info["from"]) if info.get("from") else self.review_dir / item.path.name
+        if want.parent != self.review_dir and self.save_dir not in want.parents:
+            want = self.review_dir / want.name  # the folders were changed since
+        want.parent.mkdir(parents=True, exist_ok=True)
+        stem = f"{want.stem} (full)" if info.get("reason") == "trimmed" and want.exists() else want.stem
+        dst, n = want.with_name(f"{stem}{item.path.suffix}"), 1
+        while dst.exists() or dst.with_suffix(".json").exists():
+            dst = want.with_name(f"{stem} ({n}){item.path.suffix}")
+            n += 1
+        move_file(item.path, dst)
+        meta = {k: v for k, v in {**item.meta, **read_sidecar(item.path)}.items() if k != "binned"}
+        write_sidecar(dst, meta)
+        item.path.with_suffix(".json").unlink(missing_ok=True)
+        try:
+            os.replace(thumb_path(item.path), thumb_path(dst))
+        except OSError:
+            pass
+        return dst
+
+    def purge_binned(self, days: float) -> int:
+        """Clips binned more than `days` ago go to the Windows Recycle Bin. Never deleted for good here."""
         from send2trash import send2trash
-        was_there = item.path.exists()
-        for p in (item.path, item.path.with_suffix(".json"), thumb_path(item.path)):
-            if not p.exists():
+        done = 0
+        for it in self.binned_clips():
+            if (datetime.now() - binned_at(it)).total_seconds() < days * 86400:
                 continue
-            try:
-                send2trash(str(p))
-            except OSError:
-                if p.exists():  # really couldn't delete it; otherwise someone else just did
-                    raise
-        return was_there
+            for p in (it.path, it.path.with_suffix(".json")):
+                try:
+                    if p.exists():
+                        send2trash(str(p))
+                except OSError:
+                    break  # in use: next time
+            else:
+                thumb_path(it.path).unlink(missing_ok=True)
+                done += 1
+        return done
 
     def hero_counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
         for it in self.saved_clips():
             out[it.hero] = out.get(it.hero, 0) + 1
         return out
+
+
+def binned_at(item: ClipItem) -> datetime:
+    try:
+        return datetime.fromisoformat(item.meta["binned"]["at"])
+    except (KeyError, TypeError, ValueError):
+        return datetime.fromtimestamp(item.path.stat().st_ctime)
 
 
 def thumb_path(video: Path) -> Path:

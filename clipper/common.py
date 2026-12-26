@@ -23,11 +23,10 @@ def retry(fn, tries: int = 15):
             time.sleep(0.12)
 
 
-def bin_clip(store: ClipStore, item: ClipItem) -> bool:
-    """Delete a clip, waiting out a brief file lock. True if this call is what deleted it."""
-    there = item.path.exists()
-    retry(lambda: store.discard(item))
-    return there
+def bin_clip(store: ClipStore, item: ClipItem) -> ClipItem | None:
+    """Delete a clip, waiting out a brief file lock. Returns it in Recently deleted, or None if it was
+    already gone."""
+    return retry(lambda: store.discard(item))
 
 
 def run_with_progress(parent, title: str, fn):

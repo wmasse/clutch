@@ -76,7 +76,9 @@ def write_sidecar(video: Path, meta: dict) -> Path:
     # The montage maker tags clips while CLUTCH is open, so the tag on disk beats the copy in memory.
     if "montages" in (old := read_sidecar(video)):
         meta["montages"] = old["montages"]
-    side.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    tmp = side.with_suffix(".json.new")  # a half-written file would lose the clip's details
+    tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    tmp.replace(side)
     return side
 
 

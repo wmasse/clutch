@@ -13,9 +13,10 @@ from typing import Callable, Optional
 
 Progress = Optional[Callable[[float], None]]
 _NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: no console flashing up over your game
+_LOW = 0x00004000        # below-normal priority: the game goes first if you tab back in
 
-# Discord's free upload limit is 10 MB; aim a little under so the container overhead fits.
-DISCORD_MB = 10
+# Discord's free upload limit (20 MB since August 2026). Settings > Discord upload limit changes it.
+DISCORD_MB = 20
 
 
 class EditError(Exception):
@@ -57,7 +58,7 @@ def _run(args: list[str], total: float, progress: Progress) -> None:
     """Run ffmpeg, feeding progress from its -progress output."""
     cmd = [ffmpeg_exe(), "-hide_banner", "-y", "-nostdin", "-progress", "pipe:1", "-loglevel", "error"] + args
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
+                         encoding="utf-8", errors="replace", creationflags=_NO_WINDOW | _LOW)
     assert p.stdout is not None
     for line in p.stdout:
         if progress and line.startswith("out_time_us=") and total > 0:
@@ -139,7 +140,7 @@ def export_discord(src: Path, dst: Path, start: float = 0.0, end: Optional[float
     bitrate gets thin, and retries smaller if the first pass overshoots."""
     info = probe(src)
     ss, dur = _span(info, start, end)
-    budget_kbit = target_mb * 8 * 1024 * 0.94  # 6% headroom for the mp4 container
+    budget_kbit = target_mb * 8 * 1000 * 0.94  # 6% headroom for the mp4 container
     mix, amap = _sound(info, sounds)
     a_kbps = 96 if amap else 0
     for attempt in range(3):
@@ -153,7 +154,7 @@ def export_discord(src: Path, dst: Path, start: float = 0.0, end: Optional[float
               "-c:v", "libx264", "-preset", "medium", "-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.3)}k",
               "-bufsize", f"{v_kbps * 2}k", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
               *_audio(info, a_kbps), str(dst)], dur, progress)
-        if dst.stat().st_size <= target_mb * 1024 * 1024:
+        if dst.stat().st_size <= target_mb * 1e6:
             return dst
     raise EditError(f"Couldn't fit this clip under {target_mb:g} MB. Trim it shorter and try again.")
 
