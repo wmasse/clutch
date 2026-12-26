@@ -371,6 +371,65 @@ def test_thumbnails_two_at_a_time_newest_first(app, tmp_path, monkeypatch):
     assert wait(lambda: len(got) == 9) and hub._workers == 0
 
 
+def test_one_picture_at_a_time_and_saving_it(app, tmp_path, monkeypatch):
+    clip = tmp_path / "steps.mp4"  # picture n is an even grey of 16 + 3n, so its brightness says which one it is
+    subprocess.run([E.ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "color=black:s=1280x720:r=60:d=1,format=yuv420p,geq=lum='16+N*3':cb=128:cr=128",
+                    "-c:v", "libx264", "-qp", "4", "-g", "30", "-bf", "3", str(clip)], check=True)
+    p = W.Player()
+    p.s = {"recorder": {"export_dir": str(tmp_path / "out")}}
+    p.resize(700, 400)
+
+    def shown() -> int:
+        img = p.video.videoSink().videoFrame().toImage()
+        return -1 if img.isNull() else round(img.pixelColor(9, 9).red() / (3 * 255 / 219))
+    p.step(1)
+    p.save_picture()  # nothing is loaded: nothing happens
+    p.show()
+    p.load(clip)
+    assert wait(lambda: p.screen.currentIndex() == p.VIDEO and shown() >= 0)
+    p.player.pause()
+    p.player.setPosition(400)
+    assert wait(lambda: p.player.position() == 400 and shown() in (23, 24))
+    at = shown()
+    for n in (1, 1, 1, -1, -1, -1, -1):
+        p.step(n)
+        at += n
+        assert wait(lambda: shown() == at), (shown(), at)
+    p.save_picture()
+    p.snap_btn.click()  # a double click saves one
+    assert wait(lambda: not p.saved_btn.isHidden())
+    pics = list((tmp_path / "out").iterdir())
+    assert len(pics) == 1 and pics[0].name == f"steps 0m{at / 60:05.2f}s.png"
+    img = W.QPixmap(str(pics[0])).toImage()
+    assert (img.width(), img.height()) == (1280, 720) and round(img.pixelColor(9, 9).red() / (3 * 255 / 219)) == at
+    seen = []
+    monkeypatch.setattr(W, "show_in_folder", seen.append)
+    p.saved_btn.click()
+    assert seen == pics
+    monkeypatch.setattr(W.QMessageBox, "warning", lambda *a: seen.append(a[1]))
+    p.s["recorder"]["export_dir"] = str(clip / "no")  # not a folder
+    p.save_picture()
+    assert wait(lambda: len(seen) == 2) and "Couldn't save" in seen[1] and p.snap_btn.isEnabled()
+    p.release()
+
+
+def test_a_volume_for_each_sound(app):
+    s = W.SoundPicker(["all", "game", "discord", "mic"], title="Sound")
+    assert s.volumes.isHidden() and s.sounds() is None
+    s.vol_btn.click()
+    s.vols[2].setValue(50)
+    assert s.sounds() == [(1, 1.0), (2, 0.5), (3, 1.0)] and s.names() == []
+    s.game_btn.click()
+    assert s.sounds() == [1] and not s.vols[2].isEnabled()  # its volume doesn't matter when it's left out
+    assert [c.text() for _, c in W.SoundPicker(["all", "game", "spotify", "music"]).boxes] == ["Game", "Spotify", "Spotify"]
+    s.vols[1].setValue(0)
+    assert s.sounds() == []
+    s.vol_btn.click()  # hidden again: as recorded
+    s.pick([])
+    assert s.sounds() is None
+
+
 def test_older_small_thumbnails_are_renewed_quietly(app, tmp_path, monkeypatch):
     monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
     big = tmp_path / "big.mp4"

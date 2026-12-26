@@ -114,3 +114,74 @@ def test_instant_trim_starts_where_it_says(tmp_path, start, sounds, all_tracks):
     white, tone = _events(out)
     assert abs(white - (5 - first)) < 0.07  # a few frames
     assert abs(tone - white) < 0.03         # sound in step (the source itself measures 0.013)
+
+
+def test_the_graphics_card_is_tried_once_and_never_in_a_game(clip, tmp_path, monkeypatch):
+    ran, real, playing = [], E.subprocess.run, [True]
+    monkeypatch.setattr(E, "_card", None)
+    monkeypatch.setattr(E, "_playing", lambda: playing[0])
+    monkeypatch.setattr(E.subprocess, "run", lambda *a, **k: ran.append(a) or real(*a, **k))
+    assert not E.use_card() and not ran  # not even tried out while you play
+    playing[0] = False
+    first = E.use_card()
+    assert E.use_card() == first and len(ran) == 1
+    playing[0] = True
+    assert not E.use_card()
+
+
+def test_exports_fall_back_to_the_processor(clip, tmp_path, monkeypatch):
+    used, real = [], E._run
+    monkeypatch.setattr(E, "_card", True)
+    monkeypatch.setattr(E, "_playing", lambda: False)
+
+    def run(args, total, progress):
+        used.append("card" if "h264_nvenc" in args else "x264")
+        if used[-1] == "card":
+            raise E.EditError("no encoder left")
+        real(args, total, progress)
+    monkeypatch.setattr(E, "_run", run)
+    out = E.export_trim(clip, tmp_path / "t.mp4", 1, 2)
+    assert abs(E.probe(out).duration - 1) < 0.1 and used == ["card", "x264"]
+    E.export_vertical(clip, tmp_path / "v.mp4", 1, 2)
+    assert used == ["card", "x264", "x264"]  # not tried again
+
+    def cancelled(args, total, progress):
+        used.append("cancelled")
+        raise E.Cancelled()
+    monkeypatch.setattr(E, "_card", True)
+    monkeypatch.setattr(E, "_run", cancelled)
+    with pytest.raises(E.Cancelled):
+        E.export_trim(clip, tmp_path / "c.mp4", 1, 2)
+    assert used[3:] == ["cancelled"]  # cancelling isn't a reason to start over
+
+
+def test_trim_on_the_graphics_card_is_exact(clip, tmp_path, monkeypatch):
+    monkeypatch.setattr(E, "_playing", lambda: False)
+    if not E.use_card():
+        pytest.skip("this PC's graphics card can't encode")
+    used, real = [], E._run
+    monkeypatch.setattr(E, "_run", lambda args, *a: (used.append("h264_nvenc" in args), real(args, *a)))
+    out = E.export_trim(clip, tmp_path / "t.mp4", 1.0, 3.5)
+    p = E.probe(out)
+    assert used == [True] and abs(p.duration - 2.5) < 0.1 and E.plays_anywhere(out, p)
+    err = subprocess.run([E.ffmpeg_exe(), "-hide_banner", "-i", str(out), "-ss", "1", "-i", str(clip), "-lavfi",
+                          "[0:v][1:v]ssim=shortest=1", "-f", "null", "-"], capture_output=True, text=True).stderr
+    assert float(err.split("All:")[1].split()[0]) > 0.98  # the same pictures at the same times
+
+
+def test_sounds_at_their_own_volume(tmp_path):
+    src = tmp_path / "two.mp4"
+    subprocess.run([E.ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30",
+                    "-f", "lavfi", "-i", "sine=frequency=300", "-f", "lavfi", "-i", "sine=frequency=3000", "-t", "2",
+                    "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-c:a", "aac", str(src)], check=True)
+
+    def level(path, hz):
+        err = subprocess.run([E.ffmpeg_exe(), "-hide_banner", "-i", str(path), "-af",
+                              f"bandpass=f={hz}:w=60,volumedetect", "-f", "null", "-"], capture_output=True, text=True)
+        return float(err.stderr.split("mean_volume: ")[1].split()[0])
+    even = E.export_trim(src, tmp_path / "even.mp4", 0, 2, sounds=[0, 1])
+    half = E.export_trim(src, tmp_path / "half.mp4", 0, 2, sounds=[0, (1, 0.5)])
+    alone = E.with_sound(src, tmp_path / "alone.mp4", [(1, 1.5)])
+    assert abs(level(half, 300) - level(even, 300)) < 0.5
+    assert abs(level(even, 3000) - level(half, 3000) - 6) < 0.7  # half as strong is 6 dB less
+    assert abs(level(alone, 3000) - level(even, 3000) - 3.5) < 0.7

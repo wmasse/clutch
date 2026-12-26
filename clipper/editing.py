@@ -9,9 +9,10 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 
 Progress = Optional[Callable[[float], None]]
+Sounds = Optional[list[Union[int, tuple[int, float]]]]  # audio tracks, each at its own volume if it's (track, volume)
 _NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: no console flashing up over your game
 _LOW = 0x00004000        # below-normal priority: the game goes first if you tab back in
 
@@ -107,23 +108,82 @@ def _x264(crf: int = 18) -> list[str]:
             "-movflags", "+faststart"]
 
 
+def _nvenc(cq: int, kbps: int = 0) -> list[str]:
+    """The graphics card's encoder at a steady quality, never above kbps."""
+    cap = ["-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k"] if kbps else []
+    return ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq", "-rc", "vbr", "-cq", str(cq), "-b:v", "0", *cap,
+            "-rc-lookahead", "32", "-bf", "3", "-b_ref_mode", "middle", "-profile:v", "high", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart"]
+
+
+_card: Optional[bool] = None  # can this PC's graphics card encode? None = not tried yet in this run
+
+
+def _playing() -> bool:
+    from .settings import DEFAULTS
+    from .winutil import process_running
+    return any(process_running(n) for n in DEFAULTS["general"]["process_names"])
+
+
+def use_card() -> bool:
+    """Encode on the graphics card? Tried out once (under a second), at the first export. Never while Overwatch runs:
+    the game needs the card more."""
+    global _card
+    if _card is None or _card:
+        if _playing():
+            return False
+    if _card is None:
+        try:
+            _card = subprocess.run([ffmpeg_exe(), "-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                                    "color=black:s=640x360:r=30:d=0.2", *_nvenc(20), "-f", "null", "-"],
+                                   capture_output=True, timeout=15, creationflags=_NO_WINDOW | _LOW).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            _card = False
+    return _card
+
+
+def _encode(src: Path, info: Probe, args: list[str], crf: int, cq: int, dst: Path, dur: float,
+            progress: Progress) -> None:
+    """Run ffmpeg with the card's encoder if that's possible, else (or if it gives up) with the processor's: x264 at crf, or
+    the card at cq, which looks at least as good at one less than crf but makes bigger files."""
+    global _card
+    if use_card():
+        # never more than what the clip itself uses
+        kbps = max(8000, int(Path(src).stat().st_size * 8 / 1000 / max(info.duration, 0.1)))
+        try:
+            return _run([*args, *_nvenc(cq, kbps), str(dst)], dur, progress)
+        except Cancelled:
+            raise
+        except EditError:
+            pass  # every encoder on it is taken, the driver was just updated, ...
+        _run([*args, *_x264(crf), str(dst)], dur, progress)
+        _card = False  # that worked, so it was the card: don't try again until CLUTCH restarts
+        return
+    _run([*args, *_x264(crf), str(dst)], dur, progress)
+
+
 def _audio(info: Probe, kbps: int = 160) -> list[str]:
     return ["-c:a", "aac", "-b:a", f"{kbps}k"] if info.has_audio else ["-an"]
 
 
-def _sound(info: Probe, sounds: Optional[list[int]]) -> tuple[str, list[str]]:
+def _sound(info: Probe, sounds: Sounds) -> tuple[str, list[str]]:
     """Which sound goes into an export: None = the full mix (track 0), [] = silent, or the audio
-    tracks to blend. Returns (filter, -map arguments)."""
+    tracks to blend, as numbers or (number, volume) with 1.0 = as recorded. Returns (filter, -map arguments)."""
     if not info.has_audio or sounds == []:
         return "", []
-    picked = [i for i in sounds or [0] if i < info.audio_streams] or [0]
-    if len(picked) == 1:
-        return "", ["-map", f"0:a:{picked[0]}"]
-    mix = "".join(f"[0:a:{i}]" for i in picked) + f"amix=inputs={len(picked)}:duration=longest:normalize=0[snd]"
-    return mix, ["-map", "[snd]"]
+    pairs = [s if isinstance(s, tuple) else (s, 1.0) for s in sounds or [0]]
+    picked = [(i, v) for i, v in pairs if i < info.audio_streams] or [(0, 1.0)]
+    if len(picked) == 1 and picked[0][1] == 1:
+        return "", ["-map", f"0:a:{picked[0][0]}"]
+    mix = "".join(f"[0:a:{i}]volume={v:.2f}[s{i}];" for i, v in picked if v != 1)
+    mix += "".join(f"[s{i}]" if v != 1 else f"[0:a:{i}]" for i, v in picked)
+    mix += f"amix=inputs={len(picked)}:duration=longest:normalize=0"
+    if any(v > 1 for _, v in picked):
+        mix += ",alimiter=limit=0.97:level=0:latency=1"  # louder than recorded, but never crackling
+    return mix + "[snd]", ["-map", "[snd]"]
 
 
-def with_sound(src: Path, dst: Path, sounds: Optional[list[int]], progress: Progress = None) -> Path:
+def with_sound(src: Path, dst: Path, sounds: Sounds, progress: Progress = None) -> Path:
     """A copy of the clip with only the chosen sounds. The picture is copied as it is."""
     info = probe(src)
     mix, amap = _sound(info, sounds)
@@ -144,14 +204,14 @@ def unique_path(p: Path) -> Path:
 
 
 def export_trim(src: Path, dst: Path, start: float, end: Optional[float], progress: Progress = None,
-                sounds: Optional[list[int]] = None, all_tracks: bool = False) -> Path:
+                sounds: Sounds = None, all_tracks: bool = False) -> Path:
     """Frame-accurate cut at full quality. all_tracks keeps every separate sound track."""
     info = probe(src)
     ss, dur = _span(info, start, end)
     mix, amap = ("", ["-map", "0:a?"]) if all_tracks else _sound(info, sounds)
-    _run(["-ss", f"{ss:.3f}", "-i", str(src), "-t", f"{dur:.3f}", *(["-filter_complex", mix] if mix else []),
-          "-map", "0:v:0", *amap, *_x264(18), *_audio(info), str(dst)],
-         dur, progress)
+    _encode(src, info, ["-ss", f"{ss:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
+                        *(["-filter_complex", mix] if mix else []), "-map", "0:v:0", *amap, *_audio(info)],
+            18, 17, dst, dur, progress)
     return dst
 
 
@@ -172,7 +232,7 @@ def lead_in(src: Path, start: float) -> float:
 
 
 def export_trim_instant(src: Path, dst: Path, start: float, end: Optional[float], progress: Progress = None,
-                        sounds: Optional[list[int]] = None, all_tracks: bool = False) -> float:
+                        sounds: Sounds = None, all_tracks: bool = False) -> float:
     """Cut without encoding: done at once, and the picture is exactly the original's. It starts up to a few seconds
     early (see lead_in) and ends within a few frames. Returns where in src the new clip really starts."""
     info = probe(src)
@@ -187,9 +247,16 @@ def export_trim_instant(src: Path, dst: Path, start: float, end: Optional[float]
     return first
 
 
+def discord_height(kbps: float, fps: int) -> int:
+    """The sharpest picture at this bitrate, seen full screen. Measured (VMAF, December 2026) on fights from real clips:
+    more pixels than this only turn into blocks. x264, because it gives the better picture for its size; the graphics
+    card would need several tries to hit the size, which takes as long."""
+    return 1080 if kbps >= (7000 if fps > 30 else 4500) else 720 if kbps >= 2200 else 540 if kbps >= 1200 else 360
+
+
 def export_discord(src: Path, dst: Path, start: float = 0.0, end: Optional[float] = None,
                    target_mb: float = DISCORD_MB, progress: Progress = None,
-                   sounds: Optional[list[int]] = None) -> Path:
+                   sounds: Sounds = None) -> Path:
     """Fits under Discord's upload limit: picks a bitrate from the length, lowers resolution when the
     bitrate gets thin, and retries smaller if the first pass overshoots."""
     info = probe(src)
@@ -199,9 +266,8 @@ def export_discord(src: Path, dst: Path, start: float = 0.0, end: Optional[float
     a_kbps = 96 if amap else 0
     for attempt in range(3):
         v_kbps = max(150, int(budget_kbit / dur - a_kbps) * (0.9 ** attempt))
-        height = 1080 if v_kbps >= 4500 else 720 if v_kbps >= 1800 else 540 if v_kbps >= 900 else 360
-        height = min(height, info.height)
         fps = 60 if v_kbps >= 2500 and info.fps > 50 else 30
+        height = min(discord_height(v_kbps, fps), info.height)
         _run(["-ss", f"{ss:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
               "-filter_complex", f"[0:v:0]scale=-2:{height}:flags=lanczos,fps={fps}[v]" + (f";{mix}" if mix else ""),
               "-map", "[v]", *amap,
@@ -215,7 +281,7 @@ def export_discord(src: Path, dst: Path, start: float = 0.0, end: Optional[float
 
 def export_vertical(src: Path, dst: Path, start: float = 0.0, end: Optional[float] = None,
                     mode: str = "crop", progress: Progress = None,
-                    sounds: Optional[list[int]] = None) -> Path:
+                    sounds: Sounds = None) -> Path:
     """1080x1920 for YouTube Shorts / TikTok / Reels.
     crop: centre crop (keeps your crosshair and the kill banners, cuts the HUD edges).
     fit:  the whole frame in the middle over a blurred, zoomed copy of itself."""
@@ -227,8 +293,12 @@ def export_vertical(src: Path, dst: Path, start: float = 0.0, end: Optional[floa
     else:
         vf = "[0:v:0]crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920:flags=lanczos[v]"
     mix, amap = _sound(info, sounds)
-    _run(["-ss", f"{ss:.3f}", "-i", str(src), "-t", f"{dur:.3f}", "-filter_complex", vf + (f";{mix}" if mix else ""),
-          "-map", "[v]", *amap, *_x264(20), *_audio(info), str(dst)], dur, progress)
+    args = ["-ss", f"{ss:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
+            "-filter_complex", vf + (f";{mix}" if mix else ""), "-map", "[v]", *amap, *_audio(info)]
+    if mode == "fit":  # the blur is what takes long, so the card wouldn't make it faster
+        _run([*args, *_x264(20), str(dst)], dur, progress)
+    else:
+        _encode(src, info, args, 20, 21, dst, dur, progress)
     return dst
 
 

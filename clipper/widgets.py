@@ -9,11 +9,12 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import QEvent, QMimeData, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import (QColor, QDesktopServices, QFontMetrics, QKeySequence, QPainter, QPen, QPixmap, QPolygonF,
+                           QShortcut)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout,
-                               QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar,
+                               QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar,
                                QPushButton, QRadioButton, QSlider, QStackedWidget, QStyle, QStyleOptionButton,
                                QStylePainter, QToolTip, QVBoxLayout, QWidget)
 
@@ -46,6 +47,12 @@ def fill_hero_combo(combo: QComboBox, settings: dict, first: str = "Unknown") ->
         combo.insertSeparator(combo.count())
         for n in names:
             combo.addItem(n)
+
+
+def sound_name(track: str) -> str:
+    """A sound track's name as shown. Some clips store "spotify" where CLUTCH's own say "music"."""
+    from .recorder import AUDIO_NAMES
+    return AUDIO_NAMES.get(track) or track[:1].upper() + track[1:]
 
 
 def fmt_ms(ms: int) -> str:
@@ -242,7 +249,7 @@ class ClipCard(QWidget):
         row.addStretch()
         v.addLayout(row)
         hs = item.meta.get("headshots", 0)
-        bits = [f"{hs} lethal HS"] if hs else []
+        bits = [f"{hs} headshot{'s' * (hs != 1)}"] if hs else []
         bits.append(item.when.strftime("%H:%M"))
         v.addWidget(lbl("  ·  ".join(bits), "muted"))
         v.addStretch()
@@ -556,6 +563,7 @@ class Player(QWidget):
     """The video, its timeline, and one row of controls."""
     VIDEO, POSTER, BROKEN = 0, 1, 2
     NARROW = 560  # below this the volume slider goes; the mute button stays
+    pictureSaved = Signal(str)  # its path, or "" if it couldn't be saved
 
     def __init__(self, fullscreen: Callable[[], None] | None = None):
         super().__init__()
@@ -620,12 +628,25 @@ class Player(QWidget):
         bar.addStretch(1)
         for w in (self.speed, self.sound, self.mute_btn, self.vol):
             bar.addWidget(w)
+        icons.GLYPHS.setdefault("camera", 0xE722)
+        self.snap_btn = button("", self.save_picture, "quiet", "camera", "Save this picture")
+        self.saved_btn = button("Saved", lambda: self._picture and show_in_folder(Path(self._picture)), "quiet", "folder",
+                                "Show the picture in its folder")
+        self.saved_btn.hide()
+        self._picture = ""
+        self._hide_saved = QTimer(self, singleShot=True, interval=8000)
+        self._hide_saved.timeout.connect(self._saved_away)
+        self.pictureSaved.connect(self._picture_saved)
+        bar.insertWidget(bar.indexOf(self.speed), self.saved_btn)
+        bar.addWidget(self.snap_btn)
         if fullscreen:
             self.full_btn = button("", fullscreen, "quiet", "fullscreen", "Full screen (F)")
             bar.addWidget(self.full_btn)
         v.addLayout(bar)
         no_wheel(self)
         own_keys(self)
+        for key, n in ((Qt.Key_Comma, -1), (Qt.Key_Period, 1)):  # they only work while the player is on screen
+            QShortcut(QKeySequence(key), self, lambda n=n: self.step(n))
 
         self.player.tracksChanged.connect(self._pick_sound)
         self.player.positionChanged.connect(self._pos)
@@ -638,7 +659,66 @@ class Player(QWidget):
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
-        self.vol.setVisible(self.width() >= self.NARROW)
+        self._fit_bar()
+
+    def _fit_bar(self) -> None:
+        saved = not self.saved_btn.isHidden()
+        self.vol.setVisible(self.width() >= self.NARROW + (90 if saved else 0))
+        self.speed.setVisible(not saved or self.width() >= self.NARROW)
+
+    def step(self, n: int) -> None:
+        """Stop, and go one picture forward (1) or back (-1)."""
+        if self.screen.currentIndex() != self.VIDEO:
+            return
+        self.player.pause()
+        frame = self.video.videoSink().videoFrame()
+        a, b = frame.startTime(), frame.endTime()  # microseconds
+        if not frame.isValid() or a < 0:
+            return
+        half = (b - a) / 2 if b > a else 8000
+        at = round((b + half if n > 0 else a - half) / 1000) if b > a else round(a / 1000 + n * 17)
+        self.player.setPosition(max(0, min(at, self.player.duration() - 1)))
+
+    def save_picture(self) -> None:
+        """The picture you see now, at the video's own size, as a PNG in the exports folder."""
+        frame = self.video.videoSink().videoFrame()
+        if not self._path or self.screen.currentIndex() != self.VIDEO or not frame.isValid():
+            return
+        from .editing import unique_path
+        src, img = self._path, frame.toImage()
+        at = max(0, frame.startTime() / 1e6 if frame.startTime() >= 0 else self.player.position() / 1000)
+        settings = getattr(self.window(), "s", None) or {}
+        self.snap_btn.setEnabled(False)
+
+        def work() -> None:
+            out = ""
+            try:
+                folder = Path(settings.get("recorder", {}).get("export_dir") or src.parent)
+                folder.mkdir(parents=True, exist_ok=True)
+                p = unique_path(folder / f"{src.stem} {int(at // 60)}m{at % 60:05.2f}s.png")
+                if img.save(str(p), "PNG"):
+                    out = str(p)
+            except OSError:
+                pass
+            try:
+                self.pictureSaved.emit(out)
+            except RuntimeError:
+                pass  # closed meanwhile
+        threading.Thread(target=work, daemon=True).start()
+
+    def _picture_saved(self, path: str) -> None:
+        self.snap_btn.setEnabled(True)
+        if not path:
+            QMessageBox.warning(self, "Couldn't save the picture", "Is there room on the drive with your exports folder?")
+            return
+        self._picture = path
+        self.saved_btn.show()
+        self._fit_bar()
+        self._hide_saved.start()
+
+    def _saved_away(self) -> None:
+        self.saved_btn.hide()
+        self._fit_bar()
 
     def _state(self, *_a) -> None:
         S, M = QMediaPlayer.PlaybackState, QMediaPlayer.MediaStatus
@@ -698,8 +778,8 @@ class Player(QWidget):
 
     def load(self, path: Path, autoplay: bool = True, markers: list | None = None,
              sounds: list[str] | None = None, trim: tuple[float, float | None] | None = None) -> None:
-        from .recorder import AUDIO_NAMES
         self._path = Path(path)
+        self._saved_away()
         thumb = store.thumb_path(self._path)
         self.poster.show_picture(thumb if thumb.exists() else None)
         self.screen.setCurrentIndex(self.POSTER)
@@ -711,7 +791,7 @@ class Player(QWidget):
         self.time.setText("0:00 / 0:00")
         self.sound.blockSignals(True)
         self.sound.clear()
-        self.sound.addItems([AUDIO_NAMES.get(k, k) for k in sounds or []])
+        self.sound.addItems([sound_name(k) for k in sounds or []])
         self.sound.blockSignals(False)
         self.sound.setVisible(len(sounds or []) > 1)
         self.player.setSource(QUrl.fromLocalFile(str(path)))
@@ -839,26 +919,62 @@ class TrimRow(QHBoxLayout):
 
 class SoundPicker(QWidget):
     """Tick which sounds go into an export. Hidden for clips recorded with one combined sound.
-    names: the ones to start with, as in recorder.export_sounds (empty = all)."""
+    names: the ones to start with, as in recorder.export_sounds (empty = all). With a title there's also a volume for
+    each sound."""
 
-    def __init__(self, tracks: list[str] | None, names: list[str] | None = None):
+    def __init__(self, tracks: list[str] | None, names: list[str] | None = None, title: str = ""):
         super().__init__()
-        from .recorder import AUDIO_NAMES
-        h = QHBoxLayout(self)
-        h.setContentsMargins(0, 0, 0, 0)
+        rows = QVBoxLayout(self)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(T.S2)
+        h = QHBoxLayout()
         h.setSpacing(T.S3)
+        head = QHBoxLayout() if title else h  # the buttons go beside the title if there is one
+        if title:
+            head.setSpacing(T.S1)
+            head.addWidget(label(title, "section"))
+            head.addStretch()
+            rows.addLayout(head)
+        rows.addLayout(h)
+        self.volumes = QWidget()  # only after a click: most of the time nobody needs them
+        grid = QGridLayout(self.volumes)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(T.S2)
+        grid.setVerticalSpacing(T.S1)
+        self.vols: dict[int, QSlider] = {}
         self.tracks = list(tracks or [])
         self.boxes: list[tuple[int, QCheckBox]] = []
         for i, key in enumerate(self.tracks):
             if key == "all":
                 continue
-            c = QCheckBox(AUDIO_NAMES.get(key, key))
+            c = QCheckBox(sound_name(key))
             self.boxes.append((i, c))
             h.addWidget(c)
+            s, pct = QSlider(Qt.Horizontal), lbl("100%", "muted")
+            s.setRange(0, 150)
+            s.setPageStep(10)
+            s.setValue(100)
+            s.setAccessibleName(f"{c.text()} volume")
+            s.setToolTip("100% is as loud as it was recorded")
+            pct.setFixedWidth(pct.fontMetrics().horizontalAdvance("150%") + 4)
+            s.valueChanged.connect(lambda x, p=pct: p.setText(f"{x}%"))
+            c.toggled.connect(s.setEnabled)
+            self.vols[i] = s
+            n = len(self.vols) - 1
+            for col, w in enumerate((lbl(c.text(), "muted"), s, pct)):
+                grid.addWidget(w, n // 2, n % 2 * 4 + col)
+        grid.setColumnMinimumWidth(3, T.S3)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(5, 1)
+        self.volumes.hide()
+        rows.addWidget(self.volumes)
         h.addStretch()
+        self.vol_btn = button("Volumes", self._show_volumes, "quiet", tip="Make one sound louder or quieter")
+        self.vol_btn.setVisible(bool(title))
+        head.addWidget(self.vol_btn)
         self.game_btn = button("Game only", lambda: self.pick(["game"]), tip="Leave out voices and music")
         self.game_btn.setVisible("game" in self.tracks and len(self.boxes) > 1)
-        h.addWidget(self.game_btn)
+        head.addWidget(self.game_btn)
         self.pick(names or [])
         if not self.boxes:
             self.hide()
@@ -874,9 +990,19 @@ class SoundPicker(QWidget):
         on = [self.tracks[i] for i, c in self.boxes if c.isChecked()]
         return [] if len(on) == len(self.boxes) else on
 
-    def sounds(self) -> list[int] | None:
-        """None = everything (the full mix), otherwise the ticked audio tracks."""
+    def _show_volumes(self) -> None:
+        self.volumes.setVisible(self.volumes.isHidden())
+        if self.volumes.isHidden():  # what you can't see doesn't count
+            for s in self.vols.values():
+                s.setValue(100)
+        self.vol_btn.setText("Volumes" if self.volumes.isHidden() else "Normal volumes")
+
+    def sounds(self) -> list | None:
+        """None = everything (the full mix), otherwise the ticked audio tracks: numbers, or (number, volume) if you
+        changed a volume. As editing's exports take them."""
         on = [i for i, c in self.boxes if c.isChecked()]
+        if any(self.vols[i].value() != 100 for i in on):
+            return [(i, self.vols[i].value() / 100) for i in on if self.vols[i].value()]
         if len(on) == len(self.boxes):
             return usual_sound(self.tracks)
         return on
@@ -1199,7 +1325,7 @@ def copy_for_discord(win, item: ClipItem, trim: tuple[float, float | None] | Non
 
 
 def _discord_file(item: ClipItem, settings: dict, a: float, b: float | None, limit: float,
-                  sounds: list[int] | None, progress) -> Path:
+                  sounds: list | None, progress) -> Path:
     from . import editing as E
     dst = E.unique_path(_export_dir(item, settings) / f"{Path(item.path).stem} [discord].mp4")
     try:
@@ -1230,7 +1356,7 @@ EXPORTS = [
     ("trim", "Trimmed clip", "Just the part you picked, in full quality."),
     ("instant", "Trimmed clip, instant", "Checking how close it can start…"),
     ("discord", "Discord", "Under {mb:g} MB, so it uploads without a problem."),
-    ("crop", "Shorts / TikTok", "Vertical, centred on your crosshair."),
+    ("crop", "Shorts / TikTok", "Vertical, centered on your crosshair."),
     ("fit", "Shorts, full frame", "Vertical, the whole screen over a blurred background."),
 ]
 
@@ -1295,10 +1421,9 @@ class ExportDialog(QDialog):
             self.choices["trim"].allow(False, "Set a start or an end on the timeline first.")
         pick = self.choices.get(preset)
         (pick if pick and pick.radio.isEnabled() else self.choices["discord"]).radio.setChecked(True)
-        self.sound = SoundPicker(item.meta.get("audio_tracks"), settings["recorder"].get("export_sounds"))
+        self.sound = SoundPicker(item.meta.get("audio_tracks"), settings["recorder"].get("export_sounds"), "Sound")
         if self.sound.boxes:
             v.addSpacing(T.S1)
-            v.addWidget(label("Sound", "section"))
         v.addWidget(self.sound)
         self.bar = _bar()
         v.addWidget(self.bar)
