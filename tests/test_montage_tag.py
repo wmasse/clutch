@@ -1,4 +1,5 @@
 """The "used in a montage" tag: shown on every clip, filterable, and never lost."""
+from clipper.cards import TagRole
 from clipper.common import retry
 from clipper.recorder import read_sidecar, set_montages, write_sidecar
 from tests.test_library import make, win  # noqa: F401
@@ -8,15 +9,15 @@ def test_tag_shows_filters_and_survives_edits(win):  # noqa: F811
     lib = win.library
     lib.open_hero("Hanzo")
     grid = lib.grid
-    tags = lambda: sorted(grid.list.itemWidget(grid.list.item(r)).tag.text() for r in range(grid.list.count()))
-    assert tags() == ["NOT USED YET", "NOT USED YET"]
+    tags = lambda: sorted(grid.list.clips.index(r).data(TagRole) for r in range(grid.list.count()))
+    assert tags() == ["Not used yet", "Not used yet"]
     it = grid.shown()[0]
 
     set_montages(it.path, ["82 92"])  # another program tags it while CLUTCH holds the old details
     lib.toggle_fav(it)
     assert read_sidecar(it.path)["montages"] == ["82 92"] and read_sidecar(it.path)["fav"]
     grid.populate()
-    assert tags() == ["NOT USED YET", "USED IN MONTAGE"]
+    assert tags() == ["Not used yet", "Used in montage"]
 
     grid.used.setCurrentText("Not used yet")
     assert grid.list.count() == 1 and not grid.shown()[0].montages

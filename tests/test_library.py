@@ -107,11 +107,12 @@ def wait(cond, secs=8):
 
 
 def test_library_flow(win):
+    from clipper import library
     lib = win.library
-    assert lib.currentIndex() == 0
+    assert lib.currentIndex() == library.CLIPS and lib.grid.list.count() == 2  # opens on the clips, not the heroes
     lib.open_hero("Hanzo")
     assert lib.grid.list.count() == 2 and lib.grid.title.text() == "HANZO"
-    lib.grid.watch(lib.grid.list.item(0))
+    lib.grid.watch(0)
     page = lib.clip
     assert lib.currentIndex() == 2 and len(QApplication.topLevelWidgets()) >= 1 and page.window() is win
     slider = page.player.slider
@@ -167,3 +168,236 @@ def test_rename_never_overwrites_another_clip(win):
     a, b = win.store.saved_clips()
     new = win.store.rename(a, b.path.stem)
     assert new.exists() and b.path.exists() and new != b.path
+
+
+# ---- finding clips
+def add(win, name, hero="Hanzo", days_ago=0.0, **meta):
+    """A clip that's only a name and its details: nothing here plays it."""
+    from datetime import datetime, timedelta
+    p = Path(win.s["recorder"]["save_dir"]) / hero / f"{name}.mp4"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x")
+    when = datetime.now() - timedelta(days=days_ago)
+    p.with_suffix(".json").write_text(json.dumps({"title": name, "hero": hero, "kills": 3,
+                                                  "captured_at": when.isoformat(), **meta}))
+    return p
+
+
+@pytest.fixture
+def lib(win):
+    for c in win.store.saved_clips():
+        c.path.with_suffix(".json").unlink()
+        c.path.unlink()
+    add(win, "alpha", "Hanzo", 0, ult_kills=1, score=1)
+    add(win, "bravo", "Lúcio", 3, kills=5, fav=True, score=9)
+    add(win, "charlie", "Ana", 12, youtube_url="x", montages=["Midnight Drive"])
+    add(win, "delta", "Hanzo", 60, env_kills=1, kills=4, headshots=2)
+    win.library.reload()
+    return win.library
+
+
+def names(lib):
+    return [c.title for c in lib.grid.shown()]
+
+
+def search(lib, text):
+    lib.grid.search.setText(text)
+    lib.grid._fill()
+    return names(lib)
+
+
+def test_search_looks_at_names_heroes_dates_and_tags(lib):
+    from datetime import datetime, timedelta
+    assert names(lib) == ["alpha", "bravo", "charlie", "delta"]  # by the clip's own date
+    for text, want in (("lucio", ["bravo"]), ("LÚC", ["bravo"]), ("ultimate", ["alpha"]), ("5 kills", ["bravo"]),
+                       ("hanzo environ", ["delta"]), ("youtube", ["charlie"]), ("midnight", ["charlie"]),
+                       ("fav", ["bravo"]), ("today", ["alpha"]), ("headshot", ["delta"]), ("lph", ["alpha"]),
+                       ("zzz", [])):
+        assert search(lib, text) == want, text
+    old = datetime.now() - timedelta(days=60)
+    assert "delta" in search(lib, f"{old:%B} {old.day}")
+    lib.grid.search.setText("alpha")  # waits until you stop typing
+    assert "alpha" not in names(lib) or len(names(lib)) != 1
+    assert wait(lambda: names(lib) == ["alpha"], 2)
+
+
+def test_filters_sorting_and_clear(lib):
+    g = lib.grid
+    assert g.clear_btn.isHidden()
+    for text, want in (("Today", ["alpha"]), ("Last 7 days", ["alpha", "bravo"]),
+                       ("Last 30 days", ["alpha", "bravo", "charlie"]),
+                       ("Any time", ["alpha", "bravo", "charlie", "delta"])):
+        g.days.setCurrentText(text)
+        assert names(lib) == want
+    g.sort.setCurrentText("Best plays")
+    assert names(lib)[0] == "bravo"
+    g.sort.setCurrentText("Oldest")
+    assert names(lib) == ["delta", "charlie", "bravo", "alpha"]
+    g.sort.setCurrentText("Newest")
+    g.heroes.setCurrentText("Support")
+    assert names(lib) == ["bravo", "charlie"]
+    g.heroes.setCurrentText("Hanzo")
+    assert names(lib) == ["alpha", "delta"] and g.title.text() == "HANZO" and not g.teach_btn.isHidden()
+    g.fav_only.setChecked(True)
+    assert names(lib) == [] and not g.empty.isHidden() and "Hanzo, favorites" in g.empty.text.text()
+    g.clear_btn.click()
+    assert len(names(lib)) == 4 and g.clear_btn.isHidden() and g.empty.isHidden() and g.title.text() == "LIBRARY"
+
+
+def test_ctrl_f_brings_the_search_box_out(lib, win):
+    lib.grid.list.set_current_row(1)
+    assert lib.grid.bars.currentIndex() == 1  # the selection's buttons cover it
+    win.search()
+    assert lib.grid.bars.currentIndex() == 0 and not lib.grid.selected()
+    lib.show_deleted()
+    win.search()
+    assert lib.currentIndex() == 1 and lib.grid.bars.currentIndex() == 0
+
+
+def test_coming_back_from_a_clip_keeps_your_place(lib, win):
+    for i in range(80):
+        add(win, f"n{i:02}", "Genji", 1 + i / 100)
+    lib.reload()
+    lib.grid.list.set_current_row(60)
+    QApplication.processEvents()
+    at = lib.grid.list.verticalScrollBar().value()
+    assert at > 0
+    lib.grid.watch(60)
+    lib.clip.close_clip()
+    QApplication.processEvents()
+    assert lib.grid.list.verticalScrollBar().value() == at and lib.grid.list.selected_rows() == [60]
+    lib.grid.watch(60)
+    lib.clip.step(1)
+    lib.clip.close_clip()
+    assert lib.grid.list.selected_rows() == [61]  # the one you watched last
+
+
+# ---- several clips at once
+def test_actions_on_a_selection(lib, win, monkeypatch):
+    from clipper import library
+    g = lib.grid
+    pick = lambda *rows: g.list.select_paths([g.list.item(r).path for r in rows], emit=True)
+    pick(0)
+    assert g.bars.currentIndex() == 1 and g.copy_btn.isEnabled() and not g.montage_btn.isEnabled()
+    pick(0, 1)
+    assert not g.copy_btn.isEnabled() and g.montage_btn.isEnabled() and g.picked.text() == "2 selected"
+    g.fav_btn.click()  # one of them already is: both are now
+    assert [bool(read_sidecar(c.path).get("fav")) for c in g.shown()] == [True, True, False, False]
+    assert g.list.selected_rows() == [0, 1] and g.fav_btn.text() == "Unfavorite"
+    used = []
+    monkeypatch.setattr(win.montage_page, "use_clips", used.extend)
+    g.use_btn.click()
+    assert used == g.list.selected_paths()
+
+    asked = []
+    monkeypatch.setattr(library, "confirm", lambda *a, **k: asked.append(a) or False)
+    g.delete_selected()
+    assert len(asked) == 1 and len(g.shown()) == 4
+    monkeypatch.setattr(library, "confirm", lambda *a, **k: asked.append(a) or True)
+    g.delete_selected()
+    assert names(lib) == ["charlie", "delta"] and g.bars.currentIndex() == 0
+    pick(0)
+    g.delete_selected()  # one clip: no question
+    assert len(asked) == 2 and names(lib) == ["delta"] and len(win.store.binned_clips()) == 3
+    assert win.undo_delete() and win.undo_delete() and win.undo_delete()
+    assert wait(lambda: len(names(lib)) == 4, 2)
+
+
+def test_a_clip_in_a_montage_being_made_stays(lib, win, monkeypatch):
+    from clipper import library
+    said = []
+    monkeypatch.setattr(library, "confirm", lambda *a, **k: True)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: said.append(a[2]))
+    keep = lib.grid.shown()[1]
+    win.store.in_montage = {keep.path}
+    lib.grid._delete(lib.grid.shown()[:3])
+    assert [c.path for c in lib.grid.shown()][0] == keep.path and len(names(lib)) == 2
+    assert said and "montage" in said[0]
+
+
+def test_recently_deleted(lib, win):
+    from clipper import library
+    d = lib.deleted
+    lib.show_deleted()
+    assert lib.currentIndex() == library.DELETED and not d.empty.isHidden() and d.restore_btn.isHidden()
+    lib.show_clips()
+    lib.grid._delete([lib.grid.shown()[0]])
+    lib.grid._delete([lib.grid.shown()[0]])
+    lib.show_deleted()
+    assert d.list.count() == 2 and not d.restore_btn.isEnabled() and "7 days" in d.header.sub.text()
+    card = d.list.clips.card(0)
+    assert card.tag == "7 days left" and card.note[1].startswith("Deleted today")
+    d.list.selectAll()
+    assert d.restore_btn.text() == "Restore 2"
+    d.restore_btn.click()
+    assert d.list.count() == 0 and win.store.binned_clips() == []
+    lib.home()
+    assert lib.currentIndex() == library.CLIPS and len(names(lib)) == 4
+
+
+# ---- heroes
+def test_heroes_with_clips_come_first(lib, win, monkeypatch):
+    from clipper import library
+    monkeypatch.setattr(library.LibraryPage, "teach_again", lambda self: {"Genji"})
+    clips, heroes = (w.findChild(library.Segmented) for w in (lib.grid, lib.heroes))
+    assert (clips.index(), heroes.index()) == (0, 1)
+    clips.group.button(1).click()
+    assert lib.currentIndex() == library.HEROES and (clips.index(), heroes.index()) == (0, 1)
+    shown = lambda: [t.hero for t in lib.heroes.scroll.widget().findChildren(library.HeroTile)]
+    assert shown() == ["Hanzo", "Ana", "Lúcio", "Genji"]  # Genji has no clips, but needs teaching again
+    lib.heroes.more.click()
+    assert wait(lambda: len(shown()) > 30, 2)
+    lib.open_hero("Genji")
+    assert lib.grid.teach_btn.text() == "Teach again" and "No Genji clips yet" == lib.grid.empty.title.text()
+    lib.show_clips()
+    assert lib.grid.hero is None and len(names(lib)) == 4
+
+
+# ---- one clip's page
+def test_clip_page_keys(win):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    lib = win.library
+    lib.grid.watch(0)
+    page, slider = lib.clip, lib.clip.player.slider
+    assert wait(lambda: slider.max > 3000 and len(slider.markers) == 2)
+    page.setFocus()
+    key = lambda k: (QTest.keyClick(page, k), QApplication.processEvents())
+    key(Qt.Key_A)
+    assert slider.has_trim()
+    key(Qt.Key_Escape)
+    assert not slider.has_trim() and lib.currentIndex() == 2
+    key(Qt.Key_B)
+    assert read_sidecar(page.current().path)["fav"] and page.fav.text() == "Unfavorite"
+    first = page.current().path
+    key(Qt.Key_X)  # only in Review
+    assert first.exists() and len(page.items) == 2
+    key(Qt.Key_Down)
+    assert page.i == 1
+    page.name.setFocus()
+    page.name.setText("")
+    QTest.keyClicks(page.name, "bad idea")
+    assert page.name.text() == "bad idea" and page.i == 1  # letters only type here
+    QTest.keyClick(page.name, Qt.Key_Return)
+    assert page.current().title == "bad idea"
+    page.fav.setFocus(Qt.TabFocusReason)
+    playing = page.player.player.playbackState()
+    before = bool(page.current().meta.get("fav"))
+    QTest.keyClick(page.fav, Qt.Key_Space)
+    assert bool(page.current().meta.get("fav")) != before and page.player.player.playbackState() == playing
+    page.setFocus()
+    key(Qt.Key_Delete)
+    assert len(page.items) == 1 and len(win.store.binned_clips()) == 1
+
+
+def test_filtering_300_clips_is_quick(lib, win):
+    for i in range(300):
+        add(win, f"n{i:03}", "Genji" if i % 2 else "Ana", i / 10)
+    lib.reload()
+    best = 9.0
+    for text in ("genji", "", "dec", "genji 3 kills", ""):
+        t = time.perf_counter()
+        search(lib, text)
+        best = min(best, time.perf_counter() - t)
+        print(text, round((time.perf_counter() - t) * 1000, 1), "ms")
+    assert best < 0.05

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from PySide6.QtCore import (QAbstractListModel, QItemSelection, QItemSelectionModel, QModelIndex, QPoint,
                             QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal)
@@ -80,10 +80,13 @@ class Card:
     timed: bool                   # CLUTCH knows when the kills are
     online: bool
     length: str
+    note: Optional[tuple[str, str]] = None  # the view's own words: on the picture, and under the name
     fit: Optional[tuple] = None   # (width, elided title, caption, elided hero) from the last paint
 
     @property
     def tag(self) -> str:
+        if self.note:
+            return self.note[0]
         return "Used in montage" if self.montages else "Not used yet"
 
     def words(self) -> list[str]:
@@ -95,13 +98,15 @@ class Card:
             bits.append(f"{self.when:%b} {self.when.day}, {self.when:%H:%M}")
         if self.length:
             bits.append(f"length {self.length}")
-        bits.append(self.tag)
+        bits += self.note[::-1] if self.note else [self.tag]
         return ", ".join(bits + ["favorite"] * self.fav + ["on YouTube"] * self.online)
 
     def tip(self) -> str:
         lines = [self.title, SEP.join([self.hero, *self.words()])]
         if self.when:
             lines.append(f"{self.when:%a %b} {self.when.day}, {self.when:%H:%M}")
+        if self.note:
+            lines += self.note[::-1]
         lines.append("Used in: " + ", ".join(self.montages) if self.montages else "Not used in a montage yet")
         if self.online:
             lines.append("Uploaded to YouTube")
@@ -136,6 +141,7 @@ class ClipModel(QAbstractListModel):
         self._cards: dict[str, Card] = {}
         self._dates: dict[str, Optional[datetime]] = {}  # of clips whose details don't say
         self._thumbs: dict[str, str] = {}
+        self.describe: Optional[Callable[[ClipItem], tuple[str, str]]] = None
 
     # ---- clips
     def set_items(self, items: list[ClipItem]) -> None:
@@ -173,6 +179,7 @@ class ClipModel(QAbstractListModel):
         c = self._cards.get(key)
         if c is None:
             c = self._cards[key] = make_card(it, _saved_date(it) or self._dates.get(key))
+            c.note = self.describe(it) if self.describe else None
         return c
 
     def refresh(self, path: Path | str) -> None:
@@ -219,7 +226,8 @@ class ClipModel(QAbstractListModel):
 def _tick(p: QPainter, c: QPointF, size: float, color: QColor, width: float) -> None:
     p.setPen(QPen(color, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     p.setBrush(Qt.NoBrush)
-    p.drawPolyline(QPolygonF([QPointF(c.x() - size * .5, c.y() + size * .02), QPointF(c.x() - size * .14, c.y() + size * .38),
+    p.drawPolyline(QPolygonF([QPointF(c.x() - size * .5, c.y() + size * .02),
+                              QPointF(c.x() - size * .14, c.y() + size * .38),
                               QPointF(c.x() + size * .5, c.y() - size * .36)]))
 
 
@@ -233,8 +241,7 @@ def _play(c: QPointF, size: float) -> QPainterPath:
 
 def _star() -> QPolygonF:
     from math import cos, pi, sin
-    return QPolygonF([QPointF((1 if i % 2 == 0 else .42) * sin(i * pi / 5), -(1 if i % 2 == 0 else .42) * cos(i * pi / 5))
-                      for i in range(10)])
+    return QPolygonF([QPointF(r * sin(i * pi / 5), -r * cos(i * pi / 5)) for i, r in enumerate((1, .42) * 5)])
 
 
 class ClipDelegate(QStyledItemDelegate):
@@ -297,7 +304,9 @@ class ClipDelegate(QStyledItemDelegate):
             bits.insert(0, (10, card.hero))
         if card.online and self.view.mode == GRID:
             bits.append((1, "YouTube"))
-        if card.when:
+        if card.note:
+            bits = [(1, card.note[1])]
+        elif card.when:
             bits.append((8, f"{card.when:%H:%M}") if self.view.mode == ROW else
                         (2 if self.view.mode == GRID else 9.5, f"{card.when:%b} {card.when.day}"))
         card.fit = (width, name, self._caption(bits, room), hero)
@@ -399,7 +408,7 @@ class ClipDelegate(QStyledItemDelegate):
             p.drawRoundedRect(t, T.R_THUMB, T.R_THUMB)
         # on the picture
         m = 6
-        if card.montages:
+        if card.montages and not card.note:
             self._pill(p, t.left() + m, t.top() + m, "Used" if pick else card.tag, self.c["ACCENT"], tick=True)
         elif not pick or not card.timed:
             self._pill(p, t.left() + m, t.top() + m, "Saved by hand" if pick else card.tag, self.c["TEXT_2"])
@@ -544,6 +553,15 @@ class ClipView(QListView):
         self._drop_picture(_key(path))
         self.clips.refresh(path)
 
+    @property
+    def describe(self) -> Optional[Callable[[ClipItem], tuple[str, str]]]:
+        """Set to a function of a clip to say something else on its card: (on the picture, under the name)."""
+        return self.clips.describe
+
+    @describe.setter
+    def describe(self, fn: Optional[Callable[[ClipItem], tuple[str, str]]]) -> None:
+        self.clips.describe = fn
+
     # ---- selection
     def _selected_keys(self) -> list[str]:
         return [_key(p) for p in self.selected_paths()]
@@ -650,7 +668,8 @@ class ClipView(QListView):
             card = wide - -(-gap * (cols - 1) // cols)
             tall = self.delegate.height_for(card)
             rows = -(-self.count() // cols)
-            if scrolls or rows * (tall + gap) - gap <= high:
+            if rows * (tall + gap) - gap <= high:  # also when it only fits because room was left for the bar
+                scrolls = False
                 break
         cell = QSize(wide, tall + gap)
         if (cols, cell, card) == (self.cols, self.cell, self._card_w) and not force:
