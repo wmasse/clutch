@@ -155,6 +155,16 @@ def test_notice(app):
     assert n.isHidden()
 
 
+def test_titles_are_level_on_every_page(app):
+    heads = [K.PageHeader("STATS", "Since May"), K.PageHeader("LIBRARY"), K.PageHeader("HANZO", "3 clips")]
+    heads[1].add(K.button("Teach"))
+    heads[2].add(K.button("Teach"))
+    for h in heads:
+        h.show()
+    app.processEvents()
+    assert {h.title.y() for h in heads} == {0}
+
+
 def test_notice_is_only_as_tall_as_its_words(app):
     w = QWidget()
     v = QVBoxLayout(w)

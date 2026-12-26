@@ -166,7 +166,7 @@ def stylesheet() -> str:
     QPushButton#nav:checked {{ color: {TEXT}; background: {RAISED}; border-left-color: {ACCENT}; }}
     QPushButton#nav[ring="true"]:focus {{ color: {ACCENT_2}; }}
 
-    QRadioButton, QCheckBox {{ spacing: 10px; padding: 3px; border: 1px solid transparent; border-radius: 4px; }}
+    QRadioButton, QCheckBox {{ spacing: 10px; padding: 3px 3px 3px 0; border: 1px solid transparent; border-radius: 4px; }}
     QRadioButton[ring="true"]:focus, QCheckBox[ring="true"]:focus {{ border-color: {ACCENT_2}; }}
     QRadioButton:disabled, QCheckBox:disabled {{ color: {DISABLED}; }}
     QCheckBox::indicator, QRadioButton::indicator {{ width: 16px; height: 16px; border: 1px solid {CONTROL};

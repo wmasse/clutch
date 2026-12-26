@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QProcess, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QProcess, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QDialog, QGridLayout, QHBoxLayout,
                                QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QStackedWidget, QSystemTrayIcon,
@@ -64,6 +64,7 @@ class NoticeArea(QWidget):
         super().__init__()
         self.notices, self.quiet = notices, False  # quiet: full screen
         v = QVBoxLayout(self)
+        v.setContentsMargins(T.MARGIN, T.S3, T.MARGIN, 0)
         v.setSpacing(T.S2)
         for n in notices:
             v.addWidget(n)
@@ -72,9 +73,6 @@ class NoticeArea(QWidget):
 
     def sync(self) -> None:
         self.setVisible(not self.quiet and any(not n.isHidden() for n in self.notices))
-
-    def set_margin(self, side: int) -> None:
-        self.layout().setContentsMargins(side, T.S3, side, 0)
 
     def set_quiet(self, on: bool) -> None:
         self.quiet = on
@@ -88,12 +86,13 @@ class NoticeArea(QWidget):
 
 class ShortcutsDialog(QDialog):
     """Every key CLUTCH listens to. The ones that work in the game come from your settings."""
-    WINDOW = [("Ctrl+1 to 5", "Change page"), ("Ctrl+F", "Search your clips"), ("Ctrl+Z", "Undo delete"),
+    WINDOW = [("Ctrl+1, 2, 3…", "Change page"), ("Ctrl+F", "Search your clips"), ("Ctrl+Z", "Undo delete"),
               ("?", "This list")]
     CLIP = [("Space", "Play or pause"), ("← →", "Back or forward 2 seconds"), (", .", "Previous or next kill"),
             ("I", "Trim: start here"), ("O", "Trim: end here"), ("A", "Trim to the action"),
             ("Home", "Back to the start"), ("D", "Copy for Discord"), ("E", "Export"), ("F", "Full screen"), ("M", "Mute"),
-            ("F2", "Rename"), ("H", "Change hero"), ("B", "Favorite")]
+            ("F2", "Rename"), ("H", "Change hero"), ("B", "Favorite"),
+            ("T", "Add a tag, in the Library"), ("N", "Write a note, in the Library")]
     REVIEW = [("K", "Keep"), ("U", "Keep and upload"), ("X", "Delete"), ("↑ ↓", "Previous or next clip")]
     GAME = {"clip": "Save a clip now", "record": "Start or stop a full recording", "keep": "Keep the newest clip",
             "delete": "Delete the newest clip", "toggle": "Pause or resume"}
@@ -261,7 +260,7 @@ class MainWindow(QMainWindow):
             b = NavButton(name, icon)
             self.nav.addButton(b, i)
             self.nav_btns.append(b)
-            if i == 4:
+            if icon == "settings":
                 v.addStretch()
             v.addWidget(b)
         self.nav_btns[0].setChecked(True)
@@ -337,7 +336,15 @@ class MainWindow(QMainWindow):
         self.rail_keys = button("", self.show_shortcuts, "quiet", "keyboard", tip)
         self.news_btn = button("What's new", self.show_news, "quiet", "info")
         self.rail_news = button("", self.show_news, "quiet", "info", "What's new")
-        for w in (self.news_btn, self.keys_btn, self.rail_news, self.rail_keys):
+        for w in (self.news_btn, self.keys_btn):  # in line with the pages above
+            w.setStyleSheet("text-align:left; padding-left:11px;")
+            w.setIcon(icons.icon("info" if w is self.news_btn else "keyboard", T.TEXT_2, 16, 9))
+            w.setIconSize(QSize(25, 16))
+            row = QHBoxLayout()
+            row.setContentsMargins(T.S2, 0, T.S2, 0)
+            row.addWidget(w)
+            v.addLayout(row)
+        for w in (self.rail_news, self.rail_keys):
             v.addWidget(w, 0, Qt.AlignHCenter)
         self.compact = None
         self._show_state("starting")
@@ -349,7 +356,6 @@ class MainWindow(QMainWindow):
         if compact != self.compact:
             self.compact = compact
             self.side.setFixedWidth(RAIL if compact else SIDE)
-            self.notices.set_margin(T.MARGIN_COMPACT if compact else T.MARGIN)
             for b in self.nav_btns:
                 b.set_compact(compact)
             for w in (self.logo, self.card, self.keys_btn, self.news_btn):
@@ -403,17 +409,21 @@ class MainWindow(QMainWindow):
 
     def search(self) -> None:
         """Ctrl+F: the search box in Settings when you're there, else the Library's."""
-        if self.pages.currentIndex() == 4:
+        if self.pages.currentWidget() is self.settings_page:
             self.settings_page.search.setFocus(Qt.ShortcutFocusReason)
             self.settings_page.search.selectAll()
             return
         self._leave_fullscreen()
-        if self.pages.currentIndex() != 1:
-            self._go(1)
+        if self.pages.currentWidget() is not self.library:
+            self._go(self.page_at("library"))
         self.library.focus_search()
 
+    def page_at(self, name: str) -> int:
+        """Where a page is in the sidebar, by its name in PAGES."""
+        return [icon for _, icon in self.PAGES].index(name)
+
     def open_settings(self, section: str) -> None:
-        self._go(4)
+        self._go(self.page_at("settings"))
         self.settings_page.open_section([f[0] for f in FIELDS].index(section))
 
     def show_shortcuts(self) -> None:
@@ -458,14 +468,14 @@ class MainWindow(QMainWindow):
         """Go where a What's new card points; whatsnew.py lists the names."""
         page, _, section = where.partition(":")
         if page == "settings":
-            self.open_settings(section) if section else self._go(4)
+            self.open_settings(section) if section else self._go(self.page_at("settings"))
         elif page == "shortcuts":
             self.show_shortcuts()
         elif page == "deleted":
-            self._go(1)
+            self._go(self.page_at("library"))
             self.library.show_deleted()
         else:
-            self._go([icon for _, icon in self.PAGES].index(page))
+            self._go(self.page_at(page))
 
     def _tray(self) -> None:
         self.tray = QSystemTrayIcon(T.app_icon(), self)
@@ -921,16 +931,16 @@ class MainWindow(QMainWindow):
             self.runner.clip_now()
 
     def reset_counters(self) -> None:
-        """Zero the sidebar's kills and lethal headshots. All-time stats aren't touched."""
+        """Zero the sidebar's kills and headshots. All-time stats aren't touched."""
         for key in ("kills", "headshots"):
             self._session[key] = 0
             self.stat_lbls[key].setText("0")
 
     def set_review_count(self, n: int) -> None:
-        self.nav_btns[0].set_badge(n)
+        self.nav_btns[self.page_at("review")].set_badge(n)
 
     def set_montage_progress(self, pct: int | None) -> None:
-        self.nav_btns[2].set_badge(None if pct is None else f"{pct}%")
+        self.nav_btns[self.page_at("montage")].set_badge(None if pct is None else f"{pct}%")
 
     def show_banner(self, msg: str, action=None, kind: str = "error") -> None:
         """A message above the page. In full screen it waits until you leave. action is (words, function)."""
@@ -961,7 +971,7 @@ class MainWindow(QMainWindow):
         elif not self._space_closed or free < self._space_closed / 2:  # closed: only again when it's much worse
             where = f"drive {drive[0]}" if drive[1:] == ":" else drive
             self.space.show_message(f"Only {fmt_size(free)} free on {where}. When it's full, new clips can't be saved.",
-                                    "warn", ("Open Library", lambda: self._go(1)))
+                                    "warn", ("Open Library", lambda: self._go(self.page_at("library"))))
 
     def _space_dismissed(self) -> None:
         self._space_closed = max(1, self._space_free)
@@ -1001,9 +1011,9 @@ class MainWindow(QMainWindow):
         self._check_space()
 
     def _go(self, i: int, why=Qt.OtherFocusReason) -> None:
-        """Show page 0 to 4 and give its main list the keyboard."""
+        """Show a page and give its main list the keyboard."""
         self._leave_fullscreen()
-        if i == 1 and self.pages.currentIndex() == 1:
+        if self.pages.widget(i) is self.library is self.pages.currentWidget():
             self.library.home()  # LIBRARY again: back to its first screen
         self.nav_btns[i].setChecked(True)
         self.pages.setCurrentIndex(i)
@@ -1017,7 +1027,7 @@ class MainWindow(QMainWindow):
     def _leave_fullscreen(self) -> None:
         if not self.is_full:
             return
-        page = self.review if self.pages.currentIndex() == 0 else self.library.clip
+        page = self.review if self.pages.currentWidget() is self.review else self.library.clip
         getattr(page, "toggle_fullscreen", lambda: None)()
         if self.is_full:
             self.set_fullscreen(False)
@@ -1074,7 +1084,7 @@ class MainWindow(QMainWindow):
             self._check_space(new_clip=True)
             title = {"Double": "Double kill", "Triple": "Triple kill", "Quad": "Quad kill", "Penta": "Penta kill",
                      "TeamWipe": "Team wipe", "Manual": "Clipped", "EnvKill": "Environmental kill"}.get(req.label, req.label)
-            hs = f", {req.headshots} lethal HS" if req.headshots else ""
+            hs = f", {req.headshots} headshot{'' if req.headshots == 1 else 's'}" if req.headshots else ""
             sub = f"{hero}  ·  {req.kills} kill{'s' * (req.kills != 1)}{hs}  ·  ready to review"
             if self.s["general"]["toast_on_clip"]:
                 self.toast.pop(title, sub, hero_color(hero, self.s))

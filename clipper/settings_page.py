@@ -37,7 +37,7 @@ FIELDS = [
          "A multi-kill the game is still counting may take longer."),
         ("combo", "count_assists", "Assists count too", "bool", None,
          "An assist can fill in for a kill, as long as 2 of the kills are yours."),
-        ("combo", "min_headshots", "Lethal headshots needed", "int", (0, 6, "", ""),
+        ("combo", "min_headshots", "Headshot kills needed", "int", (0, 6, "", ""),
          "Leave this at 0 until you've shown CLUTCH the headshot icon in Setup. It can't count headshots without it."),
         ("combo", "post_roll_seconds", "Keep recording after the last kill", "float", (0, 15, " s", ""),
          "The clip is saved this long after your last kill."),
@@ -132,7 +132,7 @@ FIELDS = [
         ("", "", "Score", "head", None, "Another way for a play to become a clip. A kill is normally worth 1 point."),
         ("combo", "min_score", "Points that make a clip", "float", (0, 20, "", "Off"),
          "Reaching this makes a clip even with fewer kills than usual. 0 turns it off."),
-        ("combo", "headshot_bonus", "Extra points for a lethal headshot", "float", (0, 5, "", ""), "Added to the kill's own point."),
+        ("combo", "headshot_bonus", "Extra points for a headshot kill", "float", (0, 5, "", ""), "Added to the kill's own point."),
         ("combo", "max_combo_seconds", "Longest play", "float", (5, 120, " s", ""),
          "A clip is saved this long after the first kill, even if the kills keep coming."),
         ("", "", "OBS connection", "head", None, ""),
@@ -171,7 +171,7 @@ class Row(QWidget):
         if kind == "bool":
             v.addWidget(control, 0, Qt.AlignLeft)
             under = QHBoxLayout()
-            under.setContentsMargins(32, 0, 0, 0)  # lines up with the words beside the box
+            under.setContentsMargins(29, 0, 0, 0)  # lines up with the words beside the box
             under.addWidget(self.caption)
             v.addLayout(under)
         else:
@@ -268,12 +268,15 @@ class SettingsPage(QWidget):
             b.addWidget(panel)
         self.nothing = EmptyState("search", "No settings match", "", ("Clear search", self.search.clear))
         b.addWidget(self.nothing)
-        b.addStretch()
+        b.addStretch(1)  # all of the room to spare, or the card would share it
         self.scroll, self.body = QScrollArea(), body
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setFocusPolicy(Qt.NoFocus)
         self.scroll.setWidget(body)
+        bar = self.scroll.verticalScrollBar()  # it takes its room from the margin, so the cards stay put
+        bar.rangeChanged.connect(lambda _low, high: b.setContentsMargins(
+            0, 0, max(0, T.S3 - bar.sizeHint().width()) if high else T.S3, 0))
         column = QVBoxLayout()
         column.setSpacing(T.S3)
         column.addWidget(self.scroll, 1)

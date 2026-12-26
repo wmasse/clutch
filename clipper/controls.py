@@ -258,6 +258,7 @@ class PageHeader(QWidget):
         self.sub.setVisible(bool(sub))
         words.addWidget(self.title)
         words.addWidget(self.sub)
+        words.addStretch()  # the title is at the same height on every page, whatever is beside or under it
         self.row.addLayout(words, 1)
 
     def set_title(self, text: str) -> None:
@@ -343,6 +344,7 @@ class Notice(QFrame):
         h = QHBoxLayout(self)
         h.setContentsMargins(T.S4, T.S2, T.S2, T.S2)
         h.setSpacing(T.S3)
+        h.addStrut(T.H_CONTROL)  # as tall without a button as with one
         self._icon = QLabel()
         h.addWidget(self._icon)
         self.label = label("", "body", wrap=True)
