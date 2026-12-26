@@ -733,6 +733,163 @@ def test_renaming_a_clip_whose_file_is_gone(clip, win, monkeypatch):
     assert said == ["The clip's file isn't there any more."]
 
 
+def test_trim_is_still_there_after_a_game(clip, win):
+    from PySide6.QtCore import Qt
+    clip.player.player.setPosition(1000)
+    assert wait(lambda: clip.player.player.position() >= 1000)
+    press(win, Qt.Key_I)
+    trim, path = clip.player.trim_seconds(), clip.current().path
+    assert clip.player.slider.has_trim()
+    win.set_gaming(True)
+    win.set_gaming(False)
+    win.set_gaming(True)  # back in before the video had even opened
+    win.set_gaming(False)
+    assert wait(clip.player.slider.has_trim) and clip.player.trim_seconds() == pytest.approx(trim, abs=0.05)
+    win.set_gaming(True)
+    press(win, Qt.Key_Down)  # another clip hasn't got it, nor has this one when you come back to it
+    win.set_gaming(False)
+    assert wait(lambda: clip.player.slider.max > 3000)
+    assert clip.current().path != path and not clip.player.slider.has_trim()
+    press(win, Qt.Key_Up)
+    assert wait(lambda: clip.player.slider.max > 3000)
+    assert clip.current().path == path and not clip.player.slider.has_trim()
+
+
+def test_a_saved_trim_is_not_put_back(clip, win):
+    from PySide6.QtCore import Qt
+    clip.player.slider.set_trim(1000, 3000)
+    press(win, Qt.Key_S)
+    assert wait(lambda: 0 < clip.player.slider.max < 2600)
+    assert not clip.player.slider.has_trim()
+    win.set_gaming(True)
+    win.set_gaming(False)
+    assert wait(lambda: clip.player.slider.max > 0) and not clip.player.slider.has_trim()
+
+
+def test_a_game_does_not_finish_your_tag(clip, win):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QWidget
+    path, d = clip.current().path, clip.details
+    press(win, Qt.Key_T)
+    for k in (Qt.Key_C, Qt.Key_L, Qt.Key_U):
+        press(win, k)
+    game = QWidget()
+    game.show()
+    game.activateWindow()
+    assert wait(lambda: not win.isActiveWindow())
+    win.set_gaming(True)
+    assert d.new.text() == "clu" and not d.tags and not read_sidecar(path).get("tags")
+    win.set_gaming(False)
+    game.close()
+    game.deleteLater()
+    win.activateWindow()
+    assert wait(win.isActiveWindow) and d.new.hasFocus() and d.new.text() == "clu"
+    QTest.keyClicks(d.new, "tch")
+    press(win, Qt.Key_Tab)  # done with the field
+    assert d.tags == ["clutch"] and read_sidecar(path)["tags"] == ["clutch"] and d.new.text() == ""
+
+
+def test_closed_windows_and_menus_are_freed(clip, win):
+    from PySide6.QtCore import QEvent, Qt, QTimer
+    from PySide6.QtWidgets import QDialog, QMenu
+    from clipper.widgets import ExportDialog, UploadDialog
+    seen = []
+
+    def close():
+        w = QApplication.activeModalWidget() or QApplication.activePopupWidget()
+        seen.append(type(w))
+        w.reject() if isinstance(w, QDialog) else w.close()
+
+    def left(kind):
+        QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        return win.findChildren(kind)
+    QTimer.singleShot(200, close)
+    press(win, Qt.Key_E)
+    QTimer.singleShot(200, close)
+    clip.upload()
+    grid = win.library.grid
+    for name in ("Export (Shorts, one sound)…", "Upload to YouTube…"):
+        menu = grid.clip_menu(0)
+        QTimer.singleShot(200, close)
+        next(a for a in menu.actions() if a.text() == name).trigger()
+        menu.deleteLater()
+    assert seen == [ExportDialog, UploadDialog] * 2 and not left(ExportDialog) and not left(UploadDialog)
+    before = len(left(QMenu))
+    QTimer.singleShot(200, close)
+    grid._more_menu()
+    assert seen[-1] is QMenu and len(left(QMenu)) == before
+
+
+def test_only_clips_in_review_count_for_the_keep_rate(clip, win):
+    from PySide6.QtCore import Qt
+    count = lambda: win.stats.total("deleted")  # noqa: E731
+    press(win, Qt.Key_Delete)
+    assert len(clip.items) == 1 and count() == 0
+    press(win, Qt.Key_Z, Qt.ControlModifier)
+    assert len(clip.items) == 2 and count() == 0
+    press(win, Qt.Key_Delete)
+    win.library.show_deleted()
+    page = win.library.deleted
+    page.list.selectAll()
+    page.restore_btn.click()
+    assert len(win.store.saved_clips()) == 2 and count() == 0
+    waiting = Path(win.s["recorder"]["review_dir"]) / "new.mp4"  # one from Review does count, both ways
+    waiting.parent.mkdir(parents=True, exist_ok=True)
+    waiting.write_bytes(b"x")
+    win.review.refresh()
+    win._go(0)
+    press(win, Qt.Key_X)
+    assert count() == 1
+    win.library.show_deleted()
+    win._go(1)
+    page.populate()
+    page.list.selectAll()
+    page.restore_btn.click()
+    assert waiting.exists() and count() == 0
+
+
+def test_a_clip_that_is_gone_is_neither_favorited_nor_deleted(clip, win, monkeypatch):
+    from PySide6.QtCore import Qt
+    said, gone = [], clip.current().path
+    monkeypatch.setattr(win.toast, "pop", lambda *a: said.append(a[1]))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: said.append(a[2]))
+    clip.player.release()
+    gone.unlink()
+    gone.with_suffix(".json").unlink()
+    press(win, Qt.Key_B)
+    assert said == ["The clip's file isn't there any more."] and not gone.with_suffix(".json").exists()
+    assert clip.fav.text() == "Favorite"
+    press(win, Qt.Key_Delete)
+    assert said == ["The clip's file isn't there any more."] * 2 and not win._binned
+    assert len(clip.items) == 1 and clip.current().path != gone
+
+
+def test_the_window_after_keep_and_upload_is_quiet(win, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtMultimedia import QMediaPlayer
+    from clipper.widgets import UploadDialog
+    monkeypatch.setattr(win.toast, "pop", lambda *a: None)
+    for n in ("a", "b"):
+        make(Path(win.s["recorder"]["review_dir"]) / f"{n}.mp4")
+    win.activateWindow()
+    assert wait(win.isActiveWindow)
+    win.review.refresh()
+    win._go(0)
+    p, states = win.review.player, []
+    playing = QMediaPlayer.PlaybackState.PlayingState
+    assert wait(lambda: p.player.playbackState() == playing and p.slider.max > 3000)
+
+    def exec_(_d):
+        assert wait(lambda: p.slider.max > 3000)  # the next clip has opened
+        at = p.player.position()
+        wait(lambda: False, 0.5)
+        states.append((p.player.playbackState() == playing, p.player.position() - at))
+    monkeypatch.setattr(UploadDialog, "exec", exec_)
+    press(win, Qt.Key_U)
+    assert len(win.review.items) == 1 and states == [(False, 0)]
+
+
 def test_filtering_300_clips_is_quick(lib, win):
     for i in range(300):
         add(win, f"n{i:03}", "Genji" if i % 2 else "Ana", i / 10, tags=["clutch"] * (i % 3 == 0), note="n" * 300)

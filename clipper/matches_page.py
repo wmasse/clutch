@@ -598,6 +598,17 @@ class MatchesPage(QWidget):
         super().resizeEvent(e)
         self._fit()
 
+    def focusInEvent(self, e) -> None:
+        """The page itself has no keys. When a click or a closing message leaves it the keyboard, what you're looking
+        at gets it."""
+        super().focusInEvent(e)
+        if e.reason() == Qt.BacktabFocusReason:
+            self.focusPreviousChild()  # Shift+Tab from the list: on to what's before the page
+        elif self.views.currentWidget() is self.match:
+            (self.match.list if self.match.list.count() and self.match.list.isVisible() else self.match).setFocus()
+        elif self.items:
+            self.list.setFocus()
+
     def set_full(self, on: bool) -> None:
         if on:
             self._said = not self.notice.isHidden()

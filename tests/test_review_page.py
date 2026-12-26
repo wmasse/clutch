@@ -306,3 +306,12 @@ def test_holding_escape_in_full_screen_keeps_the_trim(page, win):  # noqa: F811
     assert page._full
     press(win, Qt.Key_Escape, held=6)
     assert not page._full and page.player.slider.has_trim()
+
+
+def test_a_clip_that_is_gone_is_not_favorited(page, win, monkeypatch):  # noqa: F811
+    said, gone = [], page.current().path
+    monkeypatch.setattr(review_page.QMessageBox, "warning", lambda *a: said.append(a[2]))
+    gone.unlink()
+    press(win, Qt.Key_B)
+    assert said == ["The clip's file isn't there any more."] and not gone.with_suffix(".json").exists()
+    assert len(page.items) == 1

@@ -14,7 +14,7 @@ from .cards import ClipView
 from .combo import ASSIST_REASON
 from .common import bin_clip, retry as _retry, run_with_progress
 from .settings import DATA_DIR
-from .store import ClipItem, details
+from .store import ClipItem, DriveAway, details
 from .widgets import Player, TrimRow, UploadDialog, fill_hero_combo, hero_color, own_keys, why_not
 
 if TYPE_CHECKING:
@@ -448,6 +448,10 @@ class ReviewPage(QWidget):
         if self._busy or not it:
             return
         fav = not it.meta.get("fav")
+        if not it.path.exists():  # or its details would be written down next to nothing
+            QMessageBox.warning(self, "Couldn't change favorite", why_not(DriveAway(it.path), it.path))
+            self.refresh()
+            return
         try:  # what's on disk may be newer than the copy here, and is never written over unread
             _retry(lambda: write_sidecar(it.path, {**(details(it.path, {}) or it.meta), "fav": fav}))
         except OSError:
@@ -498,6 +502,7 @@ class ReviewPage(QWidget):
         self.load_current()
         if dst and upload:
             from .recorder import read_sidecar
+            self.player.player.pause()  # the next clip, which would play on behind the window
             UploadDialog(ClipItem(dst, read_sidecar(dst)), self.win.s, self.win).exec()
 
     def _keep(self) -> Path | None:

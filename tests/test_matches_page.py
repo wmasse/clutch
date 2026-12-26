@@ -4,7 +4,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -289,3 +289,45 @@ def test_holding_escape_takes_one_step(page, win):  # noqa: F811
     assert v._full
     press(win, Qt.Key_Escape, held=6)
     assert not v._full and v.player.slider.has_trim() and page.views.currentWidget() is v
+
+
+def test_the_page_passes_the_keyboard_on(page, win, cuts, monkeypatch):  # noqa: F811
+    def click(w, at=None):
+        QTest.mouseClick(win.windowHandle(), Qt.LeftButton, Qt.NoModifier, w.mapTo(win, at or w.rect().center()))
+        QApplication.processEvents()
+
+    def works():
+        """Down picks a moment, so the keys do reach the match."""
+        v.list.setCurrentRow(0)
+        press(win, Qt.Key_Down)
+        press(win, Qt.Key_Down)  # the very first one picks the first
+        return v.list.currentRow() > 0
+    monkeypatch.setattr(QApplication, "doubleClickInterval", staticmethod(lambda: 150))
+    at = page.list.visualItemRect(page.list.item(0)).center()
+    click(page.list.viewport(), at)
+    v = page.match
+    QTest.mouseDClick(win.windowHandle(), Qt.LeftButton, Qt.NoModifier,
+                      v.player.video.mapTo(win, v.player.video.rect().center()))
+    assert works()
+    QTest.qWait(250)
+    v.player.slider.setRange(0, 600000)
+    for press_what in (page.notice.close_btn, page.notice.action):
+        press(win, Qt.Key_Down)  # another moment, now that the length is known
+        for _ in range(2):
+            press(win, Qt.Key_C)
+            until(lambda: not page.running)
+        assert "already a clip" in page.notice.text()
+        click(page.notice, page.notice.rect().topLeft() + QPoint(3, 3))
+        assert works()
+        click(press_what)
+        until(lambda: not page.running)
+        assert works()
+    click(page, page.rect().topLeft() + QPoint(3, 3))
+    assert works()
+    page.close_match()
+    page.list.setCurrentRow(0)
+    click(page, page.rect().topLeft() + QPoint(3, 3))
+    press(win, Qt.Key_Down)
+    assert page.list.currentRow() == 1
+    press(win, Qt.Key_Backtab)  # and Shift+Tab isn't caught by the page
+    assert QApplication.focusWidget() not in (page, page.list)

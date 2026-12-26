@@ -307,7 +307,8 @@ def test_the_whole_evening(pc):
     # ---- delete, undo
     w._go(1)
     g._delete(g.shown())
-    assert not kept.exists() and not w.library.clips() and w.stats.total("deleted") == 1
+    assert not kept.exists() and not w.library.clips()
+    assert w.stats.total("deleted") == 0  # it was kept once: that's what the keep rate says
     w.undo_delete()
     assert kept.exists() and read_sidecar(kept)["montages"] and w.stats.total("deleted") == 0
     before = read_sidecar(kept)

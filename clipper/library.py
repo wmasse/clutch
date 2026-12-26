@@ -32,13 +32,14 @@ from .engine import teach_hero_from_screen
 from .heroes import ROLE_COLORS, all_heroes, role_of
 from .settings import DATA_DIR
 from .statspage import StatTile
-from .store import ClipItem, binned_at, details, folder_size
+from .store import ClipItem, DriveAway, binned_at, details, drive_there, folder_size
 from .widgets import ExportDialog, Player, TrimRow, UploadDialog, copy_for_discord, fill_hero_combo
 
 if TYPE_CHECKING:
     from .gui import MainWindow
 
 HEROES, CLIPS, CLIP, DELETED, STORAGE = 0, 1, 2, 3, 4  # the views
+GONE = "The clip's file isn't there any more."
 MAX_TAGS, TAG_LENGTH, NOTE_LENGTH = 12, 30, 400  # of one clip
 
 
@@ -85,10 +86,26 @@ def add_tags(have: list[str], more: Iterable[str]) -> list[str]:
     return (have + [t for t in more if plain(t) not in seen])[:max(MAX_TAGS, len(have))]
 
 
+def must_exist(path: Path) -> None:
+    """Before a clip's details are written: they never go down for a clip that isn't there."""
+    if not path.exists():
+        raise FileNotFoundError(GONE) if drive_there(path) else DriveAway(path)
+
+
+def was_kept(it: ClipItem, review: Path) -> ClipItem:
+    """A clip in Recently deleted. If you had kept it, deleting it said nothing about your keep rate, so bringing it
+    back mustn't either: the main window only counts back what is marked "deleted"."""
+    info = it.meta.get("binned")
+    if isinstance(info, dict) and info.get("reason") == "deleted" and Path(str(info.get("from"))).parent != review:
+        info["reason"] = "kept"  # only here, not on disk
+    return it
+
+
 def save_details(it: ClipItem, **changes) -> None:
     """Change some of a clip's details and keep the others as they are on disk now, where another program may just
     have written. OSError if they can't be saved; the clip is as it was then."""
     from .recorder import write_sidecar
+    must_exist(it.path)
     meta = {**details(it.path, it.meta), **changes}
     for k in ("tags", "note"):
         if not meta.get(k):
@@ -660,6 +677,7 @@ class ClipGrid(QWidget):
         m.addAction(icons.icon("info"), "Storage", self.page.show_storage)
         m.addAction(icons.icon("delete"), "Recently deleted", self.page.show_deleted)
         m.exec(self.more.mapToGlobal(QPoint(0, self.more.height() + 4)))
+        m.deleteLater()
 
     def _folder(self) -> None:
         d = self.win.store.save_dir
@@ -811,6 +829,7 @@ class ClipGrid(QWidget):
 
         def work() -> None:
             for c in items:
+                must_exist(c.path)
                 set_montages(c.path, ["Marked by hand"] if used else [])
         self._do(work, "Couldn't change the tag")
 
@@ -971,7 +990,7 @@ class Details(QWidget):
         self.found.activated[str].connect(self._picked)
         self.new.setCompleter(self.found)
         self.new.textEdited.connect(self._typed)
-        self.new.editingFinished.connect(self._add_typed)
+        self.new.returnPressed.connect(self._add_typed)  # leaving the field does it too: see eventFilter
         v.addWidget(self.new)
         self.box = QScrollArea()
         self.box.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1005,10 +1024,9 @@ class Details(QWidget):
         self._chips()
 
     def save(self) -> bool:
-        """Write down what changed. False if it couldn't be; it's still in the fields then."""
+        """Write down what changed, but no tag you're still typing. False if it couldn't be; it's still here then."""
         self._wait.stop()
-        it, note = self.item, self.note.toPlainText().strip()
-        tags = add_tags(self.tags, split_tags(self.new.text(), self.page.tags()))
+        it, note, tags = self.item, self.note.toPlainText().strip(), self.tags
         if not it or self._saving or (tags == tags_of(it) and note == note_of(it)) or not it.path.exists():
             return True
         self._saving = True
@@ -1023,6 +1041,11 @@ class Details(QWidget):
             self._saving = False
         self.problem = ""
         return True
+
+    def finish(self) -> bool:
+        """You're done with this clip: what's in the tag field is a tag now."""
+        self._add_typed()
+        return self.save()
 
     # ---- tags
     def _suggest(self) -> None:
@@ -1125,6 +1148,9 @@ class Details(QWidget):
                 self.found.complete()
         if obj is self.note and kind == QEvent.FocusOut:
             self.save()
+        if obj is self.new and kind == QEvent.FocusOut and e.reason() not in (
+                Qt.ActiveWindowFocusReason, Qt.PopupFocusReason):  # a game came to the front: you're still typing
+            self._add_typed()
         return super().eventFilter(obj, e)
 
 
@@ -1138,6 +1164,7 @@ class ClipPage(QWidget):
         self.i = 0
         self._busy = False
         self._loaded: Optional[Path] = None
+        self._draft = None  # (clip, trim) while the player is closed because you went into the game
         self.v = v = QVBoxLayout(self)
         self.MARGINS = (T.MARGIN, T.S4, T.MARGIN, T.S4)
         v.setContentsMargins(*self.MARGINS)
@@ -1250,7 +1277,7 @@ class ClipPage(QWidget):
         return self.items[self.i] if 0 <= self.i < len(self.items) else None
 
     def open(self, items: list[ClipItem], i: int) -> None:
-        self.items, self.i = items, i
+        self.items, self.i, self._draft = items, i, None
         self.show_clip()
 
     def show_clip(self) -> None:
@@ -1291,7 +1318,8 @@ class ClipPage(QWidget):
             return
         self._loaded = it.path
         self.player.start_at_action = self.win.s["general"].get("start_at_action", True)
-        self.player.load(it.path, self.win.isActiveWindow(), it.meta.get("markers"), it.meta.get("audio_tracks"))
+        self.player.load(it.path, self.win.isActiveWindow(), it.meta.get("markers"), it.meta.get("audio_tracks"),
+                         trim=self._draft[1] if self._draft and self._draft[0] == it.path else None)
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
@@ -1305,18 +1333,22 @@ class ClipPage(QWidget):
             self.toggle_fullscreen()
 
     def unload(self) -> None:
+        if self._loaded and self.player.slider.max:  # 0: it hadn't opened yet, so the trim is still to come
+            trim = self.player.trim_seconds() if self.player.slider.has_trim() else None
+            self._draft = (self._loaded, trim) if trim else None
         self.player.release()
         self._loaded = None
 
     def _leave(self) -> bool:
         """Before another clip takes this one's place: save its tags and note. False means stay."""
-        return self.details.save() or confirm(
+        return self.details.finish() or confirm(
             self.win, "The note couldn't be saved", f"{self.details.problem}\n\nIf you go on, what you typed is lost.",
             "Go on without it", "Stay", danger=True)
 
     def step(self, d: int) -> None:
         if not self._busy and 0 <= self.i + d < len(self.items) and self._save_name() and self._leave():
             self.i += d
+            self._draft = None
             self.show_clip()
 
     # ---- changing clips
@@ -1331,6 +1363,8 @@ class ClipPage(QWidget):
         try:
             new = retry(fn)
             self.items[self.i] = ClipItem(new, read_sidecar(new))
+            if self._draft:  # the same clip under another name; do_trim has already dropped a trim it saved
+                self._draft = (new, self._draft[1])
             self.page.dirty = True
             return new
         except Exception as e:  # noqa: BLE001
@@ -1390,7 +1424,9 @@ class ClipPage(QWidget):
             if not tmp.exists():  # a retry after a brief file lock doesn't encode again
                 run_with_progress(self, "Trimming…",
                                   lambda cb: E.export_trim(it.path, tmp, a, b, cb, all_tracks=True))
-            return self.win.store.swap_in_trim(it.path, tmp, E.probe(it.path).duration, a, b)
+            new = self.win.store.swap_in_trim(it.path, tmp, E.probe(it.path).duration, a, b)
+            self._draft = None
+            return new
 
         tmp.unlink(missing_ok=True)
         try:
@@ -1437,16 +1473,17 @@ class ClipPage(QWidget):
         it = self.current()
         if self._busy or not it:  # X again while this clip is still being deleted
             return
-        self.details.save()  # it comes along to Recently deleted
+        self.details.finish()  # it comes along to Recently deleted
         self._busy = True
         self.unload()
         try:
             gone, problems = self.page.delete([it])
         finally:
             self._busy = False
-        if gone:
+        if gone or GONE in problems:
             self.items.pop(self.i)
             self.i = max(0, min(self.i, len(self.items) - 1))
+        if gone:
             self.win.toast.pop("Deleted", f"{it.title}. Ctrl+Z brings it back.", T.DANGER, 2500)
         if problems:
             QMessageBox.warning(self, "Couldn't delete clip", problems[0])
@@ -1573,7 +1610,7 @@ class DeletedPage(QWidget):
         for it in self.list.selected_items():
             if not it.path.exists():
                 continue  # moved on to the Recycle Bin, or already restored
-            if self.win.restore_clip(it) is None:
+            if self.win.restore_clip(was_kept(it, self.win.store.review_dir)) is None:
                 break  # it has said why
         self.populate()
 
@@ -1936,12 +1973,18 @@ class LibraryPage(QStackedWidget):
         gone, problems, binned = [], [], []
         for it in items:
             try:
-                binned.append(bin_clip(self.win.store, it))
-                gone.append(it)
+                if there := bin_clip(self.win.store, it):
+                    binned.append(was_kept(there, self.win.store.review_dir))
+                    gone.append(it)
+                else:
+                    problems.append(GONE)
+                    self.dirty = True
             except OSError as e:  # also a clip that a montage is being made from
                 problems.append(str(e))
         if gone:
             self.win.note_binned(binned)  # together, so one Ctrl+Z brings them all back
+            if kept := sum(b.meta["binned"]["reason"] == "kept" for b in binned):
+                self.win.stats.add("deleted", n=-kept)  # it counted them, but only clips in Review tell your keep rate
             self.dirty = True
         return gone, problems
 
