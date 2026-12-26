@@ -18,20 +18,22 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QRectF, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QEvent, QPointF, QProcess, QProcessEnvironment, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QListView, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
-                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
+                               QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar,
+                               QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
+from . import icons
 from . import theme as T
-from .common import page_header, retry
+from .cards import ClipView
+from .common import retry
+from .controls import (Elided, EmptyState, Notice, PageHeader, Segmented, button, card, confirm, label, no_wheel)
 from .detect import safe_name
-from .library import ghost
 from .settings import FROZEN
 from .store import ClipItem
-from .widgets import Timeline, UploadDialog, _cover, fmt_ms, lbl
+from .widgets import Player, Timeline, UploadDialog, _cover, copy_file_to_clipboard, fmt_ms
 
 if TYPE_CHECKING:
     from .gui import MainWindow
@@ -101,6 +103,13 @@ def free_name(name: str) -> str:
     return out
 
 
+def _when(item: ClipItem) -> float:
+    try:
+        return item.when.timestamp()
+    except (OSError, ValueError, TypeError):  # it has just been moved, or its date makes no sense
+        return 0.0
+
+
 # =============================================================================== running the montage maker
 def _environment() -> QProcessEnvironment:
     """CLUTCH may have started before ffmpeg was installed, so PATH is read fresh from Windows."""
@@ -156,18 +165,18 @@ def kill_tree(pid: int) -> None:
 
 
 # =============================================================================== small widgets
-class Elided(QLabel):
-    """One line of text that ends in … when there isn't room, instead of pushing the window wider."""
+class Message(Notice):
+    """A Notice that asks for the height it needs at its real width. Qt would otherwise reserve what the words need
+    at the narrowest width, 250 px more, and push the window taller."""
 
-    def minimumSizeHint(self) -> QSize:
-        return QSize(20, super().minimumSizeHint().height())
+    def sizeHint(self) -> QSize:
+        s = super().sizeHint()
+        return QSize(s.width(), self.layout().heightForWidth(self.width())) if self.width() > 300 else s
 
-    def paintEvent(self, _e) -> None:
-        p = QPainter(self)
-        p.setPen(self.palette().color(self.foregroundRole()))
-        p.setFont(self.font())
-        p.drawText(self.rect(), self.alignment() | Qt.AlignVCenter,
-                   self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width()))
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        if e.size().width() != e.oldSize().width():
+            self.updateGeometry()
 
 
 class DropArea(QPushButton):
@@ -175,9 +184,10 @@ class DropArea(QPushButton):
 
     def __init__(self):
         super().__init__("Drop a song here, or click to choose")
+        self.setAccessibleName("Add a song")
         self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
         self.setAttribute(Qt.WA_Hover)
-        self.setMinimumHeight(96)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.over = False
 
@@ -185,126 +195,237 @@ class DropArea(QPushButton):
         self.over = on
         self.update()
 
+    def set_small(self, small: bool) -> None:
+        """It has the whole card until there's a song."""
+        self.setMaximumHeight(72 if small else 16777215)
+
     def minimumSizeHint(self) -> QSize:
-        return QSize(200, 96)
+        return QSize(200, 72)
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        lit = self.over or self.underMouse() or self.hasFocus()
+        lit = self.over or self.underMouse()
         r = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
-        fill = QColor(T.ACCENT)
-        fill.setAlpha(60 if self.over else 26 if lit else 12)
-        p.setBrush(fill)
-        p.setPen(QPen(QColor(T.ACCENT if lit else T.MUTED), 2, Qt.DashLine))
-        p.drawRoundedRect(r, 10, 10)
-        mid = self.rect().center().y()
-        p.setPen(QColor(T.ACCENT))
-        p.setFont(T.Fonts.disp(24))
-        p.drawText(QRectF(0, mid - 34, self.width(), 40), Qt.AlignCenter,
-                   "DROP IT!" if self.over else "+  ADD A SONG")
+        p.setBrush(QColor(T.HOVER if lit else T.RAISED))
+        p.setPen(QPen(QColor(T.ACCENT if self.over else T.MUTED if lit else T.CONTROL), 2 if self.over else 1.5,
+                      Qt.SolidLine if self.over else Qt.DashLine))
+        p.drawRoundedRect(r, T.R_CARD, T.R_CARD)
+        words, mid = "Drop it" if self.over else "Add a song", self.height() / 2
+        p.setFont(T.Fonts.role("section"))
+        w = p.fontMetrics().horizontalAdvance(words)
+        x = (self.width() - w - 24) / 2
+        p.drawPixmap(QPointF(x, mid - 19), icons.pixmap("music", T.ACCENT if self.over else T.TEXT, 16,
+                                                        self.devicePixelRatioF()))
         p.setPen(QColor(T.TEXT))
-        p.setFont(QFont(T.Fonts.body, 10))
-        p.drawText(QRectF(6, mid + 8, self.width() - 12, 24), Qt.AlignCenter, self.text())
+        p.drawText(QRectF(x + 24, mid - 22, w + 4, 22), Qt.AlignLeft | Qt.AlignVCenter, words)
+        p.setPen(QColor(T.TEXT_2))
+        p.setFont(T.Fonts.role("caption"))
+        p.drawText(QRectF(8, mid + 2, self.width() - 16, 18), Qt.AlignCenter,
+                   p.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width() - 16))
+        if T.shows_focus(self):
+            T.focus_ring(p, r)
 
 
 class SongRow(QWidget):
     def __init__(self, song: Path, play, remove):
         super().__init__()
-        self.song = song
+        self.song, self.playing = song, False
         h = QHBoxLayout(self)
-        h.setContentsMargins(8, 5, 6, 5)
-        h.setSpacing(8)
-        self.play = QPushButton("▶")
-        self.play.setObjectName("ghost")
-        self.play.setFixedSize(34, 32)
-        self.play.setStyleSheet("padding:0;")
-        self.play.setToolTip("Listen")
-        self.play.clicked.connect(lambda *_: play(song))
+        h.setContentsMargins(T.S1, 0, T.S1, 0)
+        h.setSpacing(T.S2)
+        self.play = button("", lambda: play(song), "quiet", "play", "Listen")
+        gone = button("", lambda: remove(song), "quiet", "close",
+                      "Remove from this list. CLUTCH's copy goes to the Recycle Bin; your own file stays.")
+        for b, name in ((self.play, "Listen to"), (gone, "Remove")):
+            b.setFixedSize(30, 30)
+            b.setAccessibleName(f"{name} {song.stem}")
         h.addWidget(self.play)
-        name = Elided(song.stem)
-        name.setToolTip(song.stem)
-        h.addWidget(name, 1)
-        gone = QPushButton("✕")
-        gone.setObjectName("mini")
-        gone.setFixedSize(26, 28)
-        gone.setStyleSheet("padding:0;")
-        gone.setToolTip("Remove from this list. CLUTCH's copy goes to the Recycle Bin; your own file stays.")
-        gone.clicked.connect(lambda *_: remove(song))
+        h.addWidget(Elided(song.stem, "body"), 1)
         h.addWidget(gone)
-        for b in (self.play, gone):
-            b.setFocusPolicy(Qt.NoFocus)
+
+    def set_playing(self, on: bool) -> None:
+        if on != self.playing:
+            self.playing = on
+            self.play.setIcon(icons.icon("pause" if on else "play", T.TEXT_2, 16))
+            self.play.setToolTip("Pause" if on else "Listen")
 
 
-class PickTile(QWidget):
-    """A clip to put in the montage or leave out. Bright with a tick = in."""
-    W, H = 156, 88
+class SongList(QListWidget):
+    def focusInEvent(self, e) -> None:
+        """Getting the keyboard doesn't choose a song; Qt would make the first one current."""
+        none = self.currentRow() < 0
+        if none:
+            self.blockSignals(True)
+        super().focusInEvent(e)
+        if none:
+            self.setCurrentRow(-1)
+            self.blockSignals(False)
 
-    def __init__(self, item: ClipItem):
+
+class Picker(ClipView):
+    """The clips to choose from. Pointing at one shows a small play button, for a look before you choose."""
+    peek = Signal(int)
+
+    def __init__(self, settings: dict, thumbs):
+        super().__init__("pick", settings, thumbs)
+        self._over = -1
+        self.peek_btn = button("", lambda: self.peek.emit(self._over), "", "play", "Watch this clip first (P)")
+        self.peek_btn.setParent(self.viewport())
+        self.peek_btn.setFocusPolicy(Qt.NoFocus)  # P and the right-click menu do the same from the keyboard
+        self.peek_btn.setCursor(Qt.PointingHandCursor)
+        self.peek_btn.setFixedSize(30, 30)
+        self.peek_btn.hide()
+        self.verticalScrollBar().valueChanged.connect(lambda _v: self._point(-1))
+        self.clips.modelReset.connect(lambda: self._point(-1))
+
+    def _point(self, row: int) -> None:
+        self._over = row
+        if row < 0:
+            self.peek_btn.hide()
+            return
+        r = self.card_rect(row)
+        high = round((r.width() - 2 * T.S2) * 9 / 16)
+        self.peek_btn.move(r.left() + T.S2 + 6, r.top() + T.S2 + high - 36)
+        self.peek_btn.show()
+
+    def mouseMoveEvent(self, e) -> None:
+        super().mouseMoveEvent(e)
+        self._point(self.indexAt(e.position().toPoint()).row())
+
+    def viewportEvent(self, e) -> bool:
+        if e.type() == QEvent.Leave:
+            self._point(-1)
+        return super().viewportEvent(e)
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._point(-1)
+
+    def keyPressEvent(self, e) -> None:
+        if e.key() == Qt.Key_P and not e.modifiers() and self.current_row() >= 0:
+            self.peek.emit(self.current_row())
+            return
+        super().keyPressEvent(e)
+
+
+class ClipPreview(QDialog):
+    """One clip, playing. The player exists only while this is open."""
+
+    def __init__(self, item: ClipItem, chosen: bool, settings: dict, parent=None):
+        super().__init__(parent)
+        self.item = item
+        self.setWindowTitle("Preview")
+        self.setFocusPolicy(Qt.StrongFocus)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(T.S5, T.S4, T.S5, T.S4)
+        v.setSpacing(T.S3)
+        v.addWidget(Elided(item.title, "play"))
+        facts = [item.hero, f"{item.when:%b} {item.when.day}",
+                 "Used in " + ", ".join(item.montages) if item.montages else "Not used yet"]
+        about = Elided(" · ".join(facts), "body")
+        about.setObjectName("sub")
+        v.addWidget(about)
+        self.player = Player()
+        v.addWidget(self.player, 1)
+        row = QHBoxLayout()
+        row.setSpacing(T.S2)
+        row.addWidget(label("Space plays and pauses", "caption", T.MUTED), 1)
+        row.addWidget(button("Close", self.reject))
+        self.yes = button("Take out of montage" if chosen else "Add to montage", self.accept,
+                          "" if chosen else "primary")
+        self.yes.setDefault(True)  # Enter
+        row.addWidget(self.yes)
+        v.addLayout(row)
+        room = (parent.window() if parent else self).size()
+        self.resize(min(900, max(640, room.width() - 80)), min(660, max(440, room.height() - 80)))
+        self.player.start_at_action = settings["general"].get("start_at_action", True)
+        self.player.load(item.path, True, item.meta.get("markers"), item.meta.get("audio_tracks"))
+        self.setFocus()
+
+    def keyPressEvent(self, e) -> None:
+        if e.key() == Qt.Key_Space:  # a focused button has already taken its own
+            self.player.toggle()
+            return
+        super().keyPressEvent(e)
+
+    def done(self, result: int) -> None:  # every way of closing ends here
+        self.player.release()
+        super().done(result)
+
+
+class Still(QAbstractButton):
+    """The finished montage's picture, with a play button on it."""
+
+    def __init__(self):
         super().__init__()
-        self.item, self.on = item, False
-        self.timed = bool(item.meta.get("markers"))  # CLUTCH knows when the kills are
-        self.pix: Optional[QPixmap] = None
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        tip = f"{item.title}\n{item.hero}, {item.when:%b %d}"
-        if item.montages:
-            tip += "\nUsed in: " + ", ".join(item.montages)
-        if not self.timed:
-            tip += ("\nYou saved this one by hand, so CLUTCH looks for the kills itself. "
-                    "It's left out if none are found.")
-        self.setToolTip(tip)
+        self.setAccessibleName("Watch the montage")
+        self.setToolTip("Watch")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setAttribute(Qt.WA_Hover)
+        self.pic, self._fit = QPixmap(), QPixmap()
 
-    def set_thumb(self, path: str) -> None:
-        self.pix = _cover(path, self.W, self.H)
-        self.update()
-
-    def set_on(self, on: bool) -> None:
-        self.on = on
+    def set_picture(self, path: str) -> None:
+        self.pic, self._fit = QPixmap(path) if path else QPixmap(), QPixmap()
         self.update()
 
     def sizeHint(self) -> QSize:
-        return QSize(self.W + 14, self.H + 52)
+        return QSize(480, 270)
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(7, 7, self.W, self.H)
-        shape = QPainterPath()
-        shape.addRoundedRect(r, 7, 7)
-        p.fillPath(shape, QColor(T.RAISED))
-        p.save()
-        p.setClipPath(shape)
-        if self.pix:
-            p.drawPixmap(7, 7, self.pix)
-        if not self.on:
-            p.fillRect(r, QColor(11, 14, 20, 150))
-        p.restore()
-        tag = "USED" if self.item.montages else "SAVED BY HAND" if not self.timed else ""
-        if tag:
-            p.setFont(QFont(T.Fonts.body, 7, QFont.Bold))
-            box = QRectF(12, 12, p.fontMetrics().horizontalAdvance(tag) + 12, 17)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(T.ACCENT if self.item.montages else T.MUTED))
-            p.drawRoundedRect(box, 4, 4)
-            p.setPen(QColor(T.BG))
-            p.drawText(box, Qt.AlignCenter, tag)
-        dot = QRectF(r.right() - 27, r.top() + 5, 22, 22)
-        p.setPen(QPen(QColor(T.GOOD if self.on else T.TEXT), 1.5))
-        p.setBrush(QColor(T.GOOD) if self.on else QColor(0, 0, 0, 120))
-        p.drawEllipse(dot)
-        if self.on:
-            p.setPen(QPen(QColor(T.BG), 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            c = dot.center()
-            p.drawPolyline([c.__class__(c.x() - 5, c.y()), c.__class__(c.x() - 1.5, c.y() + 4),
-                            c.__class__(c.x() + 5, c.y() - 4)])
-        p.setPen(QColor(T.TEXT if self.on else T.MUTED))
-        p.setFont(T.Fonts.disp(12))
-        p.drawText(QRectF(9, self.H + 9, self.W - 4, 20), Qt.AlignLeft | Qt.AlignVCenter,
-                   p.fontMetrics().elidedText(self.item.title, Qt.ElideRight, self.W - 4))
-        p.setPen(QColor(T.MUTED))
-        p.setFont(QFont(T.Fonts.body, 8))
-        p.drawText(QRectF(9, self.H + 28, self.W - 4, 17), Qt.AlignLeft | Qt.AlignVCenter,
-                   p.fontMetrics().elidedText(f"{self.item.hero}  ·  {self.item.when:%b %d}", Qt.ElideRight, self.W - 4))
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        r, shape = QRectF(self.rect()), QPainterPath()
+        shape.addRoundedRect(r, T.R_CARD, T.R_CARD)
+        lit = self.underMouse() or self.isDown()
+        p.fillPath(shape, QColor(T.HOVER if lit else T.RAISED))
+        if not self.pic.isNull():
+            dpr = self.devicePixelRatioF()
+            want = self.size() * dpr
+            if self._fit.size() != want:
+                s = self.pic.scaled(want, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                self._fit = s.copy((s.width() - want.width()) // 2, (s.height() - want.height()) // 2,
+                                   want.width(), want.height())
+            p.save()
+            p.setClipPath(shape)
+            p.drawPixmap(self.rect(), self._fit)
+            p.restore()
+        c = r.center()
+        p.setPen(QPen(QColor(T.TEXT), 2) if lit else Qt.NoPen)
+        p.setBrush(QColor(*T.SCRIM))
+        p.drawEllipse(c, 34, 34)
+        p.drawPixmap(QPointF(c.x() - 13, c.y() - 14), icons.pixmap("play", T.TEXT, 28, self.devicePixelRatioF()))
+        if T.shows_focus(self):
+            T.focus_ring(p, r.adjusted(2, 2, -2, -2))
+
+
+class Finished(QWidget):
+    """Where things go in the finished view: the picture as big as fits, Share it beside it, thumbnails below.
+    Everything stays on screen at the smallest window size."""
+    SIDE, GAP, STRIP = 260, T.S4, 158
+
+    def __init__(self, still: Still, share: QWidget, strip: QWidget):
+        super().__init__()
+        self.still, self.share, self.strip = still, share, strip
+        for w in (still, share, strip):
+            w.setParent(self)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self.SIDE + self.GAP + 320, 180 + self.GAP + self.STRIP)
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self.arrange()
+
+    def arrange(self) -> None:
+        w, h = self.width(), self.height()
+        high = max(180, min((w - self.SIDE - self.GAP) * 9 // 16, h - self.GAP - self.STRIP))
+        wide = high * 16 // 9
+        self.still.setGeometry(0, 0, wide, high)
+        side = min(360, w - wide - self.GAP)
+        self.share.setGeometry(wide + self.GAP, 0, side, min(high, self.share.sizeHint().height()))
+        self.strip.setGeometry(0, high + self.GAP, w, min(h - high - self.GAP, 252))
 
 
 class MontageUpload(UploadDialog):
@@ -323,16 +444,7 @@ class MontageUpload(UploadDialog):
         self.tags.setText(", ".join(t.strip() for t in part.get("TAGS", "").split(",") if t.strip()))
         for b in self.findChildren(QPushButton):
             if "New suggestion" in b.text():
-                b.setText("↻  Start over")
-
-
-def card() -> tuple[QFrame, QVBoxLayout]:
-    f = QFrame()
-    f.setObjectName("card")
-    v = QVBoxLayout(f)
-    v.setContentsMargins(14, 12, 14, 12)
-    v.setSpacing(10)
-    return f, v
+                b.setText(b.text().replace("New suggestion", "Start over"))
 
 
 # =============================================================================== the page
@@ -346,65 +458,86 @@ class MontagePage(QStackedWidget):
         self.drops: dict[Path, float] = {}  # songs whose drop you set yourself, in seconds
         self.proc: Optional[QProcess] = None
         self.result: dict = {}
+        self.making = ""
         self._loaded: Optional[Path] = None
+        self._items: list[ClipItem] = []  # every saved clip, newest first
+        self._chosen: set[Path] = set()   # also holds clips the filters are hiding
         self._mine = False   # you changed the choice of clips
         self._named = False  # you typed a name
         self._shown_clips: Optional[list] = None
+        self._later: list[Path] = []  # clips sent here while a montage was being made
+        self._pct = -1
+        self._peek: Optional[ClipPreview] = None
         for build in (self._setup_view, self._working_view, self._done_view, self._missing_view):
             w = QWidget()
             w.setObjectName("page")
             v = QVBoxLayout(w)
-            v.setContentsMargins(28, 24, 28, 24)
-            v.setSpacing(12)
+            v.setSpacing(T.S3)
             build(v)
             self.addWidget(w)
+        self._margins()
         self._clock = QTimer(self, interval=1000, timeout=self._tick)
         self.update_ready()
 
     # ---------------------------------------------------------------- layout
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._margins()
+
+    def _margins(self) -> None:
+        m = T.MARGIN_COMPACT if self.width() < 960 or self.height() < 660 else T.MARGIN
+        for i in range(self.count()):
+            self.widget(i).layout().setContentsMargins(m, m, m, m)
+        self.head.sub.setVisible(self.height() >= 660)  # the clips need the room more
+        self.song_head.setMinimumHeight(T.H_CONTROL if self.height() >= 660 else 0)  # level with the other card's
+
     def _setup_view(self, v: QVBoxLayout) -> None:
-        v.addLayout(page_header("MONTAGE", "Add a song. CLUTCH cuts your clips to the beat."))
-        self.note = lbl()
-        self._wrap(self.note)
-        self.note.setTextFormat(Qt.PlainText)
-        self.note.hide()
+        self.head = PageHeader("MONTAGE", "Add a song. CLUTCH cuts your clips to the beat.")
+        self.last_btn = self.head.add(button("Last montage", self.show_last, "quiet", "back", "Go back to your finished montage"))
+        self.last_btn.hide()
+        v.addWidget(self.head)
+        self.note = Message()
         v.addWidget(self.note)
 
         cols = QHBoxLayout()
-        cols.setSpacing(14)
+        cols.setSpacing(T.S3)
         v.addLayout(cols, 1)
-        music, mv = card()
-        music.setMinimumWidth(270)
+        music, mv = card(T.S3, T.S2)
+        music.setMinimumWidth(250)
         music.setMaximumWidth(360)
         cols.addWidget(music, 2)
-        mv.addWidget(lbl("MUSIC", "h2"))
+        self.song_head = label("1  Song", "section")
+        mv.addWidget(self.song_head)
         self.area = DropArea()
         self.area.clicked.connect(self.choose_songs)
         mv.addWidget(self.area, 1)
-        self.songs = QListWidget()
+        self.songs = SongList()
+        self.songs.setAccessibleName("Songs")
         self.songs.setMinimumHeight(56)
         self.songs.setResizeMode(QListView.Adjust)  # rows follow the window's width
         self.songs.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.songs.setVerticalScrollMode(QListView.ScrollPerPixel)
         self.songs.currentItemChanged.connect(lambda li, _old: self.pick_song(li.data(Qt.UserRole) if li else None))
         mv.addWidget(self.songs, 3)
 
         self.preview = QWidget()  # only once a song is picked
         pv = QVBoxLayout(self.preview)
         pv.setContentsMargins(0, 0, 0, 0)
-        pv.setSpacing(6)
+        pv.setSpacing(T.S1)
         bar = QHBoxLayout()
         self.slider = Timeline()
         self.slider.setToolTip("Drag to any part of the song")
-        self.time = lbl("0:00 / 0:00", "muted")
+        self.time = label("0:00 / 0:00", "caption", T.TEXT_2)
         bar.addWidget(self.slider, 1)
         bar.addWidget(self.time)
         pv.addLayout(bar)
-        self.drop_lbl = lbl("", "muted")
-        self._wrap(self.drop_lbl)
+        self.drop_lbl = label("", "caption", T.TEXT_2, wrap=True)
         pv.addWidget(self.drop_lbl)
         row = QHBoxLayout()
-        self.here = ghost("Drop is here", self.set_drop, "Play the song and press this the moment the beat kicks in.")
-        self.auto = ghost("Let CLUTCH find it", self.clear_drop)
+        row.setSpacing(T.S2)
+        self.here = button("Drop is here", self.set_drop,
+                           tip="Play the song and press this the moment the beat kicks in.")
+        self.auto = button("Find it for me", self.clear_drop, "quiet", tip="Let CLUTCH find the drop by itself")
         row.addWidget(self.here)
         row.addWidget(self.auto)
         row.addStretch()
@@ -421,189 +554,240 @@ class MontagePage(QStackedWidget):
         self.player.playbackStateChanged.connect(lambda _s: self._play_icons())
         self.player.metaDataChanged.connect(self._song_details)
 
-        clips, cv = card()
+        clips, cv = card(T.S3, T.S2)
         cols.addWidget(clips, 3)
         head = QHBoxLayout()
-        head.setSpacing(8)
-        head.addWidget(lbl("CLIPS", "h2"))
-        self.tally = Elided()
-        self.tally.setObjectName("muted")
+        head.setSpacing(T.S2)
+        head.addWidget(label("2  Clips", "section"))
+        head.addSpacing(T.S1)
+        self.tally = Elided("", "body")
+        self.tally.setObjectName("sub")
         head.addWidget(self.tally, 1)
-        self.pick_btn = ghost("Pick for me", self.pick_for_me, "Your best clips that haven't been in a montage yet")
-        self.clear_btn = ghost("Clear", self.clear_clips, "Take every clip out")
-        head.addWidget(self.pick_btn)
+        self.pick_btn = button("Pick for me", self.pick_for_me,
+                               tip="The best of the clips below that haven't been in a montage yet")
+        self.clear_btn = button("Clear", self.clear_clips, "quiet", tip="Take every clip out")
         head.addWidget(self.clear_btn)
+        head.addWidget(self.pick_btn)
         cv.addLayout(head)
-        self.clip_note = lbl()
-        self._wrap(self.clip_note)
-        self.clip_note.setStyleSheet(f"color:{T.ACCENT};")
+        row = QHBoxLayout()
+        row.setSpacing(T.S3)
+        self.hero = QComboBox()
+        self.hero.setAccessibleName("Hero")
+        self.hero.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.hero.setMinimumContentsLength(16)
+        self.hero.currentIndexChanged.connect(lambda _i: self._show_clips())
+        no_wheel(self.hero)
+        self.unused = QCheckBox("Not used yet")
+        self.unused.setToolTip("Hide clips that have already been in a montage")
+        self.unused.toggled.connect(lambda _on: self._show_clips())
+        row.addWidget(self.hero)
+        row.addWidget(self.unused)
+        row.addStretch(1)
+        row.addWidget(label("Newest first", "caption", T.MUTED))
+        self.filters = QWidget()
+        row.setContentsMargins(0, 0, 0, 0)
+        self.filters.setLayout(row)
+        cv.addWidget(self.filters)
+        self.clip_note = label("", "caption", T.TEXT_2, wrap=True)
+        self.clip_note.hide()
         cv.addWidget(self.clip_note)
-        self.clips = QListWidget()
-        self.clips.setViewMode(QListView.IconMode)
-        self.clips.setResizeMode(QListView.Adjust)
-        self.clips.setMovement(QListView.Static)
-        self.clips.setSpacing(3)
-        self.clips.setUniformItemSizes(True)
-        self.clips.setSelectionMode(QListWidget.MultiSelection)  # a click puts a clip in or takes it out
-        self.clips.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.clips.itemSelectionChanged.connect(self._clicked_clips)
+        self.clips = Picker(self.win.s, self.win.thumbs)
+        self.clips.selection_changed.connect(self._clicked_clips)
+        self.clips.peek.connect(self.peek)
+        self.clips.menu_requested.connect(self._clip_menu)
         cv.addWidget(self.clips, 1)
+        self.no_clips = EmptyState()
+        self.no_clips.hide()
+        cv.addWidget(self.no_clips, 1)
 
-        low, lv = card()
+        low, lv = card(T.S3, T.S2)
         v.addWidget(low)
         row = QHBoxLayout()
-        row.setSpacing(8)
-        row.addWidget(lbl("NAME", "h2"))
+        row.setSpacing(T.S2)
+        row.addWidget(label("3  Finish", "section"))
+        row.addSpacing(T.S2)
         self.name = QLineEdit()
+        self.name.setAccessibleName("Name")
         self.name.setAcceptDrops(False)  # a song dropped here belongs to the page, not in the name
         self.name.setMaxLength(80)
         self.name.setMinimumWidth(80)
-        self.name.setPlaceholderText("The song's title")
+        self.name.setPlaceholderText("Name (the song's title)")
         self.name.textEdited.connect(self._name_typed)
         row.addWidget(self.name, 1)
-        row.addSpacing(6)
         self.length = QComboBox()
+        self.length.setAccessibleName("Length")
         for s in LENGTHS:
             self.length.addItem(f"Up to {s} s", s)
         self.length.setCurrentIndex(LENGTHS.index(45))
         self.length.setToolTip("The longest the montage can be. With few clips it comes out shorter.")
+        no_wheel(self.length)
         row.addWidget(self.length)
-        row.addSpacing(6)
-        row.addWidget(lbl("EFFECTS", "h2"))
-        self.effects = QButtonGroup(self)
-        for i, (text, _) in enumerate(EFFECTS):
-            b = ghost(text, lambda: None, "How hard the zooms and flashes hit")
-            b.setCheckable(True)
-            b.setChecked(text == "Normal")
-            b.setStyleSheet(f"QPushButton {{ padding:7px 10px; }} QPushButton:checked {{ background:{T.ACCENT};"
-                            f"color:{T.BG}; border-color:{T.ACCENT}; font-weight:bold; }}")
-            self.effects.addButton(b, i)
-            row.addWidget(b)
+        row.addSpacing(T.S2)
+        row.addWidget(label("Effects", "body", T.TEXT_2))
+        self.effects = Segmented(EFFECTS, 1, "How hard the zooms and flashes hit")
+        row.addWidget(self.effects)
         lv.addLayout(row)
         row = QHBoxLayout()
-        row.setSpacing(16)
-        self.why = lbl("", "muted")
-        self._wrap(self.why)
-        row.addWidget(self.why, 1)
+        row.setSpacing(T.S2)
+        row.addStretch()
+        self.why_icon = QLabel()
+        self.why_icon.setPixmap(icons.pixmap("warning", T.WARN, 16, self.devicePixelRatioF()))
+        row.addWidget(self.why_icon)
+        self.why = Elided("", "body")
+        self.why.setAlignment(Qt.AlignRight)
+        self.why.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        row.addWidget(self.why)
+        row.addSpacing(T.S2)
         self.make_btn = T.SlantButton("Make montage", T.ACCENT)
-        self.make_btn.setMinimumHeight(56)
-        self.make_btn.setMinimumWidth(260)
+        self.make_btn.setMinimumWidth(240)
         self.make_btn.clicked.connect(self.make)
         row.addWidget(self.make_btn)
         lv.addLayout(row)
 
     def _working_view(self, v: QVBoxLayout) -> None:
-        head = page_header("MONTAGE", "Keep playing, or use CLUTCH as normal. It tells you when this is ready.")
-        self._wrap(head.itemAt(1).widget())
-        v.addLayout(head)
+        v.addWidget(PageHeader("MONTAGE", "Keep playing, or use CLUTCH as normal. You'll get a message when it's ready."))
         v.addStretch()
-        self.work_name = lbl("", font=T.Fonts.disp(34))
+        self.work_name = Elided("", "title")
         self.work_name.setAlignment(Qt.AlignCenter)
-        self._wrap(self.work_name)
         v.addWidget(self.work_name)
-        self.pct = lbl("", font=T.Fonts.disp(64))
+        self.pct = label("", "hero_num", T.ACCENT)
         self.pct.setAlignment(Qt.AlignCenter)
-        self.pct.setStyleSheet(f"color:{T.ACCENT};")
         v.addWidget(self.pct)
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
         self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(12)
+        self.bar.setFixedHeight(10)
         self.bar.setMaximumWidth(620)
         row = QHBoxLayout()
         row.addStretch(1)
         row.addWidget(self.bar, 6)
         row.addStretch(1)
         v.addLayout(row)
-        self.stage = lbl()
+        self.stage = Elided("", "body")
         self.stage.setAlignment(Qt.AlignCenter)
-        self._wrap(self.stage)
         v.addWidget(self.stage)
-        self.took = lbl("", "muted")
+        self.took = label("", "caption", T.MUTED)
         self.took.setAlignment(Qt.AlignCenter)
         v.addWidget(self.took)
-        v.addSpacing(16)
-        self.cancel_btn = T.SlantButton("Cancel", T.DANGER, filled=False)
-        self.cancel_btn.setMinimumWidth(200)
-        self.cancel_btn.clicked.connect(self.cancel)
-        v.addWidget(self.cancel_btn, 0, Qt.AlignHCenter)
+        self.next_lbl = label("", "body", T.TEXT_2, wrap=True)
+        self.next_lbl.setAlignment(Qt.AlignCenter)
+        self.next_lbl.hide()
+        v.addWidget(self.next_lbl)
+        v.addSpacing(T.S4)
+        row = QHBoxLayout()
+        row.setSpacing(T.S2)
+        row.addStretch()
+        self.cancel_btn = button("Cancel montage", self.cancel, "danger")
+        self.leave_btn = button("Keep using CLUTCH", lambda: self._goto(1), tip="Go to your library. This keeps going.")
+        row.addWidget(self.cancel_btn)
+        row.addWidget(self.leave_btn)
+        row.addStretch()
+        v.addLayout(row)
         v.addStretch()
 
     def _done_view(self, v: QVBoxLayout) -> None:
-        self.done_title = lbl("", font=T.Fonts.disp(34))
-        self._wrap(self.done_title)
-        v.addWidget(self.done_title)
-        self.done_sub = lbl("", "muted")
-        self._wrap(self.done_sub)
-        v.addWidget(self.done_sub)
-        self.checks = lbl()
-        self._wrap(self.checks)
-        self.checks.setTextFormat(Qt.PlainText)
-        self._strip(self.checks, T.DANGER)
+        head = PageHeader("", " ")
+        self.done_title, self.done_sub = head.title, head.sub
+        self.done_title.shown_text = self._ready_words
+        self.folder_btn = head.add(button("Open folder", lambda: self._open(self.result.get("folder")), icon="folder"))
+        self.again_btn = head.add(T.SlantButton("Make another montage", T.ACCENT))
+        self.again_btn.setToolTip("Start a new one. This montage stays in its folder.")
+        self.again_btn.setAutoDefault(True)  # Enter presses it too
+        self.again_btn.clicked.connect(self.make_another)
+        v.addWidget(head)
+        self.done_note = Message()
+        v.addWidget(self.done_note)
+        self.checks = Message(closable=False)
         v.addWidget(self.checks)
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        self.watch_btn = T.SlantButton("Watch", T.ACCENT)
-        self.watch_btn.clicked.connect(lambda: self._open(self.result.get("video")))
-        self.up_btn = T.SlantButton("Upload to YouTube", T.ACCENT_2, filled=False)
-        self.up_btn.clicked.connect(self.upload)
-        self.folder_btn = T.SlantButton("Open folder", T.TEXT, filled=False)
-        self.folder_btn.clicked.connect(lambda: self._open(self.result.get("folder")))
-        for b in (self.watch_btn, self.up_btn, self.folder_btn):
-            row.addWidget(b, 1)
-        v.addLayout(row)
-        v.addSpacing(6)
-        self.thumbs_lbl = lbl("THUMBNAILS", "h2")
-        v.addWidget(self.thumbs_lbl)
-        self.thumbs_sub = lbl("Click one to open it full size.", "muted")
-        v.addWidget(self.thumbs_sub)
+
+        watch = lambda: self._open(self.result.get("video"))  # noqa: E731
+        self.still = Still()
+        self.still.clicked.connect(lambda *_: watch())
+        share, sv = card(T.S4, T.S2)
+        sv.addWidget(label("Share it", "section"))
+        sv.addSpacing(T.S1)
+        self.watch_btn = button("Watch", watch, icon="play")
+        self.up_btn = button("Upload to YouTube", self.upload, icon="upload")
+        self.copy_btn = button("Copy file", self.copy_file, icon="copy",
+                               tip="Then paste it in Discord, a chat or a folder")
+        for b in (self.watch_btn, self.up_btn, self.copy_btn):
+            sv.addWidget(b)
+        sv.addStretch()
+        strip = QWidget()
+        tv = QVBoxLayout(strip)
+        tv.setContentsMargins(0, 0, 0, 0)
+        tv.setSpacing(T.S1)
+        self.thumbs_lbl = label("Thumbnails", "section")
+        self.thumbs_lbl.setToolTip("Click one to open it full size.")
+        tv.addWidget(self.thumbs_lbl)
         self.thumbs = QListWidget()
+        self.thumbs.setAccessibleName("Thumbnails")
         self.thumbs.setViewMode(QListView.IconMode)
-        self.thumbs.setResizeMode(QListView.Adjust)
+        self.thumbs.setFlow(QListView.LeftToRight)
+        self.thumbs.setWrapping(False)
         self.thumbs.setMovement(QListView.Static)
-        self.thumbs.setSpacing(6)
-        self.thumbs.setIconSize(QSize(288, 162))
+        self.thumbs.setSpacing(0)
+        self.thumbs.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.thumbs.setSelectionMode(QListWidget.NoSelection)
         self.thumbs.itemClicked.connect(lambda li: self._open(li.data(Qt.UserRole)))
-        v.addWidget(self.thumbs, 1)
-        v.addWidget(ghost("Make another", self.show_setup), 0, Qt.AlignLeft)
+        self.thumbs.itemActivated.connect(lambda li: self._open(li.data(Qt.UserRole))
+                                          if T.keyboard_moved_focus() else None)  # a double-click has opened it already
+        tv.addWidget(self.thumbs)
+        self.drop_hint = Elided("Got the next song? Drop it anywhere on this page.", "caption")
+        self._hint(False)
+        tv.addWidget(self.drop_hint)
+        tv.addStretch()
+        self.strip = strip
+        strip.installEventFilter(self)
+        v.addWidget(Finished(self.still, share, strip), 1)
+
+    def eventFilter(self, obj, e) -> bool:
+        if obj is self.strip and e.type() == QEvent.Resize:
+            self._size_thumbs()
+        return super().eventFilter(obj, e)
+
+    def _size_thumbs(self) -> None:
+        """As big as the strip allows, with three side by side."""
+        words = self.thumbs_lbl.sizeHint().height() + self.drop_hint.sizeHint().height() + 2 * T.S1
+        edge = 12 + (12 if self.thumbs.count() > 3 else 0)  # a scroll bar
+        h = max(60, min(180, self.strip.height() - words - edge, (self.strip.width() // 3 - 14) * 9 // 16))
+        size = QSize(h * 16 // 9, h)
+        self.thumbs.setFixedHeight(h + edge)
+        self.thumbs.setIconSize(size)
+        for i in range(self.thumbs.count()):
+            self.thumbs.item(i).setSizeHint(size + QSize(12, 8))
+
+    def _ready_words(self) -> str:
+        """The title, shortened in the name and never in the IS READY."""
+        w, fm, room = self.done_title, self.done_title.fontMetrics(), self.done_title.contentsRect().width() - 3
+        name, tail = self.making.upper(), " IS READY"
+        if fm.horizontalAdvance(w.text()) <= room or not w.text().endswith(tail):
+            return fm.elidedText(w.text(), Qt.ElideRight, room)
+        return fm.elidedText(name, Qt.ElideRight, room - fm.horizontalAdvance(tail)) + tail
 
     def _missing_view(self, v: QVBoxLayout) -> None:
-        v.addLayout(page_header("MONTAGE", "Add a song. CLUTCH cuts your clips to the beat."))
-        v.addStretch()
-        big = lbl("THE MONTAGE MAKER IS MISSING", font=T.Fonts.disp(30))
-        big.setAlignment(Qt.AlignCenter)
-        self._wrap(big)
-        v.addWidget(big)
-        self.missing = lbl("", "muted")
-        self.missing.setAlignment(Qt.AlignCenter)
-        self._wrap(self.missing)
-        v.addWidget(self.missing)
-        v.addStretch()
+        v.addWidget(PageHeader("MONTAGE"))
+        empty = EmptyState("warning", "The montage maker is missing", " ")
+        self.missing = empty.text
+        self.missing.setMaximumWidth(720)  # it lists paths
+        v.addWidget(empty, 1)
 
-    @staticmethod
-    def _wrap(*labels: QLabel) -> None:
-        for w in labels:
-            w.setWordWrap(True)
-            w.setMinimumWidth(10)  # one long word (a path, a file name) must not push the window wider
+    def _hint(self, over: bool) -> None:
+        self.drop_hint.setStyleSheet(f"color:{T.ACCENT if over else T.TEXT_2};")
 
-    @staticmethod
-    def _strip(w: QLabel, color: str) -> None:
-        c = QColor(color)
-        w.setStyleSheet(f"background:rgba({c.red()},{c.green()},{c.blue()},36); border:1px solid {color};"
-                        "border-radius:6px; padding:8px 12px;")
-
-    def say(self, text: str, color: str = T.DANGER) -> None:
+    def say(self, text: str, kind: str = "error", action=None) -> None:
         """A message at the top of the page; an empty one takes it away."""
-        self._strip(self.note, color)
-        self.note.setText(text)
-        self.note.setVisible(bool(text))
+        (self.done_note if self.currentIndex() == DONE else self.note).show_message(text, kind, action)
 
     def _open(self, path) -> None:
         if not path or not Path(path).exists():
             QMessageBox.information(self, "Montage", "That file isn't there any more.")
             return
         os.startfile(path)
+
+    def _goto(self, page: int) -> None:
+        self.win.nav_btns[page].setChecked(True)
+        self.win._go(page)
 
     # ---------------------------------------------------------------- coming and going
     @property
@@ -613,9 +797,20 @@ class MontagePage(QStackedWidget):
     def showEvent(self, e) -> None:
         super().showEvent(e)
         self.refresh()
+        if self.running:
+            self._tick()
+            self._clock.start()
+        elif self.currentIndex() == DONE:
+            QTimer.singleShot(0, self, self._focus_again)  # after the main window has given a list the keyboard
+
+    def _focus_again(self) -> None:
+        if self.isVisible() and self.currentIndex() == DONE:
+            self.again_btn.setFocus()
 
     def hideEvent(self, e) -> None:
         super().hideEvent(e)
+        self._clock.stop()
+        self.close_peek()
         self.player.pause()  # no sound from a page you can't see
 
     def refresh(self) -> None:
@@ -634,10 +829,63 @@ class MontagePage(QStackedWidget):
 
     def show_setup(self) -> None:
         self.setCurrentIndex(SETUP)
+        self.last_btn.setText(f"{self.making} is ready" if len(self.making) < 24 else "Last montage")
+        self.last_btn.setVisible(bool(self.result.get("video")) and Path(self.result["video"]).exists())
         self.refresh()
+
+    def show_last(self) -> None:
+        """Back to the finished montage, in case you left it too soon."""
+        self.player.pause()
+        self.setCurrentIndex(DONE)
+        self.again_btn.setFocus()
+
+    def make_another(self) -> None:
+        """A fresh start: no song, no name, clips that haven't been used. Length and effects stay as you had them."""
+        self.say("")
+        self.pick_song(None)
+        self._named = False
+        self._auto_name("")
+        self._mine, self._shown_clips = False, None
+        self._clear_filters()
+        self.note.dismiss()
+        self.show_setup()
+        self.songs.setCurrentRow(-1)
+        if self._later:
+            later, self._later = self._later, []
+            self.use_clips(later)
+        self.area.setFocus()
+
+    def use_clips(self, paths: list[Path]) -> None:
+        """Open set-up with exactly these clips chosen; the Library calls this. While a montage is being made they
+        wait for the next one."""
+        paths = [Path(p) for p in paths]
+        if self.running:
+            self._later = paths
+            n = len(paths)
+            self.next_lbl.setText(f"Your {n} clips are saved for the next montage." if n != 1 else
+                                  "Your clip is saved for the next montage.")
+            self.next_lbl.setVisible(n > 0)
+            self._goto(2)
+            return
+        if self.currentIndex() == DONE:
+            self.make_another()
+        self._clear_filters()
+        self._goto(2)
+        self.refresh()
+        if self.currentIndex() != SETUP:
+            return  # the montage maker is missing, and the page says so
+        self.list_clips()
+        self._mine = True
+        self._choose(set(paths))
+        lost = len(set(paths) - self._chosen)
+        if lost:
+            self.say(f"{lost} of those clips {'is' if lost == 1 else 'are'} not in your library any more.", "warn")
+        else:
+            self.say("")
 
     # the main window calls these when you go in and out of the game
     def unload(self) -> None:
+        self.close_peek()
         self.player.stop()
         self.player.setSource(QUrl())
         self._loaded = None
@@ -659,20 +907,22 @@ class MontagePage(QStackedWidget):
         if self._dropped(e):
             e.setDropAction(Qt.CopyAction)
             e.accept()
-            self.area.set_over(True)
+            self._drag_over(True)
+
+    def _drag_over(self, on: bool) -> None:
+        self.area.set_over(on)
+        self._hint(on)
 
     def dragLeaveEvent(self, _e) -> None:
-        self.area.set_over(False)
+        self._drag_over(False)
 
     def dropEvent(self, e) -> None:
-        self.area.set_over(False)
+        self._drag_over(False)
         urls = self._dropped(e)
         if not urls:
             return
         e.setDropAction(Qt.CopyAction)
         e.accept()
-        if self.currentIndex() == DONE:
-            self.show_setup()
         files = [Path(u.toLocalFile()) for u in urls if u.isLocalFile()]
         if files:
             self.add_songs(files)
@@ -693,6 +943,8 @@ class MontagePage(QStackedWidget):
             self.say(f"{files[0].name} isn't a song CLUTCH can use. Use "
                      f"{', '.join(x[1:] for x in AUDIO[:-1])} or {AUDIO[-1][1:]}.")
             return
+        if self.currentIndex() == DONE:  # a new song means a new montage
+            self.make_another()
         first = None
         for f in good:
             try:
@@ -714,14 +966,14 @@ class MontagePage(QStackedWidget):
                 row = SongRow(s, self.play, self.remove_song)
                 li = QListWidgetItem()
                 li.setData(Qt.UserRole, s)
-                li.setSizeHint(QSize(100, 46))
+                li.setSizeHint(QSize(100, T.H_ROW))
                 self.songs.addItem(li)
                 self.songs.setItemWidget(li, row)
             self.songs.setCurrentRow(have.index(self.song) if self.song in have else -1)
             self.songs.blockSignals(False)
             self._play_icons()
         self.songs.setVisible(bool(have))
-        self.area.setMaximumHeight(96 if have else 16777215)  # it has the whole card until there's a song
+        self.area.set_small(bool(have))
         if self.song not in have:
             self.pick_song(None)
 
@@ -765,7 +1017,7 @@ class MontagePage(QStackedWidget):
         for r in range(self.songs.count()):
             row = self.songs.itemWidget(self.songs.item(r))
             if row:
-                row.play.setText("❚❚" if on and row.song == self.song else "▶")
+                row.set_playing(on and row.song == self.song)
 
     def _seek(self, ms: int) -> None:
         self.player.setPosition(ms)
@@ -803,53 +1055,89 @@ class MontagePage(QStackedWidget):
                               f"Your first kill lands on the drop, at {int(t // 60)}:{t % 60:04.1f}.")
 
     # ---------------------------------------------------------------- clips
-    def _tiles(self) -> list[tuple[QListWidgetItem, PickTile]]:
-        return [(li, self.clips.itemWidget(li)) for li in map(self.clips.item, range(self.clips.count()))]
-
     def chosen(self) -> list[Path]:
-        return [t.item.path for li, t in self._tiles() if li.isSelected()]
+        """Every clip that goes in, newest first, also ones the filters are hiding."""
+        return [c.path for c in self._items if c.path in self._chosen]
 
     def list_clips(self) -> None:
-        items = self.win.library.clips()
-        look = [(c.path, tuple(c.montages), c.title, c.hero) for c in items]
+        items = [(_when(c), c) for c in self.win.library.clips()]
+        items = [c for _, c in sorted(items, key=lambda x: x[0], reverse=True)]
+        look = [(c.path, tuple(c.montages), c.title, c.hero, c.meta.get("trimmed"), bool(c.meta.get("markers")))
+                for c in items]
         if look != self._shown_clips:
             self._shown_clips = look
-            before = set(self.chosen())
-            self.clips.blockSignals(True)
-            self.clips.clear()
-            for it in items:
-                tile = PickTile(it)
-                li = QListWidgetItem()
-                li.setSizeHint(tile.sizeHint())
-                self.clips.addItem(li)
-                self.clips.setItemWidget(li, tile)
-                self.win.thumbs.request(it.path, tile.set_thumb)
-            self.clips.blockSignals(False)
-            self._choose(before if self._mine else self._best(used_too=False))
-        tiles = [t for _, t in self._tiles()]
-        self.clip_note.setText(
-            "No clips yet. Clips you keep in Review show up here." if not items else
-            "" if any(not t.item.montages for t in tiles) else
-            "Every clip has already been in a montage. Click the ones you want to use again.")
+            self._items = items
+            self._chosen &= {c.path for c in items}
+            self._list_heroes()
+            if not self._mine:
+                self._chosen = self._best(items, used_too=False)
+            self._show_clips()
+        self.clip_note.setText("" if not items or any(not c.montages for c in items) else
+                               "Every clip has already been in a montage. Click the ones you want to use again.")
         self.clip_note.setVisible(bool(self.clip_note.text()))
-        self.pick_btn.setEnabled(any(t.timed for t in tiles))
 
-    def _best(self, used_too: bool) -> set[Path]:
-        all_ = [t.item for _, t in self._tiles() if t.timed]  # clips saved by hand are yours to add
+    def _list_heroes(self) -> None:
+        """Only heroes you have clips of; the filter stays where it was."""
+        was, count = self.hero.currentData(), {}
+        for c in self._items:
+            count[c.hero] = count.get(c.hero, 0) + 1
+        self.hero.blockSignals(True)
+        self.hero.clear()
+        self.hero.addItem("All heroes", None)
+        for h in sorted(count, key=str.casefold):
+            self.hero.addItem(f"{h} ({count[h]})", h)
+        self.hero.setCurrentIndex(max(0, self.hero.findData(was)) if was else 0)
+        self.hero.blockSignals(False)
+
+    def _filtered(self) -> list[ClipItem]:
+        hero, unused = self.hero.currentData(), self.unused.isChecked()
+        return [c for c in self._items if (not hero or c.hero == hero) and not (unused and c.montages)]
+
+    def _show_clips(self) -> None:
+        shown = self._filtered()
+        self.clips.blockSignals(True)  # hiding a clip isn't taking it out
+        self.clips.set_items(shown)
+        self.clips.select_paths(self._chosen)
+        self.clips.blockSignals(False)
+        self.clips.setVisible(bool(shown))
+        self.no_clips.setVisible(not shown)
+        self.filters.setVisible(bool(self._items))
+        if not self._items:
+            self.no_clips.set("video", "No clips yet", "Clips you keep in Review show up here.",
+                              ("Go to Review", lambda: self._goto(0)))
+        elif not shown:
+            hero = self.hero.currentData()
+            self.no_clips.set("search", "No clips match",
+                              f"Every {hero} clip has already been in a montage." if hero else
+                              "Every clip has already been in a montage.", ("Clear filters", self._clear_filters))
+        self.pick_btn.setEnabled(any(c.meta.get("markers") for c in shown))
+        self.update_ready()
+
+    def _clear_filters(self) -> None:
+        for w in (self.hero, self.unused):
+            w.blockSignals(True)
+        self.hero.setCurrentIndex(0)
+        self.unused.setChecked(False)
+        for w in (self.hero, self.unused):
+            w.blockSignals(False)
+        self._show_clips()
+
+    @staticmethod
+    def _best(items: list[ClipItem], used_too: bool) -> set[Path]:
+        all_ = [c for c in items if c.meta.get("markers")]  # clips saved by hand are yours to add
         pool = [c for c in all_ if not c.montages] or (all_ if used_too else [])
         pool.sort(key=lambda c: (-c.meta.get("score", 0), -c.meta.get("kills", 0)))
         return {c.path for c in pool[:MOST]}
 
     def _choose(self, paths: set[Path]) -> None:
-        self.clips.blockSignals(True)
-        for li, t in self._tiles():
-            li.setSelected(t.item.path in paths)
-        self.clips.blockSignals(False)
-        self._show_chosen()
+        self._chosen = {c.path for c in self._items if c.path in paths}
+        self.clips.select_paths(self._chosen)
+        self.update_ready()
 
     def pick_for_me(self) -> None:
-        self._mine = False
-        self._choose(self._best(used_too=True))
+        shown = self._filtered()
+        self._mine = len(shown) < len(self._items)  # with a filter on, it's a choice of yours
+        self._choose(self._best(shown, used_too=True))
 
     def clear_clips(self) -> None:
         self._mine = True
@@ -857,12 +1145,48 @@ class MontagePage(QStackedWidget):
 
     def _clicked_clips(self) -> None:
         self._mine = True
-        self._show_chosen()
-
-    def _show_chosen(self) -> None:
-        for li, t in self._tiles():
-            t.set_on(li.isSelected())
+        self._chosen -= {c.path for c in self.clips.items()}
+        self._chosen |= set(self.clips.selected_paths())
         self.update_ready()
+
+    def _set_chosen(self, path: Path, on: bool) -> None:
+        self._mine = True
+        self._choose(self._chosen | {path} if on else self._chosen - {path})
+
+    def _clip_menu(self, row: int, at) -> None:
+        item = self.clips.item(row)
+        on = item.path in self._chosen
+        m = QMenu(self)
+        m.addAction("Watch it first", lambda: self.peek(row))
+        m.addAction("Take out of montage" if on else "Add to montage", lambda: self._set_chosen(item.path, not on))
+        m.exec(at)
+        m.deleteLater()
+
+    # ---------------------------------------------------------------- watching a clip before choosing it
+    def peek(self, row: int) -> None:
+        item = self.clips.item(row)
+        if not item or self._peek or self.win.gaming:
+            return
+        if not item.path.exists():
+            self.win.library.dirty = True
+            self.list_clips()
+            self.say("That clip isn't there any more.")
+            return
+        self.player.pause()
+        on = item.path in self._chosen
+        self._peek = d = ClipPreview(item, on, self.win.s, self)
+        d.accepted.connect(lambda: self._set_chosen(item.path, not on))
+        d.finished.connect(self._peek_closed)
+        d.open()
+
+    def _peek_closed(self, _result: int = 0) -> None:
+        d, self._peek = self._peek, None
+        if d:
+            d.deleteLater()  # and its player with it
+
+    def close_peek(self) -> None:
+        if self._peek:
+            self._peek.reject()
 
     # ---------------------------------------------------------------- name
     def _name_typed(self, text: str) -> None:
@@ -881,12 +1205,15 @@ class MontagePage(QStackedWidget):
     # ---------------------------------------------------------------- making it
     def update_ready(self) -> None:
         n = len(self.chosen())
-        self.tally.setText(f"{n} chosen" if n else "None chosen")
+        hidden = n - len(self.clips.selected_rows())
+        self.tally.setText((f"{n} chosen" + (f", {hidden} not shown" if hidden else "")) if n else "None chosen")
         self.clear_btn.setEnabled(n > 0)
         why = ("Add a song and choose a clip first." if not self.song and not n else
                "Add a song first." if not self.song else
                "Choose at least one clip first." if not n else "")
         self.make_btn.setEnabled(not why)
+        self.why_icon.setVisible(bool(why))
+        self.why.setStyleSheet(f"color:{T.WARN if why else T.TEXT_2};")
         self.why.setText(why or ("Only one clip, so it will be short." if n == 1 else
                                  f"Ready: {n} clips. Weaker ones are left out if they don't fit."))
 
@@ -914,7 +1241,7 @@ class MontagePage(QStackedWidget):
         self._buf, self._log, self._error, self.result = b"", deque(maxlen=60), "", {}
         self._cancelled, self._t0 = False, time.monotonic()
         args = ["-u", str(ENGINE), "--song", str(self.song), "--clips", *map(str, clips), "--name", self.making,
-                "--length", str(self.length.currentData()), "--energy", str(EFFECTS[self.effects.checkedId()][1]),
+                "--length", str(self.length.currentData()), "--energy", str(self.effects.value()),
                 "--events"]
         if self.song in self.drops:
             args += ["--drop", str(self.drops[self.song])]
@@ -931,15 +1258,23 @@ class MontagePage(QStackedWidget):
         self.proc.errorOccurred.connect(self._start_failed)
         self.work_name.setText(self.making.upper())
         self.cancel_btn.setEnabled(True)
+        self._later = []
+        self.next_lbl.hide()
+        self._pct = -1
         self._progress("Starting", 0)
         self._tick()
-        self._clock.start()
+        if self.isVisible():
+            self._clock.start()
         self.setCurrentIndex(WORKING)
         _start_low(self.proc, str(PYTHON), args)
 
     def _progress(self, stage: str, pct: float) -> None:
         pct = int(max(0, min(100, pct)))
-        self.stage.setText(stage)
+        if stage != self.stage.text():
+            self.stage.setText(stage)
+        if pct == self._pct:
+            return
+        self._pct = pct
         self.bar.setValue(pct)
         self.pct.setText(f"{pct}%")
         self.win.set_montage_progress(pct)
@@ -977,8 +1312,8 @@ class MontagePage(QStackedWidget):
     def cancel(self) -> None:
         if not self.running or self._cancelled:
             return
-        if QMessageBox.question(self, "Cancel montage", "Stop making this montage? What's done so far is lost."
-                                ) != QMessageBox.Yes or not self.running:  # may have finished meanwhile
+        if not confirm(self, "Stop making this montage?", "What's done so far is lost.", "Cancel montage", "Keep going",
+                       danger=True) or not self.running:  # may have finished meanwhile
             return
         self._cancelled = True
         self.cancel_btn.setEnabled(False)
@@ -995,6 +1330,7 @@ class MontagePage(QStackedWidget):
 
     def shutdown(self) -> None:
         """CLUTCH is closing: stop the montage with it."""
+        self.close_peek()
         self.player.stop()
         if self.running:
             self._cancelled = True
@@ -1023,16 +1359,19 @@ class MontagePage(QStackedWidget):
         if self._cancelled and not self.result:  # (it may have finished just before you cancelled)
             self._bin_leftovers()
             self.show_setup()
-            self.say("Montage cancelled.", T.MUTED)
+            if self._later:
+                later, self._later = self._later, []
+                self.use_clips(later)
+            self.say("Montage cancelled.", "info")
             return
         video = self.result.get("video")
         if video and Path(video).exists():
             self._show_done()
             return
-        why = self._error or "\n".join(["The montage maker stopped before it was finished. Its last messages:",
+        why = self._error or "\n".join(["The montage maker stopped before it was finished.", "Its last messages:",
                                         *(list(self._log)[-4:] or [f"(none, exit code {code})"])])
         self.show_setup()
-        self.say(f"Couldn't make the montage. {why}")
+        self.say(f"Couldn't make the montage. {why}", action=("Try again", self.make))
         self.win.toast.pop("Montage failed", "Open the Montage page to see why.", T.DANGER, 5000)
 
     def _bin_leftovers(self) -> None:
@@ -1048,32 +1387,46 @@ class MontagePage(QStackedWidget):
     def _show_done(self) -> None:
         d = self.result
         bad = [str(x) for x in d.get("failed_checks") or []]
+        self.win.library.reload()  # its clips are now marked as used
+        used = sum(self.making in c.montages for c in self.win.library.clips())
+        folder = Path(d.get("folder") or Path(d["video"]).parent)
         self.done_title.setText(f"{self.making.upper()} IS READY")
-        self.done_sub.setText(f"Saved in {d.get('folder') or Path(d['video']).parent}")
-        self.checks.setText(f"{len(bad)} check{'s' if len(bad) != 1 else ''} failed: {', '.join(bad)}.\n"
-                            "Watch it closely before you share it.")
-        self.checks.setVisible(bool(bad))
+        self.done_sub.setText((f"{used} clip{'s' if used != 1 else ''} · " if used else "")
+                              + f"Saved in {folder.parent.name}\\{folder.name}")
+        self.done_sub.setToolTip(str(folder))
+        self.done_sub.show()
+        self.done_note.dismiss()
+        self.checks.show_message(f"{len(bad)} check{'s' if len(bad) != 1 else ''} failed: {', '.join(bad)}. "
+                                 "Watch it closely before you share it." if bad else "", "warn", closable=False)
         self.thumbs.clear()
+        first = ""
         for t in d.get("thumbnails") or []:
-            pm = QPixmap(str(t))
+            pm = _cover(str(t), 480, 270) if Path(t).is_file() else QPixmap()
             if pm.isNull():
                 continue
-            li = QListWidgetItem(QIcon(_cover(str(t), 288, 162)), "")
+            first = first or str(t)
+            li = QListWidgetItem(QIcon(pm), "")
             li.setData(Qt.UserRole, str(t))
-            li.setToolTip(Path(t).name)
-            li.setSizeHint(QSize(300, 174))
+            li.setData(Qt.AccessibleTextRole, f"Thumbnail {self.thumbs.count() + 1}")
+            li.setToolTip(f"{Path(t).name}\nClick to open it full size")
             self.thumbs.addItem(li)
+        self.still.set_picture(first)
+        self._size_thumbs()
         has = self.thumbs.count() > 0
         self.thumbs_lbl.setVisible(has)
-        self.thumbs_sub.setVisible(has)
+        self.thumbs.setVisible(has)
         self.setCurrentIndex(DONE)
-        self.win.library.reload()  # its clips are now marked as used
-        self._mine = False  # next time, start from the clips that are still unused
-        self._shown_clips = None
-        self._named = False
-        self._auto_name(self.song.stem if self.song else "")
+        self.again_btn.setFocus()
         self.win.toast.pop("Montage ready", self.making + (f"  ·  {len(bad)} failed checks" if bad else ""),
                            T.DANGER if bad else T.GOOD, 5000)
+
+    def copy_file(self) -> None:
+        video = Path(self.result["video"])
+        if not video.exists():
+            self._open(video)  # says so
+            return
+        copy_file_to_clipboard(video)
+        self.done_note.show_message("Copied. Paste it in Discord, a chat or a folder.", "good", ms=5000)
 
     def upload(self) -> None:
         item = ClipItem(Path(self.result["video"]), {"title": self.making})
