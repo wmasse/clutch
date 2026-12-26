@@ -790,6 +790,99 @@ def test_a_game_does_not_finish_your_tag(clip, win):
     assert d.tags == ["clutch"] and read_sidecar(path)["tags"] == ["clutch"] and d.new.text() == ""
 
 
+@pytest.fixture
+def game(win):
+    """Call it to have a game come to the front, and again to go back to CLUTCH. Then type into the field itself, at
+    once: without a real Windows the video takes the keyboard when it appears."""
+    from PySide6.QtWidgets import QWidget
+    other = QWidget()
+
+    def switch():
+        there = win.isActiveWindow()
+        other.setVisible(there)
+        (other if there else win).activateWindow()
+        assert wait(lambda: win.isActiveWindow() != there)
+        win.set_gaming(there)
+        QApplication.processEvents()
+    yield switch
+    other.close()
+    other.deleteLater()
+
+
+def test_a_game_does_not_finish_the_clips_name(clip, win, game):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    path, trim = clip.current().path, (1.0, 3.0)
+    clip.player.slider.set_trim(1000, 3000)
+    press(win, Qt.Key_F2)
+    for k in (Qt.Key_A, Qt.Key_C):
+        press(win, k)
+    for _ in range(2):
+        game()
+        assert path.exists() and clip.current().path == path and clip.name.text() == "ac"
+        game()
+        assert clip.name.hasFocus() and clip.name.text() == "ac"
+    QTest.keyClicks(clip.name, "e")
+    QTest.keyClick(clip.name, Qt.Key_Return)
+    assert not path.exists() and path.with_name("ace.mp4").exists() and clip.current().title == "ace"
+    assert wait(clip.player.slider.has_trim) and clip.player.trim_seconds() == trim  # the same clip, renamed
+
+
+def test_a_name_from_before_the_game_is_saved_when_you_leave_the_clip(clip, win, game):
+    from PySide6.QtCore import Qt
+    first = clip.current().path
+    press(win, Qt.Key_F2)
+    press(win, Qt.Key_A)
+    game()
+    win._go(0)  # a new clip's message was clicked, say
+    game()
+    win._go(1)
+    assert first.exists() and clip.name.text() == "a"
+    win._go(1)  # LIBRARY again: back to the clips
+    assert win.library.currentIndex() == 1 and first.with_name("a.mp4").exists() and not first.exists()
+
+
+def test_a_game_leaves_the_note_as_you_were_typing_it(clip, win, game):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    path, note = clip.current().path, clip.details.note
+    press(win, Qt.Key_N)
+    for k in (Qt.Key_A, Qt.Key_C):
+        press(win, k)
+    game()
+    assert read_sidecar(path)["note"] == "ac"  # a note is saved as you go
+    game()
+    assert note.hasFocus()
+    QTest.keyClicks(note, "e")
+    assert note.toPlainText() == "ace"
+
+
+def test_a_game_leaves_the_name_in_review_as_you_were_typing_it(win, game, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    monkeypatch.setattr(win.toast, "pop", lambda *a: None)
+    folder = Path(win.s["recorder"]["review_dir"])
+    path = make(folder / "a.mp4")
+    win.activateWindow()
+    assert wait(win.isActiveWindow)
+    win.review.refresh()
+    win._go(0)
+    p = win.review.player
+    assert wait(lambda: p.screen.currentIndex() == p.VIDEO)  # the first video takes the keyboard when it appears
+    wait(lambda: False, 0.2)
+    press(win, Qt.Key_F2)
+    for k in (Qt.Key_A, Qt.Key_C):
+        press(win, k)
+    game()
+    make(folder / "b.mp4")  # saved while you play
+    assert path.exists() and win.review.rename.text() == "ac"
+    game()
+    r = win.review
+    assert len(r.items) == 2 and r.current().path == path and r.rename.hasFocus()
+    QTest.keyClicks(r.rename, "e")
+    assert r.rename.text() == "ace"
+
+
 def test_closed_windows_and_menus_are_freed(clip, win):
     from PySide6.QtCore import QEvent, Qt, QTimer
     from PySide6.QtWidgets import QDialog, QMenu

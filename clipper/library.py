@@ -1164,6 +1164,7 @@ class ClipPage(QWidget):
         self.i = 0
         self._busy = False
         self._loaded: Optional[Path] = None
+        self._away = False  # a game came to the front while you were typing a name: you haven't finished it
         self._draft = None  # (clip, trim) while the player is closed because you went into the game
         self.v = v = QVBoxLayout(self)
         self.MARGINS = (T.MARGIN, T.S4, T.MARGIN, T.S4)
@@ -1185,7 +1186,7 @@ class ClipPage(QWidget):
         self.name.setMinimumWidth(140)
         self.name.setMaxLength(100)
         self.name.setToolTip("Click to rename (F2). Enter saves, Esc cancels.")
-        self.name.editingFinished.connect(self.rename)
+        self.name.editingFinished.connect(lambda: self._away or self.rename())
         row.addWidget(self.name, 1)
         self.pos = label("", "body", T.TEXT_2)
         row.addWidget(self.pos)
@@ -1499,7 +1500,10 @@ class ClipPage(QWidget):
             self.close_clip()
 
     def close_clip(self) -> None:
-        if not self._busy and self._leave():
+        if self._busy:
+            return
+        self._save_name()  # the field may have lost the keyboard to a game, with a name still in it
+        if self._leave():
             self.page.close_clip()
 
     def toggle_fullscreen(self) -> None:
@@ -1521,6 +1525,8 @@ class ClipPage(QWidget):
         if obj is self.player.video and e.type() == QEvent.MouseButtonDblClick:
             self.toggle_fullscreen()
             return True
+        if obj is self.name and e.type() in (QEvent.FocusIn, QEvent.FocusOut):
+            self._away = e.type() == QEvent.FocusOut and e.reason() == Qt.ActiveWindowFocusReason
         if obj is self.name and e.type() in (QEvent.KeyPress, QEvent.ShortcutOverride):
             if e.key() == Qt.Key_Escape:
                 e.accept()
