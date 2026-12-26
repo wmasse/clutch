@@ -476,13 +476,14 @@ def test_page_does_not_widen_the_window(page, tmp_path):
         for i in range(page.count()):
             assert page.widget(i).minimumSizeHint().width() <= 896, i  # 960 less the narrow sidebar
         page.setParent(None)  # on its own: the other pages may need more
-        page.resize(896, 640)  # small enough for the tighter margins
+        page.setMinimumSize(1, 1)  # like the window, which has its own smallest size
         page.show()
         page.resize(896, 600)
         for i in (M.SETUP, M.DONE):
             page.setCurrentIndex(i)
             wait(lambda: False, 0.2)
-            assert (page.width(), page.height()) == (896, 600), i
+            need = page.widget(i).minimumSizeHint()
+            assert page.size().toTuple() == (896, 600) and need.height() <= 600, (i, need)
             b = page.make_btn if i == M.SETUP else page.again_btn
             at = b.mapTo(page, b.rect().bottomRight())
             assert b.isVisible() and page.rect().contains(at) and page.rect().contains(b.mapTo(page, QPoint(0, 0)))

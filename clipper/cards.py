@@ -706,7 +706,7 @@ class ClipView(QListView):
             if fits:  # also when it only fits because room was left for the bar
                 scrolls = False
                 n = max(n, self.grow_for or 0)
-                while self.mode == GRID and self.grow_for and cols > 2:
+                while self.mode != ROW and self.grow_for and cols > 2:
                     bigger = sizes(room, cols - 1)
                     if not bigger[3] or bigger[1] > WIDEST:
                         break

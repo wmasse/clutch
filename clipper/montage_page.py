@@ -471,9 +471,10 @@ class MontagePage(QStackedWidget):
         self._margins()
 
     def _margins(self) -> None:
-        m = T.MARGIN_COMPACT if self.width() < 960 or self.height() < 660 else T.MARGIN
+        low = T.S3 if self.height() < 660 else T.MARGIN
         for i in range(self.count()):
-            self.widget(i).layout().setContentsMargins(m, m, m, m)
+            self.widget(i).layout().setContentsMargins(T.MARGIN, T.MARGIN, T.MARGIN, low)
+            self.widget(i).layout().setSpacing(T.S2 if self.height() < 660 else T.S3)
         self.head.sub.setVisible(self.height() >= 660)  # the clips need the room more
         self.song_head.setMinimumHeight(T.H_CONTROL if self.height() >= 660 else 0)  # level with the other card's
 
@@ -482,6 +483,7 @@ class MontagePage(QStackedWidget):
         self.last_btn = self.head.add(button("Last montage", self.show_last, "quiet", "back", "Go back to your finished montage"))
         self.last_btn.hide()
         v.addWidget(self.head)
+        v.addSpacing(T.S1)
         self.note = Notice()
         v.addWidget(self.note)
 
@@ -515,7 +517,7 @@ class MontagePage(QStackedWidget):
         self.slider.setToolTip("Drag to any part of the song")
         self.time = label("0:00 / 0:00", "caption", T.TEXT_2)
         bar.addWidget(self.slider, 1)
-        bar.addWidget(self.time)
+        bar.addWidget(self.time, 0, Qt.AlignBottom)  # level with the line, not with the marker above it
         pv.addLayout(bar)
         self.drop_lbl = label("", "caption", T.TEXT_2, wrap=True)
         pv.addWidget(self.drop_lbl)
@@ -681,6 +683,7 @@ class MontagePage(QStackedWidget):
         self.again_btn.setAutoDefault(True)  # Enter presses it too
         self.again_btn.clicked.connect(self.make_another)
         v.addWidget(head)
+        v.addSpacing(T.S1)
         self.done_note = Notice()
         v.addWidget(self.done_note)
         self.checks = Notice(closable=False)
@@ -1082,6 +1085,7 @@ class MontagePage(QStackedWidget):
     def _show_clips(self) -> None:
         shown = self._filtered()
         self.clips.blockSignals(True)  # hiding a clip isn't taking it out
+        self.clips.grow_for = len(self._items)
         self.clips.set_items(shown)
         self.clips.select_paths(self._chosen)
         self.clips.blockSignals(False)
@@ -1089,7 +1093,8 @@ class MontagePage(QStackedWidget):
         self.no_clips.setVisible(not shown)
         self.filters.setVisible(bool(self._items))
         if not self._items:
-            self.no_clips.set("video", "No clips yet", "Clips you keep in Review show up here.",
+            self.no_clips.set("video", "No clips yet",
+                              self.win.store.offline() or "Clips you keep in Review show up here.",
                               ("Go to Review", lambda: self._goto(0)))
         elif not shown:
             hero = self.hero.currentData()

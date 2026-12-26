@@ -87,9 +87,8 @@ class ReviewPage(QWidget):
         empty = QWidget()
         self.empty_box = QVBoxLayout(empty)
         self.empty_box.setContentsMargins(0, 0, 0, 0)
-        self.empty_box.addWidget(K.EmptyState(
-            "tick", "ALL CAUGHT UP", "New clips land here when you play.", ("Open library", lambda: self._page(1)),
-            ("Clip now", win.clip_now), big=True), 1)
+        self.none = K.EmptyState(big=True)
+        self.empty_box.addWidget(self.none, 1)
         self.stack.addWidget(empty)
 
         # ---- the clip you're on
@@ -128,7 +127,7 @@ class ReviewPage(QWidget):
         cv.addWidget(self.about)
 
         self.player = Player(fullscreen=self.toggle_fullscreen)
-        self.player.video.setMinimumHeight(min(180, self.player.video.minimumHeight()))
+        self.player.video.setMinimumHeight(120)  # with two messages above, in the smallest window
         self.player.video.installEventFilter(self)
         cv.addWidget(self.player, 1)
 
@@ -207,6 +206,7 @@ class ReviewPage(QWidget):
     def _fit(self) -> None:
         """Margins and the queue's width for this much room."""
         w, h = self.width(), self.height()
+        self.head.setVisible(not self._full and h >= 500)  # messages above the page took its room
         look = (self._full, w < 940, w >= 1500, h < 700)
         if look == self._roomy:
             return
@@ -215,12 +215,10 @@ class ReviewPage(QWidget):
         if full:
             self.outer.setContentsMargins(0, 0, 0, T.S2)
         else:
-            x = T.MARGIN_COMPACT if narrow else T.MARGIN
-            y = T.S3 if low else T.MARGIN
-            self.outer.setContentsMargins(x, y, x, y)
+            self.outer.setContentsMargins(T.MARGIN, T.MARGIN, T.MARGIN, T.S3 if low else T.MARGIN)
         self.outer.setSpacing(0 if full else T.S2 if low else T.S4)
         self.root.setSpacing(0 if full else T.S4 if narrow else T.S5)
-        self.side.setFixedWidth(264 if narrow else 360 if wide else 300)
+        self.side.setFixedWidth(248 if narrow else 360 if wide else 300)
         self.cv.setSpacing(T.S2 if low else T.S3)
 
     def resizeEvent(self, e) -> None:
@@ -252,6 +250,10 @@ class ReviewPage(QWidget):
             self._leave_fullscreen()
             self.unload()
             self.side.hide()  # empty state uses the full width so it sits centred
+            away = self.win.store.offline()  # its clips may be waiting on a drive that isn't connected
+            self.none.set("warning" if away else "tick", "NO CLIPS TO SHOW" if away else "ALL CAUGHT UP",
+                          away or "New clips land here when you play.", ("Open library", lambda: self._page(1)),
+                          ("Clip now", self.win.clip_now))
             self.stack.setCurrentIndex(EMPTY)
             return
         self.side.setVisible(not self._full)

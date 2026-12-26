@@ -154,6 +154,25 @@ def test_narrow_and_low_windows(win):
     assert win.nav_btns[2].text() == "MONTAGE"
 
 
+def test_two_messages_in_the_smallest_window_leave_the_player_whole(win):
+    win.resize(960, 600)
+    win.show_banner("OBS isn't running.")
+    win._show_space("D:", GB)
+    QApplication.processEvents()
+    p = win.review.player
+    assert p.screen.geometry().bottom() < p.slider.y() and win.review.keep_btn.isVisible()
+    assert win.size().toTuple() == (960, 600)
+
+
+def test_review_says_when_a_drive_is_away(win, monkeypatch):
+    monkeypatch.setattr(win.store, "review_clips", lambda: [])
+    win.review.refresh()
+    assert win.review.none.title.text() == "ALL CAUGHT UP"
+    monkeypatch.setattr(win.store, "offline", lambda: "Drive D: isn't connected.")
+    win.review.refresh()
+    assert win.review.none.text.text() == "Drive D: isn't connected." and "CAUGHT" not in win.review.none.title.text()
+
+
 def test_message_waits_while_full_screen(win):
     win.set_fullscreen(True)
     win.show_banner("OBS isn't running.")
