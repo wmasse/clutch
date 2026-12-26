@@ -160,6 +160,7 @@ class RestoreDialog(QDialog):
         v.addSpacing(T.S2)
         self.list = QListWidget()
         self.list.setAccessibleName("Backups")
+        self.list.setStyleSheet("QListWidget::item { padding-left: 10px; }")
         for b in found:
             text = f"{when(b.made_at).capitalize()}   ·   {count(b.clips, 'clip')}, {count(b.heroes, 'hero')}"
             item = QListWidgetItem(text + ("   ·   before a restore" if b.before_restore else ""))
@@ -176,11 +177,12 @@ class RestoreDialog(QDialog):
                                         "makes a backup of now first, so you can undo it.")):
             v.addWidget(b)
             under = QHBoxLayout()
-            under.setContentsMargins(32, 0, 0, T.S1)
+            under.setContentsMargins(29, 0, 0, T.S1)
             under.addWidget(label(words, "caption", T.MUTED, wrap=b is self.replace))
             v.addLayout(under)
         self.fill.setChecked(True)
         v.addSpacing(T.S2)
+        v.addStretch(1)  # all of the room to spare, or the choices would share it
         row = QHBoxLayout()
         row.setSpacing(T.S2)
         row.addStretch()

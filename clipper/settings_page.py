@@ -38,7 +38,7 @@ FIELDS = [
         ("combo", "count_assists", "Assists count too", "bool", None,
          "An assist can fill in for a kill, as long as 2 of the kills are yours."),
         ("combo", "min_headshots", "Headshot kills needed", "int", (0, 6, "", ""),
-         "Leave this at 0 until you've shown CLUTCH the headshot icon in Setup. It can't count headshots without it."),
+         "Works once you've shown CLUTCH the headshot icon in Setup. 0 turns this off."),
         ("combo", "post_roll_seconds", "Keep recording after the last kill", "float", (0, 15, " s", ""),
          "The clip is saved this long after your last kill."),
         ("", "", "Extra clips by hero", "head", None, "Smaller plays that are saved as well, on top of the rule above."),
@@ -224,11 +224,13 @@ class SettingsPage(QWidget):
         self._scores: dict = {}
 
         v = QVBoxLayout(self)
-        v.setContentsMargins(T.S5, T.S5, T.S5, T.S5)
+        gutter = T.S3  # the scroll bar runs in the page's own margin, so the cards line up with the header
+        v.setContentsMargins(T.MARGIN, T.MARGIN, T.MARGIN - gutter, T.MARGIN)
         v.setSpacing(T.S4)
         head = PageHeader("SETTINGS", "What gets clipped, how it's recorded and where it goes.")
         head.add(button("Setup and test", lambda: self.win.open_setup(),
                         tip="Checks kills, headshots, heroes and OBS with you, step by step."))
+        head.layout().setContentsMargins(0, 0, gutter, 0)
         v.addWidget(head)
 
         self.search = QLineEdit()
@@ -242,6 +244,7 @@ class SettingsPage(QWidget):
         self.picker.activated.connect(self.open_section)
         self.narrow = QHBoxLayout()
         self.narrow.setSpacing(T.S2)
+        self.narrow.setContentsMargins(0, 0, gutter, 0)
         self.narrow.addWidget(self.picker, 1)
         v.addLayout(self.narrow)
 
@@ -285,7 +288,7 @@ class SettingsPage(QWidget):
         low.addWidget(self._unsaved_bar())
         column.addLayout(low)
         holder = QWidget()
-        holder.setMaximumWidth(720 + T.S3)
+        holder.setMaximumWidth(860 + T.S3)
         holder.setLayout(column)
         column.setContentsMargins(0, 0, 0, 0)
         main.addWidget(holder, 1000)
