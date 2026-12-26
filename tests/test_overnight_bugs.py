@@ -193,7 +193,10 @@ def test_playback_starts_at_the_action():
     pl.player.setPosition = at.append
     pl._pending_markers = [(-10.0, False), (-6.0, True)]
     pl._duration(30000)
-    assert at == [17000]
+    assert at == []  # Qt would forget it now
+    pl.player.mediaStatusChanged.emit(pl.player.MediaStatus.LoadedMedia)
+    pl.player.mediaStatusChanged.emit(pl.player.MediaStatus.BufferedMedia)
+    assert at == [17000]  # once
     pl.trim_to_action()
     assert pl.trim_seconds() == (16.0, 26.5) and at[-1] == 16000
     pl.release()
