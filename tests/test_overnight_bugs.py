@@ -9,7 +9,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from clipper import common, gui, library, review_page, settings as S, settings_page, stats, store, winutil  # noqa: E402
@@ -97,6 +97,8 @@ def win(tmp_path, monkeypatch):
     w._quitting = True
     w.close()
     app.processEvents()
+    w.deleteLater()  # or every later test that sets a stylesheet restyles this window too
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 def test_refresh_leaves_your_work_alone(win, tmp_path):
