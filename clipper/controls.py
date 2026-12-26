@@ -363,6 +363,17 @@ class Notice(QFrame):
         self.hide()
         self.show_message(text, kind, action, closable)
 
+    def sizeHint(self) -> QSize:
+        """The height the words need at the real width. Qt would reserve what they need at the narrowest one, which
+        is 250 px more, and push the page taller."""
+        s, w = super().sizeHint(), self.width()
+        return QSize(s.width(), self.layout().heightForWidth(w)) if w >= self.minimumSizeHint().width() else s
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        if e.size().width() != e.oldSize().width():
+            self.updateGeometry()
+
     def text(self) -> str:
         """The whole message, also when only its start is showing."""
         return self._full

@@ -11,9 +11,9 @@ from clipper import editing as E, montage_page as M
 from clipper.recorder import read_sidecar, set_montages
 from tests.test_library import make, wait, win as library_win  # noqa: F401
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 FAKE = r'''
 import argparse, ctypes, json, os, subprocess, sys, time
@@ -66,6 +66,10 @@ def out(tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
     monkeypatch.setattr(M, "confirm", lambda *a, **k: True)
     yield folder
+    for w in QApplication.topLevelWidgets():  # closed by now; left alive, every later test restyles it too
+        if type(w).__name__ == "MainWindow":
+            w.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 @pytest.fixture
@@ -424,7 +428,7 @@ def test_cancel_stops_everything_it_started(page, out, tmp_path, monkeypatch):
     assert page.running and not page.win._quitting and all(map(alive, pids))
     monkeypatch.setattr(M, "confirm", lambda *a, **k: True)
     page.cancel_btn.click()
-    assert wait(lambda: not page.running) and not any(map(alive, pids))
+    assert wait(lambda: not page.running) and wait(lambda: not any(map(alive, pids)))
     assert page.currentIndex() == M.SETUP and "cancelled" in page.note.text() and not (out / "slow").exists()
     assert not any(read_sidecar(c.path).get("montages") for c in page.win.library.clips())
 

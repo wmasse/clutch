@@ -155,6 +155,28 @@ def test_notice(app):
     assert n.isHidden()
 
 
+def test_notice_is_only_as_tall_as_its_words(app):
+    w = QWidget()
+    v = QVBoxLayout(w)
+    v.setContentsMargins(0, 0, 0, 0)
+    n = K.Notice("error", "That's a link, not a song file. Save the song on this PC first, then drop it here.",
+                 ("Try again", lambda: None))
+    v.addWidget(n)
+    v.addStretch()
+    w.resize(900, 400)
+    w.show()
+    app.processEvents()
+    wide = n.height()
+    assert wide <= 60 and w.minimumSizeHint().height() <= 60  # one line, and the page isn't pushed taller
+    w.resize(420, 400)
+    app.processEvents()
+    assert n.height() > wide and n.label.height() >= n.label.heightForWidth(n.label.width())  # nothing cut
+    w.resize(900, 400)
+    app.processEvents()
+    assert n.height() == wide
+    w.deleteLater()
+
+
 def test_empty_state_buttons_follow_the_message(app):
     got = []
     e = K.EmptyState("video", "No clips yet", "Clips you keep show up here.", ("Go", lambda: got.append(1)))

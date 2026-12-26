@@ -165,20 +165,6 @@ def kill_tree(pid: int) -> None:
 
 
 # =============================================================================== small widgets
-class Message(Notice):
-    """A Notice that asks for the height it needs at its real width. Qt would otherwise reserve what the words need
-    at the narrowest width, 250 px more, and push the window taller."""
-
-    def sizeHint(self) -> QSize:
-        s = super().sizeHint()
-        return QSize(s.width(), self.layout().heightForWidth(self.width())) if self.width() > 300 else s
-
-    def resizeEvent(self, e) -> None:
-        super().resizeEvent(e)
-        if e.size().width() != e.oldSize().width():
-            self.updateGeometry()
-
-
 class DropArea(QPushButton):
     """The page takes the actual drop, so a song can land anywhere; this is the part you see and click."""
 
@@ -496,7 +482,7 @@ class MontagePage(QStackedWidget):
         self.last_btn = self.head.add(button("Last montage", self.show_last, "quiet", "back", "Go back to your finished montage"))
         self.last_btn.hide()
         v.addWidget(self.head)
-        self.note = Message()
+        self.note = Notice()
         v.addWidget(self.note)
 
         cols = QHBoxLayout()
@@ -695,9 +681,9 @@ class MontagePage(QStackedWidget):
         self.again_btn.setAutoDefault(True)  # Enter presses it too
         self.again_btn.clicked.connect(self.make_another)
         v.addWidget(head)
-        self.done_note = Message()
+        self.done_note = Notice()
         v.addWidget(self.done_note)
-        self.checks = Message(closable=False)
+        self.checks = Notice(closable=False)
         v.addWidget(self.checks)
 
         watch = lambda: self._open(self.result.get("video"))  # noqa: E731
