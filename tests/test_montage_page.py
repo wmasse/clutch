@@ -1,0 +1,336 @@
+"""The Montage page, with a stand-in for the montage maker (which takes minutes and lives outside CLUTCH)."""
+import ctypes
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from clipper import editing as E, montage_page as M
+from clipper.recorder import read_sidecar, set_montages
+from tests.test_library import make, wait, win as library_win  # noqa: F401
+
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtWidgets import QMessageBox
+
+FAKE = r'''
+import argparse, ctypes, json, os, subprocess, sys, time
+ap = argparse.ArgumentParser()
+for a in ("--song", "--name", "--length", "--energy", "--drop"): ap.add_argument(a)
+ap.add_argument("--clips", nargs="*"); ap.add_argument("--events", action="store_true")
+o = ap.parse_args(); song = os.path.basename(o.song)
+ev = lambda **d: print("@@" + json.dumps(d), flush=True)
+out = os.path.join(r"@OUT@", o.name); os.makedirs(out, exist_ok=True)
+k = ctypes.WinDLL("kernel32"); k.GetCurrentProcess.restype = ctypes.c_void_p; k.GetPriorityClass.argtypes = [ctypes.c_void_p]
+json.dump(dict(vars(o), path=os.environ["PATH"], utf8=os.environ["PYTHONUTF8"], tmp=os.environ["TEMP"],
+               priority=k.GetPriorityClass(k.GetCurrentProcess())), open(os.path.join(r"@OUT@", "args.json"), "w"))
+print("using the full PC"); ev(stage="Finding kills \u2014 caf\u00e9", pct=7)
+if "slow" in song:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    open(os.path.join(out, "pids"), "w").write(f"{os.getpid()} {child.pid}"); ev(stage="Rendering", pct=41); time.sleep(60)
+if "fail" in song: ev(error="Less than 15 GB free: make some room first."); sys.exit(1)
+if "crash" in song: print("almost there"); raise RuntimeError("boom")
+from PIL import Image
+video = os.path.join(out, o.name + " (1080p60).mp4"); open(video, "wb").write(b"x"); thumbs = []
+for i in range(3): thumbs.append(os.path.join(out, f"thumbnail {i}.jpg")); Image.new("RGB", (1280, 720), [(200, 90, 40), (40, 90, 200), (60, 160, 90)][i]).save(thumbs[-1])
+yt = os.path.join(out, "youtube.txt")
+open(yt, "w", encoding="utf-8").write("TITLE\nSong | Overwatch Montage (Hanzo)\n\nDESCRIPTION\nLine one\n\n#Overwatch\n\nTAGS\noverwatch,hanzo\n")
+for c in o.clips:
+    side = os.path.splitext(c)[0] + ".json"; m = json.load(open(side)); m["montages"] = m.get("montages", []) + [o.name]; json.dump(m, open(side, "w"))
+bad = ["A/V length"] if "bad" in song else []
+sys.stdout.write("@@" + json.dumps(dict(done=True, video=video, folder=out, thumbnails=thumbs, youtube=yt, failed_checks=bad)))
+sys.stdout.flush(); sys.exit(2 if bad else 0)
+'''
+
+
+def tone(path: Path, hz: int = 440, title: str = "") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([E.ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"sine=frequency={hz}", "-t", "6",
+                    *(["-metadata", f"title={title}"] if title else []), str(path)], check=True)
+    return path
+
+
+@pytest.fixture
+def out(tmp_path, monkeypatch):
+    """Everything the page touches, away from your real videos."""
+    folder = tmp_path / "Montages"
+    engine = tmp_path / "montage.py"
+    engine.write_text(FAKE.replace("@OUT@", str(folder)), encoding="utf-8")
+    monkeypatch.setattr(M, "MONTAGES", folder)
+    monkeypatch.setattr(M, "ENGINE", engine)
+    monkeypatch.setattr(M, "PYTHON", Path(sys.executable))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    yield folder
+
+
+@pytest.fixture
+def page(out, library_win, monkeypatch):  # noqa: F811
+    import os
+    import shutil
+    import send2trash
+    monkeypatch.setattr(send2trash, "send2trash", lambda p: shutil.rmtree(p) if os.path.isdir(p) else os.unlink(p))
+    library_win._go(2)
+    p = library_win.montage_page
+    p.audio.setMuted(True)
+    assert library_win.pages.currentWidget() is p and p.currentIndex() == M.SETUP
+    return p
+
+
+def drop(page, *urls) -> bool:
+    md = QMimeData()
+    md.setUrls([QUrl.fromLocalFile(str(u)) if isinstance(u, Path) else QUrl(u) for u in urls])
+    enter = QDragEnterEvent(page.rect().center(), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+    page.dragEnterEvent(enter)
+    if enter.isAccepted():
+        page.dropEvent(QDropEvent(QPointF(page.rect().center()), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+    return enter.isAccepted()
+
+
+def names(page) -> list[str]:
+    return [page.songs.item(r).data(Qt.UserRole).name for r in range(page.songs.count())]
+
+
+def alive(pid: int) -> bool:
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype = ctypes.c_void_p
+    k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    h = k.OpenProcess(0x100000, False, pid)
+    if not h:
+        return False
+    try:
+        return k.WaitForSingleObject(h, 0) == 258
+    finally:
+        k.CloseHandle(h)
+
+
+def test_dropping_songs(page, out, tmp_path):
+    assert page.songs.isHidden() and page.preview.isHidden() and not page.make_btn.isEnabled()
+    assert page.why.text() == "Add a song first."
+    a = tone(tmp_path / "in" / "01 - Artist - Song (Official).mp3")
+    assert drop(page, a)
+    assert names(page) == [a.name] and (out / "Music" / a.name).exists() and a.exists()
+    assert page.song == out / "Music" / a.name and page.name.text() == "Artist - Song"
+    assert page.make_btn.isEnabled() and not page.preview.isHidden()
+
+    other = tone(tmp_path / "in2" / a.name, 880)  # same file name, different song
+    drop(page, other)
+    assert names(page) == [f"{other.stem} (1).mp3", a.name]
+    assert (out / "Music" / a.name).read_bytes() == a.read_bytes()
+    drop(page, a)  # again: no third copy, just picked and back on top
+    assert names(page) == [a.name, f"{other.stem} (1).mp3"] and page.song.name == a.name
+    assert not list((out / "Music").glob("*.part"))
+
+    drop(page, "https://open.spotify.com/track/1")
+    assert "link" in page.note.text() and not page.note.isHidden()
+    txt = tmp_path / "notes.txt"
+    txt.write_text("x")
+    drop(page, txt)
+    assert "notes.txt isn't a song" in page.note.text() and len(names(page)) == 2
+
+
+def test_picking_playing_and_removing_a_song(page, out, tmp_path):
+    drop(page, tone(tmp_path / "in" / "one.wav"))
+    drop(page, tone(tmp_path / "in" / "two.mp3", title="Real Title"))
+    assert wait(lambda: page.name.text() == "Real Title")
+    page.songs.setCurrentRow(1)
+    assert page.song.name == "one.wav" and page.name.text() == "one"
+    page._name_typed("Mine")
+    page.name.setText("Mine")
+    page.songs.setCurrentRow(0)
+    assert page.name.text() == "Mine"  # a name you typed stays
+    page.songs.setCurrentRow(1)
+
+    assert wait(lambda: page.slider.max > 5000) and not page.here.isEnabled()
+    page.slider.setValue(2500)
+    page._seek(2500)
+    page.set_drop()
+    assert page.drops[page.song] == 2.5 and "0:02.5" in page.drop_lbl.text() and page.slider.markers
+    page.clear_drop()
+    assert not page.drops and "by itself" in page.drop_lbl.text()
+
+    row = page.songs.itemWidget(page.songs.item(1))
+    row.play.click()
+    assert wait(lambda: row.play.text() == "❚❚") and wait(lambda: page.player.position() > 2300)
+    page.win._go(0)
+    assert wait(lambda: row.play.text() == "▶")
+    page.win._go(2)
+    page.remove_song(page.song)
+    assert wait(lambda: names(page) == ["two.mp3"]) and page.song is None and not page.make_btn.isEnabled()
+    assert (tmp_path / "in" / "one.wav").exists() and not (out / "Music" / "one.wav").exists()
+
+
+def test_choosing_clips(page, tmp_path):
+    save = page.win.store.save_dir
+    make(save / "Genji" / "manual.mp4", 1).with_suffix(".json").write_text('{"label": "Manual"}')
+    used = save / "Hanzo" / "one.mp4"
+    set_montages(used, ["82 92"])
+    page.refresh()
+    assert [p.name for p in page.chosen()] == ["two.mp4"] and page.clip_note.isHidden()
+    assert page.tally.text() == "1 chosen"
+    li = {t.item.path.name: li for li, t in page._tiles()}
+    assert not li["manual.mp4"].isSelected()  # saved by hand: never picked for you, but you can add it
+
+    from PySide6.QtTest import QTest
+    click = lambda n: QTest.mouseClick(page.clips.viewport(), Qt.LeftButton, pos=page.clips.visualItemRect(li[n]).center())
+    click("manual.mp4")
+    assert len(page.chosen()) == 2
+    click("manual.mp4")
+    click("one.mp4")
+    assert len(page.chosen()) == 2
+    click("two.mp4")
+    assert page.chosen() == [used]
+    make(save / "Hanzo" / "three.mp4", 1)  # a new clip doesn't undo your choice
+    page.win.library.dirty = True
+    page.refresh()
+    assert page.chosen() == [used]
+    page.clear_clips()
+    assert not page.chosen() and page.tally.text() == "None chosen" and not page.clear_btn.isEnabled()
+    page.pick_for_me()
+    assert sorted(p.name for p in page.chosen()) == ["three.mp4", "two.mp4"]
+
+
+def test_all_clips_used(page):
+    for t in page.win.library.clips():
+        set_montages(t.path, ["Old"])
+    page._mine = False
+    page.refresh()
+    assert not page.chosen() and "already been in a montage" in page.clip_note.text()
+    page.pick_for_me()
+    assert len(page.chosen()) == 2
+
+
+def test_making_one(page, out, tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(M.os, "startfile", lambda p: opened.append(Path(p).name), raising=False)
+    drop(page, tone(tmp_path / "in" / "Bad “quotes” & café.mp3"))
+    page.drops[page.song] = 2.5
+    page.effects.button(0).click()
+    page.length.setCurrentIndex(0)
+    clips = page.chosen()
+    nav = page.win.nav_btns[2]
+    page.make_btn.click()
+    assert page.running and page.currentIndex() == M.WORKING
+    page.win._go(0)  # keeps going on another page
+    assert wait(lambda: not page.running)
+    sent = json.loads((out / "args.json").read_text())
+    assert sent["song"] == str(page.song) and sent["clips"] == [str(c) for c in clips] and sent["events"]
+    assert (sent["length"], sent["energy"], sent["drop"], sent["utf8"]) == ("30", "0.6", "2.5", "1")
+    assert sent["priority"] == 0x4000 and "windows" in sent["path"].lower()
+    assert not Path(sent["tmp"]).exists() and nav.text() == "MONTAGE"
+    page.win._go(2)
+    assert page.currentIndex() == M.DONE and "READY" in page.done_title.text() and page.thumbs.count() == 3
+    page.thumbs.itemClicked.emit(page.thumbs.item(1))
+    page.watch_btn.click()
+    page.folder_btn.click()
+    assert opened[0] == "thumbnail 1.jpg" and opened[1].endswith("(1080p60).mp4") and opened[2] == page.making
+
+    monkeypatch.setattr("clipper.youtube.connected_channel", lambda interactive: "Me")
+    seen = {}
+    monkeypatch.setattr(M.MontageUpload, "exec", lambda d: seen.update(t=d.title.text(), d=d.desc.toPlainText(),
+                                                                       g=d.tags.text(), v=d.privacy.currentText()))
+    page.up_btn.click()
+    assert seen == {"t": "Song | Overwatch Montage (Hanzo)", "d": "Line one\n\n#Overwatch", "g": "overwatch, hanzo",
+                    "v": "private"}
+
+    page.show_setup()  # those clips are used now; the same name isn't used twice
+    assert not page.chosen() and all(read_sidecar(c)["montages"] for c in clips)
+    assert M.free_name(sent["name"]) == f"{sent['name']} 2"
+
+
+def test_failed_checks_are_shown(page, tmp_path):
+    drop(page, tone(tmp_path / "in" / "bad.mp3"))
+    page.make()
+    assert wait(lambda: not page.running) and page.currentIndex() == M.DONE
+    assert "1 check failed: A/V length" in page.checks.text() and not page.checks.isHidden()
+
+
+@pytest.mark.parametrize("song, says", [("fail", "make some room first"), ("crash", "RuntimeError: boom")])
+def test_failure_says_why(page, tmp_path, song, says):
+    drop(page, tone(tmp_path / "in" / f"{song}.mp3"))
+    clips = page.chosen()
+    page.make()
+    assert wait(lambda: not page.running) and page.currentIndex() == M.SETUP
+    assert says in page.note.text() and not page.note.isHidden()
+    assert page.chosen() == clips and page.make_btn.isEnabled()  # ready to try again
+
+
+def test_montage_maker_wont_start(page, tmp_path, monkeypatch):
+    drop(page, tone(tmp_path / "in" / "a.mp3"))
+    broken = tmp_path / "python.exe"
+    broken.write_text("not a program")
+    monkeypatch.setattr(M, "PYTHON", broken)
+    page.make()
+    assert wait(lambda: not page.running) and "didn't start" in page.note.text()
+
+
+def test_cancel_stops_everything_it_started(page, out, tmp_path, monkeypatch):
+    drop(page, tone(tmp_path / "in" / "slow.mp3"))
+    page.make()
+    assert wait(lambda: page.stage.text() == "Rendering")
+    assert page.pct.text() == "41%" and page.win.nav_btns[2].text() == "MONTAGE   (41%)"
+    pids = [int(x) for x in (out / "slow" / "pids").read_text().split()]
+    assert all(map(alive, pids))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.No)
+    page.cancel_btn.click()
+    page.win.quit()  # also asks, and No means no
+    assert page.running and not page.win._quitting and all(map(alive, pids))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    page.cancel_btn.click()
+    assert wait(lambda: not page.running) and not any(map(alive, pids))
+    assert page.currentIndex() == M.SETUP and "cancelled" in page.note.text() and not (out / "slow").exists()
+    assert not any(read_sidecar(c.path).get("montages") for c in page.win.library.clips())
+
+
+def test_closing_clutch_stops_it(page, out, tmp_path):
+    drop(page, tone(tmp_path / "in" / "slow.mp3"))
+    page.make()
+    assert wait(lambda: page.stage.text() == "Rendering")
+    pids = [int(x) for x in (out / "slow" / "pids").read_text().split()]
+    page.shutdown()
+    assert not page.running and not any(map(alive, pids))
+
+
+def test_a_song_that_vanished(page, tmp_path):
+    drop(page, tone(tmp_path / "in" / "a.mp3"))
+    page.unload()
+    page.song.unlink()
+    page.make()
+    assert not page.running and "isn't there any more" in page.note.text()
+    assert page.song is None and not page.make_btn.isEnabled()
+
+
+def test_missing_montage_maker(page, tmp_path, monkeypatch):
+    monkeypatch.setattr(M, "ENGINE", tmp_path / "nope.py")
+    page.refresh()
+    assert page.currentIndex() == M.MISSING and "nope.py" in page.missing.text()
+
+
+def test_page_does_not_widen_the_window(page, tmp_path):
+    from PySide6.QtGui import QFont, QFontDatabase
+    from PySide6.QtWidgets import QApplication
+    from clipper import theme as T
+    for f in ("bahnschrift.ttf", "segoeui.ttf", "segoeuib.ttf"):  # sizes only mean something in the real fonts
+        QFontDatabase.addApplicationFont(f"C:/Windows/Fonts/{f}")
+    app, w = QApplication.instance(), page.win
+    font = app.font()
+    T.Fonts.init()
+    app.setFont(QFont(T.Fonts.body, 10))
+    app.setStyleSheet(T.stylesheet())
+    try:
+        drop(page, tone(tmp_path / "in" / f"{'very_long_name_' * 5}.mp3"))
+        page.say("x" * 300)
+        page.done_sub.setText("C:/" + "y" * 300)
+        wait(lambda: False, 0.2)
+        for i in range(page.count()):
+            assert page.widget(i).minimumSizeHint().width() < w.library.minimumSizeHint().width(), i
+        assert page.minimumSizeHint().height() < w.review.minimumSizeHint().height()
+        w.resize(1, 1)
+        wait(lambda: False, 0.2)
+        row = page.songs.itemWidget(page.songs.item(0))
+        assert row.width() <= page.songs.viewport().width()  # the remove button stays in view
+    finally:
+        app.setStyleSheet("")
+        app.setFont(font)

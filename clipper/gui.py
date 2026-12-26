@@ -22,6 +22,7 @@ from . import theme as T
 from .common import bin_clip, page_header as _page_header, retry as _retry, run_with_progress
 from .engine import LiveRunner
 from .library import LibraryPage
+from .montage_page import MontagePage
 from .settings import APP_DIR, DATA_DIR, FROZEN, load_settings, save_settings
 from .store import ClipItem, ClipStore
 from .widgets import ClipCard, Player, ThumbHub, TrimRow, UploadDialog, fill_hero_combo, hero_color, lbl
@@ -548,10 +549,11 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.review = ReviewPage(self)
         self.library = LibraryPage(self)
+        self.montage_page = MontagePage(self)
         self.settings_page = SettingsPage(self)
         from .statspage import StatsPage
         self.stats_page = StatsPage(self)
-        for p in (self.review, self.library, self.stats_page, self.settings_page):
+        for p in (self.review, self.library, self.montage_page, self.stats_page, self.settings_page):
             self.pages.addWidget(p)
         right.addWidget(self.pages, 1)
         h.addLayout(right, 1)
@@ -591,7 +593,7 @@ class MainWindow(QMainWindow):
 
         self.nav = QButtonGroup(self)
         self.nav_btns = []
-        for i, name in enumerate(["REVIEW", "LIBRARY", "STATS", "SETTINGS"]):
+        for i, name in enumerate(["REVIEW", "LIBRARY", "MONTAGE", "STATS", "SETTINGS"]):
             b = QPushButton(name)
             b.setObjectName("nav")
             b.setCheckable(True)
@@ -911,6 +913,9 @@ class MainWindow(QMainWindow):
     def set_review_count(self, n: int) -> None:
         self.nav_btns[0].setText(f"REVIEW   ({n})" if n else "REVIEW")
 
+    def set_montage_progress(self, pct: int | None) -> None:
+        self.nav_btns[2].setText("MONTAGE" if pct is None else f"MONTAGE   ({pct}%)")
+
     def show_banner(self, msg: str) -> None:
         self.banner.setText(msg)
         if self.is_full:
@@ -928,16 +933,19 @@ class MainWindow(QMainWindow):
         if on:
             self.review.unload()
             self.library.unload()
+            self.montage_page.unload()
         else:  # back from the game: pick up clips saved meanwhile and load the one you're on
             self.review.refresh()
             self.review.load_current()
             self.library.load_current()
+            self.montage_page.load_current()
 
     def changeEvent(self, e) -> None:
         super().changeEvent(e)
         if e.type() == QEvent.ActivationChange and self.isActiveWindow():
             self.review.load_current()
             self.library.load_current()
+            self.montage_page.load_current()
 
     def _go(self, i: int) -> None:
         if i == 1 and self.pages.currentIndex() == 1:
@@ -1054,14 +1062,26 @@ class MainWindow(QMainWindow):
                 self.library.clip.toggle_fullscreen()
             self.review.unload()
             self.library.unload()
+            self.montage_page.unload()
             self.hide()
             self.tray.showMessage("CLUTCH is still clipping", "Right-click the tray icon to quit.",
                                   QSystemTrayIcon.Information, 2500)
             return
+        if not self._quitting and not self._ok_to_quit():
+            e.ignore()
+            return
         self._shutdown()
         e.accept()
 
+    def _ok_to_quit(self) -> bool:
+        """Quitting stops a montage that's being made, so ask first."""
+        return not self.montage_page.running or QMessageBox.question(
+            self, "Quit CLUTCH", "A montage is still being made. Quit and lose it?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
     def quit(self) -> None:
+        if not self._ok_to_quit():
+            return
         self._quitting = True
         self._shutdown()
         QApplication.quit()
@@ -1071,6 +1091,7 @@ class MainWindow(QMainWindow):
             self.stats.flush()
         except OSError:
             pass
+        self.montage_page.shutdown()
         if self.runner:
             self.runner.stop()
         try:
