@@ -17,7 +17,7 @@
         {"icon": "tick", "title": "It checks the recording", "show": "settings:Recording",
          "text": "While you play, CLUTCH checks every 15 seconds that OBS records a real, moving picture."},
         {"icon": "stats", "title": "Deaths and ultimate kills", "show": "stats",
-         "text": "Counted from now on, with your best life. This is new, so tell Claude if a number looks wrong."}
+         "text": "Counted from now on, with your best life. This is new, so check the numbers after a few games."}
       ],
       "changes": {
         "Review": [
@@ -29,7 +29,9 @@
         "Library": [
           "Opens on your clips, newest first, with your heroes one click away",
           "Search and filters for hero, day, favorites, and used in a montage or not",
-          "Pick several clips to favorite, delete, join or use in a montage",
+          "Pick several clips to favorite, tag, delete, join or use in a montage",
+          "Tags and a note for each clip (T and N on its page), and the search finds both",
+          "A Storage view shows what takes the room, and suggests big or old clips you've already used in a montage",
           "Recently deleted, where you can restore clips",
           "Ctrl+Z brings back clips you deleted together in one press"
         ],
