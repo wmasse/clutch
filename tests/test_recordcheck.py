@@ -46,3 +46,14 @@ def test_obs_restart_does_not_look_like_lag():
     c = RecordCheck()
     c.look(game(), 5000, 100000)
     assert all(c.look(game(), 0, 900 * i) == "" for i in range(1, 9))
+
+
+def test_only_a_moving_picture_counts_as_good():
+    c = RecordCheck()
+    seen = []
+    for i, p in enumerate([game(), game(), menu, menu, black, game(), None]):
+        c.look(p, 0, 900 * (i + 1))
+        seen.append(c.good)
+    assert seen == [False, True, True, False, False, True, False]
+    c.reset()
+    assert not c.good

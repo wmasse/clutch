@@ -322,6 +322,7 @@ class LiveRunner:
         self._reload_heroes = threading.Event()
         self._watching = False       # Overwatch is in front right now
         self._check = RecordCheck()
+        self.recording_ok_at = 0.0  # when OBS was last seen recording a real, moving picture (time.time())
 
     # ---- control --------------------------------------------------------
     def start(self) -> None:
@@ -512,7 +513,10 @@ class LiveRunner:
         if not self._watching or not hasattr(self.recorder, "picture"):
             self._check.reset()
             return ""
-        return self._check.look(*self.recorder.picture())
+        problem = self._check.look(*self.recorder.picture())
+        if self._check.good:
+            self.recording_ok_at = time.time()
+        return problem
 
     def _run(self) -> None:
         from . import winutil

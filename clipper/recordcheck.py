@@ -28,10 +28,11 @@ class RecordCheck:
         self._before: Optional[np.ndarray] = None
         self._black = self._still = self._lag = 0
         self._frames: Optional[tuple[int, int]] = None
+        self.good = False  # the last look saw a real picture that had moved, and no dropped frames to speak of
 
     def look(self, gray: Optional[np.ndarray], skipped: int, total: int) -> str:
         """'' if all is well, else what's wrong."""
-        share = 0.0
+        share, moved = 0.0, False
         if self._frames and total > self._frames[1] and skipped >= self._frames[0]:
             share = (skipped - self._frames[0]) / (total - self._frames[1])
         self._frames = (skipped, total)
@@ -43,7 +44,9 @@ class RecordCheck:
                 np.abs(small - self._before) > 2).any()
             self._black = self._black + 1 if black else 0
             self._still = self._still + 1 if still and not black else 0
+            moved = self._before is not None and not still and not black
             self._before = small
+        self.good = moved and not self._lag
         if self._black >= BLACK_CHECKS:
             return BLACK
         if self._still >= FROZEN_CHECKS - 1:
