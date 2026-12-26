@@ -1,12 +1,34 @@
-# CLUTCH: Overwatch auto-clipper
+# CLUTCH
 
-Watches your screen while you play. When you chain kills (default: 3 kills within 8 s), it saves
-the last ~30 s from OBS's replay buffer, tags it with your hero and drops it in a **Review** queue.
-There you watch it and hit **Keep** (moves to `Saved\<Hero>\`), **Delete** (you can get it back for 7 days) or
-**Keep + Upload** (YouTube, with a suggested title/description).
+**Saves your best Overwatch moments by itself, and cuts them into a montage.**
 
-It only reads pixels on screen, like OBS does. It never touches the game's memory or files, and it shows nothing
-about the match while you play.
+- **You never press a button.** Chain a few kills (3 within 8 seconds, unless you change it) and the last 30 seconds
+  are saved, tagged with your hero.
+- **It reads the screen, never the game's memory or files.** It shows you nothing about the match while you play.
+- **Every hero has their own rules.** Two kills with a headshot on Widowmaker, one kill off the map on anyone.
+- **One key to keep a clip.** Trim it, copy it for Discord, or export it without your voice chat.
+- **Montages on the beat.** Pick a song, press one button.
+- **Light.** 0.92% of the processor while watching, measured on a Ryzen 7 3700X.
+- **Yours.** No account, no ads, no watermark. Clips stay on your PC unless you upload them.
+
+For Windows 10 and 11, with [OBS Studio](https://obsproject.com).
+
+## Where it stands
+
+It's used every day by one player: the person who makes it. For now you can read the code and run it from source.
+A download comes once these work on every PC:
+
+- **Montages:** the page is here, but the part that cuts the video isn't in this repository yet.
+- **Your name:** until CLUTCH knows it, assists count as kills too, and there's no screen to set it yet.
+
+To run it from source, with Python 3.12:
+
+```
+pip install -r requirements.txt
+python app.py
+```
+
+Fan-made. Not affiliated with, approved or endorsed by Blizzard Entertainment.
 
 ## Setup (once)
 
@@ -14,8 +36,8 @@ about the match while you play.
    - Settings > Output > **Replay Buffer**: enable it and set ~30 s. Lower bitrate and a shorter buffer use less RAM.
    - Tools > **WebSocket Server Settings**: enable it and note the port/password.
 2. **Overwatch**: use **Borderless Windowed** (screen capture can't see exclusive fullscreen).
-3. Open **CLUTCH** from the Start Menu or Desktop. The installed app lives in `%USERPROFILE%\Apps\CLUTCH`;
-   rebuild it from source with `tools\build.ps1`.
+3. Open **CLUTCH** (`python app.py`). `tools\build.ps1` builds an app from the source and installs it in
+   `%USERPROFILE%\Apps\CLUTCH`; it expects a Python environment in `%USERPROFILE%\.venvs\clutch`.
 4. The **Setup** window opens on first launch (later: Settings > Setup and test). Every step can be skipped:
    1. **Kills**: nothing to set up. Kill a few bots in the Practice Range and watch the counter go up.
       CLUTCH spots the red kill banners under your crosshair by colour.
