@@ -466,3 +466,50 @@ def test_the_log_stays_small(tmp_path, monkeypatch):
             print(f"after {i}", file=f)
         assert path.stat().st_size < 1100
     f._f.close()
+
+
+def unknown_clip(win, tmp_path, when="2026-12-26T20:00:00", at=50.0):
+    p = tmp_path / "Review" / "new.mp4"
+    p.write_bytes(b"x")
+    p.with_suffix(".json").write_text(f'{{"captured_at": "{when}", "hero": "Unknown", "kills": 2}}', "utf-8")
+    for t in (at, at + 1):
+        win.on_event("kill", {"t": t, "total": 1})
+    req = SimpleNamespace(kills=2, headshots=0, label="Double", start=at, end=at + 1, marks=[(at, False), (at + 1, False)])
+    win.on_event("clip", {"req": req, "hero": "Unknown", "path": str(p)})
+    return p
+
+
+@pytest.mark.parametrize("then", ["there", "moved", "deleted for good", "restarted"])
+def test_hero_found_later_reaches_the_stats(win, tmp_path, monkeypatch, then):
+    monkeypatch.setattr(win.toast, "pop", lambda *a: None)
+    monkeypatch.setattr(winutil, "beep", lambda *a: None)
+    p = unknown_clip(win, tmp_path)
+    assert not win.stats.d["heroes"]
+    at = str(p)
+    if then == "moved":  # and renamed: the hero scan was told so
+        at = str(p.with_name("best one.mp4"))
+        p.rename(at)
+        p.with_suffix(".json").rename(at[:-4] + ".json")
+    elif then == "deleted for good":
+        p.unlink()
+        p.with_suffix(".json").unlink()
+    elif then == "restarted":
+        win.stats.flush()
+        win.stats = stats.Stats(win.stats.path)
+    for _ in range(2):
+        win.on_event("relabeled", {"count": 1, "clips": [{"path": at, "hero": "Mei"}]})
+    assert win.stats.d["heroes"] == {"Mei": {"clips": 1, "kills": 2}} and win.stats.total("kills") == 2
+    assert stats.Stats(win.stats.path).d["heroes"]["Mei"]["clips"] == 1  # written down at once
+
+
+def test_a_hero_nobody_told_about_reaches_the_stats_too(win, tmp_path, monkeypatch):
+    monkeypatch.setattr(win.toast, "pop", lambda *a: None)
+    monkeypatch.setattr(winutil, "beep", lambda *a: None)
+    unknown_clip(win, tmp_path)
+    win._name_stats()
+    assert not win.stats.d["heroes"]
+    it = next(c for c in win.store.review_clips() if c.path.name == "new.mp4")
+    win.store.keep(it, "Ana", "Named by me")  # you chose the hero, so there's no scan
+    win._name_stats()
+    win._name_stats()
+    assert win.stats.d["heroes"] == {"Ana": {"clips": 1, "kills": 2}} and "unnamed" not in win.stats.d

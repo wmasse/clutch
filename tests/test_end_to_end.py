@@ -514,6 +514,40 @@ def test_pausing(pc):
     assert [c.meta["kills"] for c in e.clips()] == [3]
 
 
+@pytest.mark.parametrize("closed", [False, True])
+def test_hero_found_after_the_clip(pc, monkeypatch, closed):
+    """The ability bar said nothing while you played. The scan of the clip afterwards does, in the same evening or
+    the next time CLUTCH starts. Only what it reads in the picture is pretended."""
+    looked = []
+    monkeypatch.setattr(detect.HeroDetector, "identify_clip", lambda self, p, *a, **k: looked.append(Path(p)) or "Mei")
+    monkeypatch.setattr(engine.LiveRunner, "SCAN_WAIT", .2)
+    e = pc()
+    (e.data / "heroes" / "Ana.png").unlink()  # not taught yet, so the bar on screen is nobody's
+    w = e.start()
+    e.game.hero = "Unknown"
+    e.in_game()
+    e.game.play(*QUICK, (2.4, "died"))
+    assert until(lambda: e.saw("clip"))
+    assert e.saw("clip")[0]["hero"] == "Unknown" and not looked and not e.saw("relabeled")  # not while you play
+    totals = {f: w.stats.total(f) for f in stats.FIELDS}
+    assert totals == dict(kills=3, headshots=1, clips=1, kept=0, deleted=0, deaths=1, ult_kills=0)
+    assert not w.stats.d["heroes"]
+    if closed:
+        e.quit()
+        e.events.clear()
+        e.game.front = False
+        w = e.start()
+    else:
+        e.leave_game()
+    assert until(lambda: e.saw("relabeled"))
+    (it,) = e.clips()
+    assert it.hero == "Mei" and looked == [it.path]
+    for d in (w.stats.d, stats.Stats(e.data / "stats.json").d):
+        assert d["heroes"] == {"Mei": {"kills": 3, "headshots": 1, "clips": 1, "deaths": 1}} and "unnamed" not in d
+        assert d["best"]["hero"] == d["best_life"]["hero"] == "Mei"
+    assert {f: w.stats.total(f) for f in stats.FIELDS} == totals and not e.problems
+
+
 # =============================================================================== a full recording
 def test_a_full_recording(pc):
     e = pc(speed=1)  # its file is found by the clock on the wall

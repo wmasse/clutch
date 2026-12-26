@@ -694,7 +694,7 @@ class MatchesPage(QWidget):
             action = "Recording settings"
         else:
             text, action = "Choose a key for full recordings in Settings. Clutch marks your kills in them.", "Settings"
-        self.empty.set("record", "RECORD A MATCH", text, (action, lambda: self.win.open_settings("Recording")))
+        self.empty.set("matches", "RECORD A MATCH", text, (action, lambda: self.win.open_settings("Recording")))
 
     def _show_found(self, _read: int, rec: ClipItem, found: list) -> None:
         self._moments[self._key(rec)] = found

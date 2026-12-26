@@ -14,7 +14,7 @@
          "text": "Press D on a clip, then Ctrl+V in Discord. A clip that's too big gets a smaller copy first."},
         {"icon": "undo", "title": "Deleted clips come back", "show": "deleted",
          "text": "They wait in Recently deleted for 7 days before they go to the Windows Recycle Bin."},
-        {"icon": "record", "title": "Your whole matches", "show": "matches",
+        {"icon": "matches", "title": "Your whole matches", "show": "matches",
          "text": "Record a full match and see your plays marked on it. Press C to make a clip from any part."},
         {"icon": "stats", "title": "Deaths and ultimate kills", "show": "stats",
          "text": "Counted from now on, with your best life. This is new, so check the numbers after a few games."}

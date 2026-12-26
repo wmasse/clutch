@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QD
                                QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QStackedWidget, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
 
-from . import backup, common, icons, whatsnew
+from . import backup, common, icons, stats, whatsnew
 from . import theme as T
 from .backup_ui import tell, when
 from .common import bin_clip, retry as _retry
@@ -31,7 +31,7 @@ from .recordcheck import BLACK, FROZEN as FROZEN_PICTURE
 from .review_page import ReviewPage
 from .settings import (APP_DIR, DATA_DIR, DEFAULTS, FROZEN, _merge, load_settings, read_raw, save_settings)
 from .settings_page import FIELDS, SettingsPage, file_state
-from .store import ClipItem, ClipStore, fmt_size
+from .store import ClipItem, ClipStore, details, fmt_size
 from .widgets import ThumbHub, hero_color
 
 log = logging.getLogger("clutch.gui")
@@ -264,7 +264,7 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- layout bits
     PAGES = (("REVIEW", "review"), ("LIBRARY", "library"), ("MONTAGE", "montage"), ("STATS", "stats"),
-             ("SETTINGS", "settings"), ("MATCHES", "record"))
+             ("SETTINGS", "settings"), ("MATCHES", "matches"))
     ORDER = (0, 1, 5, 2, 3, 4)  # how the sidebar shows them; the numbers themselves stay as they are
 
     def _sidebar(self) -> QWidget:
@@ -748,6 +748,29 @@ class MainWindow(QMainWindow):
         except OSError as e:
             self.show_banner(f"Couldn't change Start with Windows: {e}")
 
+    @staticmethod
+    def _clip_key(path: str) -> str:
+        """What a clip keeps wherever it goes, or "" if it isn't there any more."""
+        try:
+            return str(details(Path(path), {}).get("captured_at") or "")
+        except OSError:
+            return ""
+
+    def _named(self) -> None:
+        """Heroes were found: write it down now, since a clip is only looked at once, and show it."""
+        self.stats.flush()
+        if self.stats_page.isVisible() and not self.gaming:
+            self.stats_page.refresh()
+
+    def _name_stats(self) -> None:
+        """Clips that got their hero while nobody was listening: you chose it, or CLUTCH was closing."""
+        if not self.stats.d.get("unnamed"):
+            return
+        found = [self.stats.name(self.stats.waiting_for(str(it.path), it.meta.get("captured_at", "")), it.hero)
+                 for clips in (self.store.review_clips, self.store.saved_clips, self.store.binned_clips) for it in clips()]
+        if any(found):
+            self._named()
+
     def cleanup_review(self) -> None:
         """Clips that have been in Recently deleted for bin_days move on to the Windows Recycle Bin, and
         long-forgotten review clips go to Recently deleted (only if you turned that on)."""
@@ -757,6 +780,7 @@ class MainWindow(QMainWindow):
         self._back_up()
         if self.gaming:
             return
+        self._name_stats()
         try:
             self.store.purge_binned(float(self.s["general"].get("bin_days", 7)))
         except OSError:
@@ -1102,11 +1126,15 @@ class MainWindow(QMainWindow):
         elif kind in ("kill", "headshot"):
             key = "kills" if kind == "kill" else "headshots"
             self._session[key] += 1
-            self.stats.add(key, self.runner.engine.hero if self.runner and self.runner.engine else "")
+            self.stats.add(key, self.runner.engine.hero if self.runner and self.runner.engine else "",
+                           t=d.get("t"))
             self.stat_lbls[key].setText(str(self._session[key]))
         elif kind in ("death", "ult_kill"):  # for the Stats page afterwards; nothing shows while you play
             hero = self.runner.engine.hero if self.runner and self.runner.engine else ""
-            self.stats.death(hero, d["kills"]) if kind == "death" else self.stats.add("ult_kills", hero)
+            if kind == "death":
+                self.stats.death(hero, d["kills"], t=d.get("t"))
+            else:
+                self.stats.add("ult_kills", hero, t=d.get("t"))
         elif kind == "combo":
             self._show_state("combo")
         elif kind == "hero":
@@ -1121,6 +1149,8 @@ class MainWindow(QMainWindow):
             self._session["clips"] += 1
             if d.get("path"):
                 self.stats.clip(hero, req.kills, req.headshots, req.label)
+                if not stats.known(hero):  # it may be found later: "relabeled"
+                    self.stats.unnamed_clip(self._clip_key(d["path"]) or d["path"], d["path"], req)
                 if self.banner.text().startswith(NOT_SAVED):
                     self.banner.hide()  # clips save again
             self.stat_lbls["clips"].setText(str(self._session["clips"]))
@@ -1171,6 +1201,10 @@ class MainWindow(QMainWindow):
                 # you're probably in game: say so on screen, not just in the app window
                 self.toast.pop("Clip not saved", d["msg"].split(": ", 1)[-1], T.DANGER, 6000)
         elif kind == "relabeled":
+            for c in d.get("clips", ()):
+                key = self.stats.waiting_for(c["path"], self._clip_key(c["path"]))
+                self.stats.name(key, c["hero"])
+            self._named()
             if not self.gaming:
                 self.review.refresh()
         elif kind == "warn":
