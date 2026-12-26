@@ -29,6 +29,9 @@ def bin_clip(store: ClipStore, item: ClipItem) -> ClipItem | None:
     return retry(lambda: store.discard(item))
 
 
+working = 0  # jobs behind a progress window right now
+
+
 def run_with_progress(parent, title: str, fn):
     """Run fn(progress_cb) on a worker thread behind a small progress window; returns its result or
     re-raises its error. The UI stays responsive meanwhile."""
@@ -39,6 +42,7 @@ def run_with_progress(parent, title: str, fn):
         prog = Signal(float)
         fin = Signal()
 
+    global working
     sig, box = _Sig(), {}
     dlg = QProgressDialog(title, None, 0, 1000, parent)
     dlg.setWindowTitle("CLUTCH")
@@ -57,9 +61,15 @@ def run_with_progress(parent, title: str, fn):
         sig.fin.emit()
     threading.Thread(target=work, daemon=True).start()
     dlg.show()
-    if "ok" not in box and "err" not in box:
-        loop.exec()
-    dlg.close()
+    working += 1
+    try:
+        if "ok" not in box and "err" not in box:
+            loop.exec()
+    finally:
+        working -= 1
+        dlg.close()
+    if "ok" not in box and "err" not in box:  # CLUTCH is closing: the file isn't finished, so don't use it
+        raise RuntimeError("Stopped before it was finished.")
     if "err" in box:
         raise box["err"]
     return box.get("ok")

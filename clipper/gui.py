@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QWidget)
 
 from . import theme as T
+from . import common
 from .common import bin_clip, page_header as _page_header, retry as _retry, run_with_progress
 from .engine import LiveRunner
 from .library import LibraryPage
@@ -139,6 +140,7 @@ class ReviewPage(QWidget):
 
         self.items: list[ClipItem] = []
         self._loaded = None
+        self._draft = None  # (clip, trim) while the player is closed because you went into the game
         self._busy = False  # trimming/moving: don't let anything reopen (and lock) the file
 
     def _step(self, d: int) -> None:
@@ -165,6 +167,18 @@ class ReviewPage(QWidget):
         if keep_row is not None:
             row_to_select = min(keep_row, len(self.items) - 1)
         self.win.set_review_count(len(self.items))
+        if cur_path and keep_row is None and self.items and self.items[row_to_select].path == cur_path:
+            # still on the same clip: leave the name, hero and trim you're working on alone
+            self.list.blockSignals(True)
+            self.list.setCurrentRow(row_to_select)
+            self.list.blockSignals(False)
+            it = self.items[row_to_select]
+            if it.hero != cur.hero:  # found out who you were playing meanwhile
+                self.chip.set(it.hero, hero_color(it.hero, self.win.s))
+                if self.hero.currentText() == cur.hero:
+                    self.hero.setCurrentText(it.hero)
+            self.load_current()
+            return
         if not self.items:
             self.unload()
             self.list.hide()  # empty state uses the full width so it sits centred
@@ -200,7 +214,7 @@ class ReviewPage(QWidget):
         fill_hero_combo(self.hero, self.win.s)
         self.hero.setCurrentText(it.hero)
         self.rename.clear()
-        self._loaded = None
+        self._loaded = self._draft = None
         self.load_current()
         self._trim_changed()
         self.list.setFocus()
@@ -220,10 +234,15 @@ class ReviewPage(QWidget):
         if self._busy or not it or self.win.gaming or not self.isVisible() or self._loaded == it.path:
             return
         self._loaded = it.path
+        draft, self._draft = self._draft, None
+        self.player.start_at_action = self.win.s["general"].get("start_at_action", True)
         self.player.load(it.path, autoplay=self.win.isActiveWindow(), markers=it.meta.get("markers"),
-                         sounds=it.meta.get("audio_tracks"))
+                         sounds=it.meta.get("audio_tracks"),
+                         trim=draft[1] if draft and draft[0] == it.path else None)
 
     def unload(self) -> None:
+        if self._loaded and self.player.slider.has_trim():  # put back when the clip is shown again
+            self._draft = (self._loaded, self.player.trim_seconds())
         self.player.release()
         self._loaded = None
 
@@ -258,6 +277,7 @@ class ReviewPage(QWidget):
         row = self.list.currentRow()
         a, b = self.player.trim_seconds()
         duration = self.player.player.duration() / 1000
+        hero, name = self.hero.currentText(), self.rename.text()  # now: new clips may arrive while it trims
         trimmed = None
         self.unload()
         if b is not None or a > 0:
@@ -272,14 +292,14 @@ class ReviewPage(QWidget):
                 QMessageBox.warning(self, "Couldn't trim clip", f"{e}\n\nThe clip is still in Review, untouched.")
                 return None
         try:
-            dst = _retry(lambda: self.win.store.keep(it, self.hero.currentText(), self.rename.text()))
+            dst = _retry(lambda: self.win.store.keep(it, hero, name))
             self.win.stats.add("kept")
             if trimmed:
                 dst = self.win.store.swap_in_trim(dst, trimmed, duration, a, b if b is not None else duration)
         except OSError as e:
             QMessageBox.warning(self, "Couldn't keep clip", str(e))
             return None
-        self.win.toast.pop("Saved", f"{self.hero.currentText()}  ·  {dst.name}", T.GOOD, 1800)
+        self.win.toast.pop("Saved", f"{hero}  ·  {dst.name}", T.GOOD, 1800)
         self.refresh(keep_row=row)
         self.win.library.dirty = True
         return dst
@@ -486,7 +506,13 @@ class SettingsPage(QWidget):
         return s
 
     def save(self) -> None:
-        save_settings(self.collect())
+        s = self.collect()
+        from .store import folder_problem
+        why = next((w for k in ("review_dir", "save_dir") if (w := folder_problem(Path(s["recorder"][k])))), "")
+        if why:
+            QMessageBox.warning(self, "Settings not saved", why)
+            return
+        save_settings(s)
         self.win.apply_settings()
         self.win.toast.pop("Settings saved", "Clipper restarted with the new rules.", T.GOOD, 1800)
 
@@ -572,6 +598,8 @@ class MainWindow(QMainWindow):
         self.review.refresh()
         self._dark_titlebar()
         self.start_runner()
+        if self.store.problem:
+            self.show_banner(self.store.problem)
         self.register_hotkeys()
         # pick up clips saved by other tools / while the app was closed
         self._poll = QTimer(self, interval=5000, timeout=self._poll_review)
@@ -1081,9 +1109,13 @@ class MainWindow(QMainWindow):
             return
         self._shutdown()
         e.accept()
+        QApplication.quit()  # the app outlives its window on purpose, so say it's over
 
     def _ok_to_quit(self) -> bool:
         """Quitting stops a montage that's being made, so ask first."""
+        if common.working:
+            QMessageBox.information(self, "Quit CLUTCH", "CLUTCH is still finishing a video. Quit when it's done.")
+            return False
         return not self.montage_page.running or QMessageBox.question(
             self, "Quit CLUTCH", "A montage is still being made. Quit and lose it?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes

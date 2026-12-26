@@ -317,6 +317,9 @@ class Player(QWidget):
         self.slider = Timeline()
         self.slider.sliderMoved.connect(self.player.setPosition)
         self._pending_markers: list[tuple[float, bool]] = []
+        self._pending_trim: tuple[float, float | None] | None = None
+        self.start_at_action = True
+        self._start = self._last = 0  # ms: where playback starts, and where it was a moment ago
         self.time = lbl("0:00 / 0:00", "muted")
         self.speed = QComboBox()
         self.speed.addItems(["0.25x", "0.5x", "1x", "1.5x"])
@@ -355,6 +358,15 @@ class Player(QWidget):
         # markers are stored as seconds before the end of the clip (when OBS saved it)
         self.slider.set_markers([(int(d + off * 1000), hs) for off, hs in self._pending_markers
                                  if 0 <= d + off * 1000 <= d])
+        if d <= 0:
+            return
+        if self._pending_trim:
+            (a, b), self._pending_trim = self._pending_trim, None
+            self.slider.set_trim(int(a * 1000), d if b is None else min(d, int(b * 1000)))
+        if self.start_at_action and self.slider.markers:  # skip the walk to the fight
+            self._start = max(0, min(ms for ms, _ in self.slider.markers) - 3000)
+            if self._start:
+                self.player.setPosition(self._start)
 
     def _pos(self, p: int) -> None:
         if not self.slider.isSliderDown():
@@ -363,11 +375,15 @@ class Player(QWidget):
             tin, tout = self.slider.trim_range()
             if p >= tout or p < tin - 250:
                 self.player.setPosition(tin)
+        elif self._start and p < 400 and self._last > self.player.duration() - 600:
+            self.player.setPosition(self._start)  # it looped
+        self._last = p
         self.time.setText(f"{fmt_ms(p)} / {fmt_ms(self.player.duration())}")
 
     def load(self, path: Path, autoplay: bool = True, markers: list | None = None,
-             sounds: list[str] | None = None) -> None:
+             sounds: list[str] | None = None, trim: tuple[float, float | None] | None = None) -> None:
         from .recorder import AUDIO_NAMES
+        self._pending_trim, self._start, self._last = trim, 0, 0
         self._pending_markers = [(float(m.get("t_from_end", 0)), bool(m.get("hs"))) for m in (markers or [])]
         self.slider.set_markers([])
         self.slider.set_trim(None, None)
@@ -399,6 +415,18 @@ class Player(QWidget):
 
     def clear_trim(self) -> None:
         self.slider.set_trim(None, None)
+
+    def trim_to_action(self) -> None:
+        """Keep from 4 s before the first kill to 2.5 s after the last. Only sets the handles."""
+        times = [ms for ms, _ in self.slider.markers]
+        if times:
+            tin = max(0, min(times) - 4000)
+            self.slider.set_trim(tin, min(self.slider.max, max(times) + 2500))
+            self.player.setPosition(tin)
+
+    def to_start(self) -> None:
+        self._last = 0
+        self.player.setPosition(self.slider.trim_range()[0])
 
     def trim_seconds(self) -> tuple[float, float | None]:
         if not self.slider.has_trim():

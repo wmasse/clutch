@@ -75,16 +75,65 @@ def move_file(src: Path, dst: Path) -> None:
         raise
 
 
+def free_path(folder: Path, stem: str, suffix: str, mine: Optional[Path] = None) -> Path:
+    """A name no other clip has. Clips are told apart by name without the file type, because that's what
+    their details file is called too. `mine`: the clip being renamed, whose own name is fine."""
+    def taken(p: Path) -> bool:
+        if mine and p.stem.lower() == mine.stem.lower() and p.parent == mine.parent:
+            return False
+        return any(p.with_name(f"{p.name[:-len(suffix)]}{x}").exists() for x in (*VIDEO_EXT, suffix, ".json"))
+    dst, n = folder / f"{stem}{suffix}", 1
+    while taken(dst):
+        dst = folder / f"{stem} ({n}){suffix}"
+        n += 1
+    return dst
+
+
+def folder_problem(folder: Path) -> str:
+    """'' if clips can go in this folder (made if needed), else what's wrong with it."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        return ""
+    except OSError as e:
+        return f"Can't use the clip folder {folder}: {e.strerror or e}. Choose another one in Settings."
+
+
+def _drop(side: Path) -> None:
+    try:
+        side.unlink(missing_ok=True)
+    except OSError:
+        pass  # held by another program for a moment; free_path won't let a new clip inherit it
+
+
+def _move_thumb(old: Path, new: Path) -> None:
+    try:
+        os.replace(thumb_path(old), thumb_path(new))
+    except OSError:
+        pass  # made again when needed
+
+
+class InUse(OSError):
+    """The clip is being read by a montage that's still being made."""
+
+    def __str__(self) -> str:
+        return "This clip is in the montage being made right now. Try again when it's done."
+
+
 class ClipStore:
     def __init__(self, settings: dict):
+        self.in_montage: set[Path] = set()  # clips that must stay where they are for now
+        self.problem = ""                   # why the clip folders can't be used, if they can't
         self.update(settings)
+
+    def _free(self, path: Path) -> None:
+        if path in self.in_montage:
+            raise InUse()
 
     def update(self, settings: dict) -> None:
         self.review_dir = Path(settings["recorder"]["review_dir"])
         self.save_dir = Path(settings["recorder"]["save_dir"])
         self.bin_dir = self.review_dir.parent / "Recently deleted"
-        self.review_dir.mkdir(parents=True, exist_ok=True)
-        self.save_dir.mkdir(parents=True, exist_ok=True)
+        self.problem = folder_problem(self.review_dir) or folder_problem(self.save_dir)
 
     def review_clips(self) -> list[ClipItem]:
         items = [ClipItem(p, read_sidecar(p)) for p in _videos(self.review_dir)]
@@ -98,31 +147,29 @@ class ClipStore:
         return sorted(items, key=lambda c: c.path.stat().st_mtime, reverse=True)
 
     def keep(self, item: ClipItem, hero: str, title: str = "") -> Path:
+        self._free(item.path)
         hero = hero or "Unknown"
         folder = self.save_dir / safe_name(hero)
         folder.mkdir(parents=True, exist_ok=True)
         stem = safe_name(title) if title.strip() else item.path.stem
-        dst, n = folder / f"{stem}{item.path.suffix}", 1
-        while dst.exists():
-            dst = folder / f"{stem} ({n}){item.path.suffix}"
-            n += 1
+        dst = free_path(folder, stem, item.path.suffix)
+        if "montages" in (tag := read_sidecar(item.path)):  # may have been tagged since it was loaded
+            item.meta["montages"] = tag["montages"]
         move_file(item.path, dst)
-        old_side = item.path.with_suffix(".json")
-        if old_side.exists():
-            if "montages" in (tag := read_sidecar(item.path)):  # may have been tagged since it was loaded
-                item.meta["montages"] = tag["montages"]
-            old_side.unlink()
         meta = {**item.meta, "hero": hero, "kept_at": datetime.now().isoformat(timespec="seconds")}
         if title.strip():
             meta["title"] = title.strip()
         write_sidecar(dst, meta)
+        _drop(item.path.with_suffix(".json"))  # only once the details are safe in their new place
+        _move_thumb(item.path, dst)
         return dst
 
     def swap_in_trim(self, kept: Path, trimmed: Path, full_dur: float, start: float, end: float) -> Path:
         """Replace a just-kept clip with its trimmed version. The untrimmed original goes to Recently
         deleted, and kill markers are shifted to the new end. If anything fails the original stays."""
+        self._free(kept)
         meta = read_sidecar(kept)
-        new = kept.with_suffix(".mp4")
+        new = kept if kept.suffix.lower() == ".mp4" else free_path(kept.parent, kept.stem, ".mp4", kept)
         ready = kept.with_name(f"{kept.stem}.trimming")  # not a video name, so no list picks it up
         shutil.move(str(trimmed), str(ready))            # may cross drives: do the slow part first
         try:
@@ -146,12 +193,10 @@ class ClipStore:
 
     def rename(self, item: ClipItem, title: str) -> Path:
         """Give a clip a new name, on screen and on disk."""
+        self._free(item.path)
         title = title.strip()
         old, stem = item.path, safe_name(title).rstrip(". ") or item.path.stem
-        dst, n = old.with_name(f"{stem}{old.suffix}"), 1
-        while dst.exists() and dst.name.lower() != old.name.lower():  # another clip has that name
-            dst = old.with_name(f"{stem} ({n}){old.suffix}")
-            n += 1
+        dst = free_path(old.parent, stem, old.suffix, old)
         if dst.name != old.name:
             os.rename(old, dst)
             for src, new in ((old.with_suffix(".json"), dst.with_suffix(".json")), (thumb_path(old), thumb_path(dst))):
@@ -172,20 +217,15 @@ class ClipStore:
     # ---- deleting, and getting clips back --------------------------------
     def _bin(self, item: ClipItem, reason: str) -> ClipItem:
         """Move a clip and its details to Recently deleted. The video goes first: it's what matters."""
+        self._free(item.path)
         self.bin_dir.mkdir(parents=True, exist_ok=True)
-        dst, n = self.bin_dir / item.path.name, 1
-        while dst.exists() or dst.with_suffix(".json").exists():
-            dst = self.bin_dir / f"{item.path.stem} ({n}){item.path.suffix}"
-            n += 1
+        dst = free_path(self.bin_dir, item.path.stem, item.path.suffix)
         meta = {**item.meta, **read_sidecar(item.path)}
         meta["binned"] = {"at": datetime.now().isoformat(timespec="seconds"), "from": str(item.path), "reason": reason}
         move_file(item.path, dst)
         write_sidecar(dst, meta)
-        item.path.with_suffix(".json").unlink(missing_ok=True)
-        try:
-            os.replace(thumb_path(item.path), thumb_path(dst))
-        except OSError:
-            pass  # remade when needed
+        _drop(item.path.with_suffix(".json"))
+        _move_thumb(item.path, dst)
         return ClipItem(dst, meta)
 
     def discard(self, item: ClipItem) -> Optional[ClipItem]:
@@ -209,18 +249,12 @@ class ClipStore:
             want = self.review_dir / want.name  # the folders were changed since
         want.parent.mkdir(parents=True, exist_ok=True)
         stem = f"{want.stem} (full)" if info.get("reason") == "trimmed" and want.exists() else want.stem
-        dst, n = want.with_name(f"{stem}{item.path.suffix}"), 1
-        while dst.exists() or dst.with_suffix(".json").exists():
-            dst = want.with_name(f"{stem} ({n}){item.path.suffix}")
-            n += 1
+        dst = free_path(want.parent, stem, item.path.suffix)
         move_file(item.path, dst)
         meta = {k: v for k, v in {**item.meta, **read_sidecar(item.path)}.items() if k != "binned"}
         write_sidecar(dst, meta)
-        item.path.with_suffix(".json").unlink(missing_ok=True)
-        try:
-            os.replace(thumb_path(item.path), thumb_path(dst))
-        except OSError:
-            pass
+        _drop(item.path.with_suffix(".json"))
+        _move_thumb(item.path, dst)
         return dst
 
     def purge_binned(self, days: float) -> int:

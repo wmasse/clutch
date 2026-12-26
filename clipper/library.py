@@ -608,6 +608,7 @@ class ClipPage(QWidget):
         if self._busy or not it or self.win.gaming or not self.isVisible() or self._loaded == it.path:
             return
         self._loaded = it.path
+        self.player.start_at_action = self.win.s["general"].get("start_at_action", True)
         self.player.load(it.path, self.win.isActiveWindow(), it.meta.get("markers"), it.meta.get("audio_tracks"))
 
     def showEvent(self, e) -> None:
@@ -687,7 +688,7 @@ class ClipPage(QWidget):
         tmp.unlink(missing_ok=True)
         try:
             if self._change(work, "Couldn't trim clip"):
-                self.win.toast.pop("Trimmed", f"Now {b - a:.1f}s. The full clip is in the Recycle Bin.", T.GOOD, 2500)
+                self.win.toast.pop("Trimmed", f"Now {b - a:.1f}s. The full clip is in Recently deleted.", T.GOOD, 2500)
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -796,6 +797,7 @@ class LibraryPage(QStackedWidget):
         if self.dirty:
             self._clips = self.win.store.saved_clips()
             self.dirty = False
+        self._clips = [c for c in self._clips if c.path.exists()]  # deleted or moved in Explorer
         return self._clips
 
     def showEvent(self, e) -> None:
@@ -827,8 +829,8 @@ class LibraryPage(QStackedWidget):
         self.clip.open(items, i)
 
     def close_clip(self) -> None:
+        self.setCurrentIndex(CLIPS)  # first: leaving the clip saves a name you were still typing
         self.grid.populate()
-        self.setCurrentIndex(CLIPS)
         self.grid.list.setFocus()
 
     def toggle_fav(self, it: ClipItem) -> None:

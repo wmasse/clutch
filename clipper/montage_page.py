@@ -898,8 +898,17 @@ class MontagePage(QStackedWidget):
             self.say(f"{self.song.name} isn't there any more. Add it again.")
             self.list_songs()
             return
+        gone = [c for c in clips if not c.exists()]
+        clips = [c for c in clips if c not in gone]
+        if gone:
+            self.win.library.dirty = True
+            self.list_clips()
+        if not clips:
+            self.say("Those clips aren't there any more. Choose others.")
+            return
         self.player.pause()
         self.say("")
+        self.win.store.in_montage = set(clips)  # they have to stay put until it's done
         self.making = free_name(self.name.text().strip() or song_title(self.song.stem))
         self._new_folder = not (MONTAGES / self.making).exists()
         self._buf, self._log, self._error, self.result = b"", deque(maxlen=60), "", {}
@@ -1007,6 +1016,7 @@ class MontagePage(QStackedWidget):
             self._line(self._buf.decode("utf-8", "replace").strip())
         self.proc.deleteLater()
         self.proc = None
+        self.win.store.in_montage = set()
         self._clock.stop()
         self.win.set_montage_progress(None)
         shutil.rmtree(self._tmp, ignore_errors=True)
