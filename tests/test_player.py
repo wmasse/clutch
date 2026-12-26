@@ -368,7 +368,8 @@ def test_thumbnails_two_at_a_time_newest_first(app, tmp_path, monkeypatch):
     assert "game" not in order
     gate.set()
     hub.set_paused(False)
-    assert wait(lambda: len(got) == 9) and hub._workers == 0
+    assert wait(lambda: len(got) == 9)
+    assert wait(lambda: hub._workers == 0)  # it signs off just after handing over the last one
 
 
 def test_one_picture_at_a_time_and_saving_it(app, tmp_path, monkeypatch):
