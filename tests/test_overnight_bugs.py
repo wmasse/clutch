@@ -144,6 +144,8 @@ def test_closing_during_a_job_is_not_success(win):
     finally:
         go.set()
     assert common.working == 0
+    QTimer.singleShot(0, QApplication.quit)
+    QApplication.exec()  # clears Qt's "quitting" flag, which would end the next test's waiting windows at once
 
 
 def test_cannot_quit_while_a_video_is_being_written(win, monkeypatch):
