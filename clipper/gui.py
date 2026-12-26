@@ -37,6 +37,8 @@ from .store import ClipItem, ClipStore, details, fmt_size
 from .widgets import ThumbHub, hero_color
 
 log = logging.getLogger("clutch.gui")
+CLIP_NAMES = {"Double": "Double kill", "Triple": "Triple kill", "Quad": "Quad kill", "Penta": "Penta kill",
+              "TeamWipe": "Team wipe", "Manual": "Clipped", "EnvKill": "Environmental kill"}
 NOT_SAVED = "Saving clip failed"  # how the message about a lost clip starts (engine.py)
 SAVE_WAIT = 25.0            # seconds to let a clip finish when you quit
 LOW_SPACE = 5 * 1024 ** 3   # warn when the clip drive has less than this free
@@ -1231,6 +1233,19 @@ class MainWindow(QMainWindow):
         if n != len(self.review.items):
             self.review.refresh()
 
+    def _no_file(self, req, hero: str) -> None:
+        """A play worth a clip, but CLUTCH has no file of it, so it isn't one of its clips."""
+        self._show_state(self._state)  # the combo is over
+        title = sub = ""
+        if self.s["recorder"].get("backend") == "hotkey":
+            title = "Clip key pressed" if req.label == "Manual" else CLIP_NAMES.get(req.label, req.label)
+            sub = "CLUTCH asked your recorder to save it" + (
+                ", but found no new video in its folder." if self.s["recorder"].get("import_dir") else ".")
+        elif req.label == "Manual":  # you asked for it yourself
+            title, sub = "No clip saved", "The recorder is set to None. Choose one in Settings > Recording."
+        if title and self.s["general"]["toast_on_clip"]:
+            self.toast.pop(title, sub, hero_color(hero, self.s))
+
     # ---------------------------------------------------------------- events
     def on_event(self, kind: str, d: dict) -> None:
         self.matches.on_event(kind, d)
@@ -1260,19 +1275,20 @@ class MainWindow(QMainWindow):
                 self._show_state(self._state)
                 self.on_event("error", {"msg": f"{NOT_SAVED}: OBS didn't give CLUTCH a file for this one."})
                 return
+            if not d.get("path"):
+                self._no_file(d["req"], d["hero"])
+                return
             req, hero = d["req"], d["hero"]
             self._session["clips"] += 1
-            if d.get("path"):
-                self.stats.clip(hero, req.kills, req.headshots, req.label)
-                if not stats.known(hero):  # it may be found later: "relabeled"
-                    self.stats.unnamed_clip(self._clip_key(d["path"]) or d["path"], d["path"], req)
-                if self.banner.text().startswith(NOT_SAVED):
-                    self.banner.hide()  # clips save again
+            self.stats.clip(hero, req.kills, req.headshots, req.label)
+            if not stats.known(hero):  # it may be found later: "relabeled"
+                self.stats.unnamed_clip(self._clip_key(d["path"]) or d["path"], d["path"], req)
+            if self.banner.text().startswith(NOT_SAVED):
+                self.banner.hide()  # clips save again
             self.stat_lbls["clips"].setText(str(self._session["clips"]))
             self._show_state(self._state)  # the combo is over
             self._check_space(new_clip=True)
-            title = {"Double": "Double kill", "Triple": "Triple kill", "Quad": "Quad kill", "Penta": "Penta kill",
-                     "TeamWipe": "Team wipe", "Manual": "Clipped", "EnvKill": "Environmental kill"}.get(req.label, req.label)
+            title = CLIP_NAMES.get(req.label, req.label)
             hs = f", {req.headshots} headshot{'' if req.headshots == 1 else 's'}" if req.headshots else ""
             sub = f"{hero}  ·  {req.kills} kill{'s' * (req.kills != 1)}{hs}  ·  ready to review"
             if self.s["general"]["toast_on_clip"]:

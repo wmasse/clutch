@@ -508,3 +508,198 @@ def test_after_an_upload_only_the_link_is_added(win, tmp_path, monkeypatch):
     d = W.UploadDialog(ClipItem(p, {}), win.s, win)
     d._done("https://example.com/x")
     assert "moved meanwhile" in d.result.text() and not p.with_suffix(".json").exists()
+
+
+@pytest.fixture
+def tube(monkeypatch):
+    """YouTube, but only a stand-in: it waits for `go` between the parts it takes."""
+    class Tube:
+        url, error, parts, me = "https://example.com/v", None, 3, "Example"
+
+        def __init__(self):
+            self.go, self.signing, self.sent, self.asked = threading.Semaphore(0), threading.Event(), [], []
+
+        def channel(self, interactive=False):
+            self.asked.append(interactive)
+            if interactive:
+                self.signing.wait(10)
+            return self.me
+
+        def upload(self, path, title, desc, tags, privacy, progress):
+            for n in range(1, self.parts + 1):
+                self.go.acquire(timeout=10)
+                if self.error:
+                    raise self.error
+                self.sent.append(n)
+                progress(n / self.parts)
+            return self.url
+    t = Tube()
+    monkeypatch.setattr(W.youtube, "connected_channel", t.channel)
+    monkeypatch.setattr(W.youtube, "upload", t.upload)
+    QApplication.clipboard().setText("mine")
+    return t
+
+
+def upload_window(win, tmp_path, tube):
+    p = tmp_path / "up.mp4"
+    p.write_bytes(b"x")
+    d = W.UploadDialog(ClipItem(p, {}), win.s, win)
+    d.show()
+    assert wait(lambda: tube.asked and "Checking" not in d.channel.text())
+    return d
+
+
+def test_upload_window_stays_until_it_is_done(win, tmp_path, tube):
+    d = upload_window(win, tmp_path, tube)
+    QTest.mouseClick(d.go, Qt.LeftButton)
+    assert common.working == 1  # quitting waits for it
+    tube.go.release()
+    assert wait(lambda: d.bar.value() == 33)
+    QTest.keyClick(d, Qt.Key_Escape)
+    d.close()  # the window's X
+    assert d.isVisible() and "Still uploading" in d.result.text()
+    tube.go.release(2)
+    assert wait(lambda: d.go.text() == "Done") and common.working == 0
+    assert QApplication.clipboard().text() == tube.url and d.cancel.text() == "Close"
+    QTest.mouseClick(d.cancel, Qt.LeftButton)
+    assert not d.isVisible()
+
+
+def test_failed_upload_is_shown_and_can_be_tried_again(win, tmp_path, tube):
+    tube.error = OSError("no <internet>")
+    d = upload_window(win, tmp_path, tube)
+    QTest.mouseClick(d.go, Qt.LeftButton)
+    QTest.keyClick(d, Qt.Key_Escape)
+    tube.go.release()
+    assert wait(lambda: "no &lt;internet&gt;" in d.result.text())
+    assert d.isVisible() and d.go.isEnabled() and common.working == 0
+    tube.error = None
+    QTest.mouseClick(d.go, Qt.LeftButton)
+    tube.go.release(3)
+    assert wait(lambda: d.go.text() == "Done") and common.working == 0
+    d.close()
+
+
+def test_upload_can_be_cancelled_between_two_parts(win, tmp_path, tube):
+    d = upload_window(win, tmp_path, tube)
+    QTest.mouseClick(d.go, Qt.LeftButton)
+    tube.go.release()
+    assert wait(lambda: d.bar.value() == 33)
+    QTest.mouseClick(d.cancel, Qt.LeftButton)
+    assert d.isVisible() and common.working == 1 and not d.cancel.isEnabled()
+    tube.go.release()
+    assert wait(lambda: "Nothing was uploaded" in d.result.text())
+    assert tube.sent == [1, 2] and common.working == 0 and QApplication.clipboard().text() == "mine"
+    QTest.mouseClick(d.go, Qt.LeftButton)  # again; this time Cancel comes too late, so you do get the link
+    tube.go.release(2)
+    assert wait(lambda: d.bar.value() == 66)
+    QTest.mouseClick(d.cancel, Qt.LeftButton)
+    tube.go.release()
+    assert wait(lambda: d.go.text() == "Done") and tube.url in d.result.text() and common.working == 0
+    d.close()
+
+
+def test_cancel_does_not_wait_for_the_sign_in(win, tmp_path, tube):
+    tube.me = None
+    d = upload_window(win, tmp_path, tube)
+    QTest.mouseClick(d.go, Qt.LeftButton)
+    assert wait(lambda: tube.asked == [False, True]) and common.working == 1
+    QTest.mouseClick(d.cancel, Qt.LeftButton)
+    assert "Nothing was uploaded" in d.result.text() and common.working == 0
+    QTest.keyClick(d, Qt.Key_Escape)
+    assert not d.isVisible()
+    tube.signing.set()  # you sign in after all
+    tube.go.release(3)
+    wait(lambda: False, .3)
+    assert not tube.sent and QApplication.clipboard().text() == "mine"
+
+
+def test_windows_opened_with_exec_are_let_go(win, tmp_path, tube, clip):
+    from clipper import controls as K
+    item = ClipItem(clip, {})
+
+    def left():
+        QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        return win.findChildren(W.QDialog)
+    for show in (lambda: W.UploadDialog(item, win.s, win).exec(), lambda: W.ExportDialog(item, win.s, parent=win).exec(),
+                 lambda: K.confirm(win, "Stop?", "It's lost.", "Stop")):
+        QTimer.singleShot(50, lambda: QTest.keyClick(QApplication.activeModalWidget(), Qt.Key_Escape))
+        assert not show() and not left()
+    QTimer.singleShot(50, lambda: QTest.keyClick(QApplication.activeModalWidget(), Qt.Key_Return))
+    assert K.confirm(win, "Stop?", "It's lost.", "Stop") and not left()
+
+
+# ------------------------------------------------------------------------------- starting at the action
+@pytest.fixture(scope="module")
+def ten(tmp_path_factory):
+    d = tmp_path_factory.mktemp("ten")
+    return make(d / "a.mp4", 10, 1), make(d / "b.mp4", 10, 1)
+
+
+@pytest.fixture
+def plays(app, tmp_path, monkeypatch):
+    """Plays a clip for real. Returns the first pictures you see, in seconds."""
+    monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
+    p = W.Player()
+    p.resize(700, 500)
+    p.show()
+    seen = []
+
+    def came(frame):
+        if p.screen.currentIndex() == p.VIDEO and frame.isValid():
+            seen.append(frame.startTime() / 1e6)
+    p.video.videoSink().videoFrameChanged.connect(came)
+
+    def play(path, *a, **k):
+        seen.clear()
+        p.load(path, *a, **k)
+        assert wait(lambda: len(seen) > 3), "nothing plays"
+        return list(seen)
+    play.p, play.seen = p, seen
+    yield play
+    p.release()
+    p.close()
+
+
+def test_clips_start_at_the_action(plays, ten):
+    a, b = ten
+    p, kill = plays.p, [{"t_from_end": -3.0}, {"t_from_end": -1.0}]
+    first = plays(a, markers=kill)  # the first kill is at 7 s
+    assert 3.8 < min(first) and first[0] < 4.5, first  # and nothing of the start flashes by
+    first = plays(b, markers=[{"t_from_end": -5.0}])  # another clip, just as long
+    assert 1.8 < min(first) and first[0] < 2.5, first
+    first = plays(b, markers=[{"t_from_end": -5.0}])  # the same one again
+    assert 1.8 < min(first) and first[0] < 2.5 and p.slider.max > 9000, first
+    p.release()
+    assert 3.8 < min(plays(a, markers=kill))  # as after a game
+    assert plays(b)[0] < .5  # no kills to start at
+    p.start_at_action = False
+    assert plays(a, markers=kill)[0] < .5
+
+
+def test_start_at_the_action_leaves_trim_loop_and_pause_alone(plays, ten):
+    a, b = ten
+    p, kill = plays.p, [{"t_from_end": -3.0}]
+    first = plays(a, markers=kill, trim=(1.0, 2.0))  # put back when you return to a clip you had trimmed
+    assert .8 < min(first) and first[0] < 1.5, first
+    assert p.trim_seconds() == (1.0, 2.0)
+    plays.seen.clear()
+    assert wait(lambda: len(plays.seen) > 40) and max(plays.seen) < 2.3  # it goes round inside the trim
+    plays(b, markers=kill)
+    p.seek(5000)
+    plays.seen.clear()
+    assert wait(lambda: any(s > 9 for s in plays.seen)) and wait(lambda: 3.8 < plays.seen[-1] < 5)  # round again
+    p.to_start()
+    assert wait(lambda: plays.seen[-1] < 1)  # Home still goes to the real start
+    p.release()
+    p.load(a, autoplay=False, markers=kill)
+    assert wait(lambda: p.slider.max > 9000)
+    wait(lambda: False, .3)
+    assert p.screen.currentIndex() == p.POSTER and p.play_btn.toolTip().startswith("Play")
+    plays.seen.clear()
+    QTest.mouseClick(p.play_btn, Qt.LeftButton)
+    assert wait(lambda: len(plays.seen) > 3) and 3.8 < min(plays.seen) < 4.5
+    p.toggle()
+    at = p.player.position()
+    wait(lambda: False, .3)
+    assert p.player.position() == at

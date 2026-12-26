@@ -464,4 +464,8 @@ class ConfirmDialog(QDialog):
 def confirm(parent, title: str, text: str, yes: str, no: str = "Cancel", danger: bool = False) -> bool:
     """Ask before doing something. Name the action on the button ("Cancel montage", not "Yes"). danger=True is for
     anything that loses work: red button, and Enter or Esc keeps things as they are."""
-    return ConfirmDialog(parent, title, text, yes, no, danger).exec() == QDialog.Accepted
+    d = ConfirmDialog(parent, title, text, yes, no, danger)
+    try:
+        return d.exec() == QDialog.Accepted
+    finally:
+        d.deleteLater()  # its parent lives as long as CLUTCH does

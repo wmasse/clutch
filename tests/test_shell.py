@@ -523,6 +523,23 @@ def test_no_file_from_obs_is_never_a_clip(win, monkeypatch):
     assert win._session["clips"] == 0 and win.stats.total("clips") == 0
 
 
+@pytest.mark.parametrize("backend, folder, label, says", [
+    ("none", "", "Triple", None), ("none", "", "Manual", "set to None"), ("hotkey", "", "Triple", "asked your recorder"),
+    ("hotkey", "C:/Clips", "Triple", "found no new video"), ("hotkey", "", "Manual", "asked your recorder")])
+def test_no_file_from_other_recorders_is_not_ready_to_review(win, monkeypatch, backend, folder, label, says):
+    pops, beeps = [], []
+    monkeypatch.setattr(win.toast, "pop", lambda *a: pops.append(a))
+    monkeypatch.setattr(winutil, "beep", lambda *a: beeps.append(a))
+    win.s["recorder"].update(backend=backend, import_dir=folder)
+    win._show_state("watching")
+    win.on_event("combo", {})
+    win.on_event("clip", {"req": SimpleNamespace(kills=3, headshots=0, label=label), "hero": "Ana", "path": ""})
+    QTest.qWait(50)
+    assert win._session["clips"] == 0 and win.stats.total("clips") == 0 and win.stat_lbls["clips"].text() == "0"
+    assert not beeps and win.banner.isHidden() and win.state_lbl.text() == win.STATES["watching"]
+    assert "ready" not in str(pops) and (len(pops) == 1 and says in pops[0][1] if says else not pops)
+
+
 def test_says_once_that_the_game_cannot_be_seen(win, monkeypatch):
     pops, bad = [], {"ok": False, "msg": "CLUTCH can't read the picture of the game."}
     monkeypatch.setattr(win.toast, "pop", lambda *a: pops.append(a))

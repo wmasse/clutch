@@ -598,6 +598,8 @@ class Player(QWidget):
         self._pending_trim: tuple[float, float | None] | None = None
         self.start_at_action = True
         self._start = self._last = 0  # ms: where playback starts, and where it was a moment ago
+        self._skip = 0       # ms: go there as soon as the clip is open
+        self._hold = 0       # ms: until this picture is there, the thumbnail stays in front
 
         bar = QHBoxLayout()
         bar.setSpacing(T.S1)
@@ -651,6 +653,7 @@ class Player(QWidget):
         self.player.positionChanged.connect(self._pos)
         self.player.durationChanged.connect(self._duration)
         self.player.playbackStateChanged.connect(self._state)
+        self.player.mediaStatusChanged.connect(self._opened)
         self.player.mediaStatusChanged.connect(self._state)
         self.player.errorOccurred.connect(self._error)
         self.audio.mutedChanged.connect(lambda m: _set_icon(self.mute_btn, "mute" if m else "volume",
@@ -728,7 +731,7 @@ class Player(QWidget):
             _set_icon(self.play_btn, "pause" if playing else "play", "Pause (Space)" if playing else "Play (Space)")
         if status == M.InvalidMedia:
             self.screen.setCurrentIndex(self.BROKEN)
-        elif state != S.StoppedState and status in (M.LoadedMedia, M.BufferingMedia, M.BufferedMedia, M.EndOfMedia):
+        elif state != S.StoppedState and not self._hold and status in (M.LoadedMedia, M.BufferingMedia, M.BufferedMedia, M.EndOfMedia):
             self.screen.setCurrentIndex(self.VIDEO)
 
     def _error(self, *_a) -> None:
@@ -752,13 +755,38 @@ class Player(QWidget):
         if self._pending_trim:
             (a, b), self._pending_trim = self._pending_trim, None
             self.slider.set_trim(int(a * 1000), d if b is None else min(d, int(b * 1000)))
+            self._skip = int(a * 1000)
         if self.start_at_action and self.slider.markers:  # skip the walk to the fight
             self._start = max(0, min(ms for ms, _ in self.slider.markers) - 3000)
-            if self._start:
-                self.player.setPosition(self._start)
+            if not self.slider.has_trim():  # a trim plays from its own start
+                self._skip = self._start
+        self._wait_for(self._skip)
         self._clock(self.player.position())
 
+    def _opened(self, status) -> None:
+        """Qt forgets a jump made while it's still telling how long the clip is, so it waits until the clip is open."""
+        if self._skip and status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+            at, self._skip = self._skip, 0
+            self.player.setPosition(at)
+
+    def _wait_for(self, at: int) -> None:
+        """Keep the thumbnail in front until the picture at `at` is there, so the first one doesn't flash by."""
+        sink = self.video.videoSink()
+        if at and not self._hold:
+            sink.videoFrameChanged.connect(self._picture_came)
+        elif self._hold and not at:
+            sink.videoFrameChanged.disconnect(self._picture_came)
+        self._hold = at
+
+    def _picture_came(self, frame) -> None:
+        if self._hold and frame.isValid() and frame.startTime() / 1000 >= self._hold - 250:
+            self._wait_for(0)
+            self._state()
+
     def _pos(self, p: int) -> None:
+        if self._hold and p > self._hold + 500:  # no picture came: a clip with only sound
+            self._wait_for(0)
+            self._state()
         if not self.slider.isSliderDown():
             self.slider.setValue(p)
         if self.slider.has_trim():  # loop inside the trim range while you preview it
@@ -782,7 +810,8 @@ class Player(QWidget):
         thumb = store.thumb_path(self._path)
         self.poster.show_picture(thumb if thumb.exists() else None)
         self.screen.setCurrentIndex(self.POSTER)
-        self._pending_trim, self._start, self._last = trim, 0, 0
+        self._pending_trim, self._start, self._last, self._skip = trim, 0, 0, 0
+        self._wait_for(0)
         self._pending_markers = [(float(m.get("t_from_end", 0)), bool(m.get("hs"))) for m in (markers or [])]
         self.slider.set_markers([])
         self.slider.set_trim(None, None)
@@ -793,7 +822,10 @@ class Player(QWidget):
         self.sound.addItems([sound_name(k) for k in sounds or []])
         self.sound.blockSignals(False)
         self.sound.setVisible(len(sounds or []) > 1)
-        self.player.setSource(QUrl.fromLocalFile(str(path)))
+        url = QUrl.fromLocalFile(str(path))
+        if self.player.source() == url:  # Qt does nothing for the file it already has, not even say how long it is
+            self.player.setSource(QUrl())
+        self.player.setSource(url)
         if autoplay:
             self.player.play()
 
@@ -845,7 +877,8 @@ class Player(QWidget):
 
     def release(self) -> None:
         """Stop and drop the file (frees the decoder's memory and the Windows file lock)."""
-        self._path = None
+        self._path, self._skip = None, 0
+        self._wait_for(0)
         self.player.stop()
         self.player.setSource(QUrl())
         self.poster.show_picture(None)
@@ -1023,19 +1056,30 @@ class _UpSig(QObject):
     channel = Signal(str)
 
 
+class _Upload:
+    """One press on Upload."""
+
+    def __init__(self):
+        self.stop = threading.Event()  # you cancelled it
+        self.sending = False           # past the sign-in: YouTube is getting the video
+        self.lock = threading.Lock()
+
+
 class UploadDialog(QDialog):
     """Pre-filled title/description/tags, privacy picker, progress, link at the end."""
 
     def __init__(self, item: ClipItem, settings: dict, parent=None):
         super().__init__(parent)
         self.item, self.s = item, settings
+        self._run: _Upload | None = None  # while it's uploading
+        self._signed_in = False
         self.setWindowTitle("Upload to YouTube")
         self.setMinimumWidth(560)
         self.sig = _UpSig()
-        self.sig.progress.connect(lambda f: self.bar.setValue(int(f * 100)))
+        self.sig.progress.connect(self._progress)  # methods, not lambdas: those would outlive this window
         self.sig.done.connect(self._done)
         self.sig.fail.connect(self._fail)
-        self.sig.channel.connect(lambda c: self.channel.setText(c))
+        self.sig.channel.connect(self._show_channel)
 
         v = QVBoxLayout(self)
         v.setContentsMargins(T.S5, T.S5, T.S5, T.S5)
@@ -1083,7 +1127,7 @@ class UploadDialog(QDialog):
         btns = QHBoxLayout()
         btns.setSpacing(T.S2)
         btns.addStretch()
-        self.cancel = button("Close", self.reject)
+        self.cancel = button("Close", self._close)
         self.go = button("Upload", kind="primary")
         self.go.setDefault(True)
         self.go.clicked.connect(self._upload)
@@ -1105,13 +1149,19 @@ class UploadDialog(QDialog):
     def _check_channel(self) -> None:
         try:
             ch = youtube.connected_channel(interactive=False)
+            self._signed_in = bool(ch)
             self.sig.channel.emit(f"Uploading to: {ch}" if ch else
                                   "Not connected yet: you'll sign in to Google in your browser on first upload.")
         except Exception as e:  # noqa: BLE001
             self.sig.channel.emit(f"YouTube not set up: {e}")
 
     def _upload(self) -> None:
+        from . import common
+        run = self._run = _Upload()
+        common.working += 1  # so CLUTCH isn't quit halfway by accident
         self.go.setEnabled(False)
+        self.cancel.setText("Cancel")
+        self.bar.setValue(0)
         self.bar.show()
         self.result.setText("Uploading…")
         title, desc = self.title.text().strip(), self.desc.toPlainText()
@@ -1127,16 +1177,74 @@ class UploadDialog(QDialog):
                     path = Path(self.item.path)
                     if sounds is not None:  # upload a copy with only the sounds you ticked
                         path = E.with_sound(path, Path(tmp) / "upload.mp4", sounds)
+                    if not self._signed_in:  # in your browser, for as long as that takes: Cancel needn't wait for it
+                        youtube.connected_channel(interactive=True)
+                    with run.lock:
+                        if run.stop.is_set():
+                            return
+                        run.sending = True
                     self._send(path, title, desc, tags, privacy)
                 except Exception as e:  # noqa: BLE001
-                    self.sig.fail.emit(str(e))
+                    if run.sending or not run.stop.is_set():  # else you've already read that it's cancelled
+                        try:
+                            self.sig.fail.emit("" if isinstance(e, E.Cancelled) else str(e))
+                        except RuntimeError:
+                            pass  # CLUTCH is closing
 
         threading.Thread(target=work, daemon=True).start()
 
     def _send(self, path: Path, title: str, desc: str, tags: list[str], privacy: str) -> None:
-        self.sig.done.emit(youtube.upload(path, title, desc, tags, privacy, self.sig.progress.emit))
+        from .editing import Cancelled
+        run = self._run
+
+        def progress(f: float) -> None:
+            if run.stop.is_set() and f < 1:  # at 1 it's on YouTube already
+                raise Cancelled()
+            self.sig.progress.emit(f)
+        self.sig.done.emit(youtube.upload(path, title, desc, tags, privacy, progress))
+
+    def _progress(self, f: float) -> None:
+        self.bar.setValue(int(f * 100))
+
+    def _show_channel(self, words: str) -> None:
+        self.channel.setText(words)
+
+    def _idle(self) -> None:
+        from . import common
+        if self._run:
+            common.working -= 1
+            self._run = None
+        self.cancel.setText("Close")
+        self.cancel.setEnabled(True)
+
+    def _close(self) -> None:
+        """Cancel while it uploads, else Close."""
+        if not self._run:
+            self.reject()
+            return
+        with self._run.lock:
+            self._run.stop.set()
+        if self._run.sending:  # it stops after the part that's on its way
+            self.cancel.setEnabled(False)
+            self.result.setText("Cancelling…")
+        else:
+            self._fail("")
+
+    def reject(self) -> None:
+        if self._run:  # Esc or the window's X
+            if not self._run.stop.is_set():
+                self.result.setText("Still uploading. Press Cancel to stop it.")
+            return
+        super().reject()
+
+    def exec(self) -> int:
+        try:
+            return super().exec()
+        finally:
+            self.deleteLater()
 
     def _done(self, url: str) -> None:
+        self._idle()
         self.item.meta["youtube_url"] = url
         path, noted = Path(self.item.path), ""
         try:
@@ -1154,8 +1262,11 @@ class UploadDialog(QDialog):
         self.go.clicked.connect(self.accept)
 
     def _fail(self, msg: str) -> None:
+        """Nothing was uploaded. Without a message: because you cancelled it."""
+        self._idle()
         self.bar.hide()
-        self.result.setText(f'<span style="color:{T.DANGER}">{escape(msg)}</span>')
+        self.result.setText(f'<span style="color:{T.DANGER}">{escape(msg)}</span>' if msg else
+                            "Cancelled. Nothing was uploaded.")
         self.go.setEnabled(True)
 
 
@@ -1580,3 +1691,9 @@ class ExportDialog(QDialog):
             self.status.setText("Still exporting. Press Cancel to stop it.")
             return
         super().reject()
+
+    def exec(self) -> int:
+        try:
+            return super().exec()
+        finally:
+            self.deleteLater()
