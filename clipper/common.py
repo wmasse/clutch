@@ -7,6 +7,7 @@ import time
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QVBoxLayout
 
+from . import theme as T
 from .store import ClipItem, ClipStore
 from .widgets import lbl
 
@@ -48,7 +49,7 @@ def run_with_progress(parent, title: str, fn):
     dlg.setWindowTitle("CLUTCH")
     dlg.setWindowModality(Qt.WindowModal)
     dlg.setMinimumDuration(0)
-    dlg.setMinimumWidth(360)
+    dlg.setMinimumWidth(420)
     sig.prog.connect(lambda f: dlg.setValue(int(f * 1000)))
     loop = QEventLoop()
     sig.fin.connect(loop.quit)
@@ -76,8 +77,9 @@ def run_with_progress(parent, title: str, fn):
 
 
 def page_header(title: str, sub: str) -> QVBoxLayout:
+    """The older page title; new pages use controls.PageHeader."""
     v = QVBoxLayout()
     v.setSpacing(2)
-    v.addWidget(lbl(title, "h1"))
-    v.addWidget(lbl(sub, "muted"))
+    v.addWidget(lbl(title, font=T.Fonts.role("title")))
+    v.addWidget(lbl(sub, "sub"))
     return v
