@@ -113,3 +113,55 @@ def test_slow_triple_the_game_calls_a_triple():
 
 def test_combo_keeps_the_first_kill_of_the_streak():
     assert run([1, 6.7, 9.6, 11.2], [3.9]) == [4]    # Bastion, Dec 25: was saved as 3 kills
+
+
+def test_late_banner_is_not_a_second_elimination():
+    import copy
+    import numpy as np
+    from clipper.engine import Engine
+    from clipper.killfeed import Line
+    from clipper.settings import DEFAULTS
+    s = copy.deepcopy(DEFAULTS)
+    e = Engine(s, lambda *a: None)
+    e.feed.name = np.zeros((15, 56), np.uint8)
+    e.hs = e.env = None
+    e.feed.slots = lambda *a: []
+    e.bars.count = lambda *a: 0
+    todo = {}
+    e.kills.update = lambda n, t: todo.get(round(t, 1), (0, []))[0]
+    e.feed.update = lambda sl, n, t: todo.get(round(t, 1), (0, []))[1]
+    crops = {"elim": np.zeros((9, 9, 3), np.uint8), "killfeed": np.zeros((9, 9, 3), np.uint8)}
+
+    def total(events):
+        todo.clear()
+        todo.update(events)
+        e.combo.streak_elims, e._owed = 0, []
+        for i in range(10, 40):
+            e.process(crops, 1920, 1080, i / 10)
+        return e.combo.streak_elims
+    line = lambda seen: [Line(0, 0, 0, banner=seen)]  # noqa: E731
+    assert total({1.0: (0, line(False)), 1.4: (1, [])}) == 1      # line first, its banner later
+    assert total({1.0: (1, []), 1.2: (0, line(True))}) == 1       # banner first
+    assert total({1.0: (0, line(False)), 1.4: (1, []), 2.0: (1, [])}) == 2  # then an assist
+
+
+def test_assists_can_count():
+    def play_(on, kills, assists):
+        c, out = ComboTracker({**CFG, "count_assists": on}), []
+        ev = sorted([(t, 1) for t in kills] + [(t, 0) for t in assists])
+        for i in range(400):
+            while ev and ev[0][0] <= i / 10:
+                when, mine = ev.pop(0)
+                c.add_elim(when)
+                if mine:
+                    c.add_kill(when)
+            r = c.tick(i / 10)
+            if r:
+                out.append((r.kills, r.reason))
+        return out
+    mixed = "Multi-kill with assists"
+    assert play_(False, [1, 3], [2]) == []
+    assert play_(True, [1, 3], [2]) == [(2, mixed)]
+    assert play_(True, [1], [2, 3, 4]) == []                      # one kill of your own is not enough
+    assert play_(True, [1, 3], []) == []
+    assert play_(True, [1, 3, 6], [2]) == [(3, "")]               # it became a real triple

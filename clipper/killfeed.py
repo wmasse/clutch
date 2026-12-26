@@ -28,6 +28,7 @@ class Line:
     x: int | None = None          # where your name starts (720p)
     hits: int = 1                 # frames it was seen in
     solo: bool = False            # may count without a banner
+    banner: bool = False          # a banner confirmed it
     kill: object = field(default=None, repr=False)
     env_hits: int = 0             # frames the environmental kill icon was seen on it
     env_pictured: bool = False
@@ -178,6 +179,7 @@ class KillFeed:
                 continue
             if self._banners:
                 self._banners.pop(0)
+                ln.banner = True
             elif not (ln.solo and ln.x is not None and ln.hits >= self.SOLO_HITS and ln.seen == t
                       and t - ln.born >= self.SOLO_AGE):
                 continue

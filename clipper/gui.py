@@ -307,6 +307,7 @@ FIELDS = [
     ("COMBO RULES", [
         ("combo", "min_kills", "Kills needed", "int", (1, 6)),
         ("combo", "window_seconds", "…within seconds", "float", (1, 30)),
+        ("combo", "count_assists", "Assists count too (2 kills must be yours)", "bool", None),
         ("combo", "min_headshots", "Lethal headshots required", "int", (0, 6)),
         ("combo", "min_score", "Or score at least (0 = off)", "float", (0, 20)),
         ("combo", "headshot_bonus", "Points per lethal headshot", "float", (0, 5)),

@@ -41,6 +41,7 @@ DEFAULTS: dict = {
     "combo": {
         "min_kills": 3,               # kills needed inside the window...
         "window_seconds": 8.0,        # ...this many seconds
+        "count_assists": False,       # 2 final blows + an assist in one streak is a clip too
         "min_headshots": 0,           # also require this many headshot kills in the combo
         "min_score": 0.0,             # alt trigger: score threshold (0 = off)
         "kill_points": 1.0,

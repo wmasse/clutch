@@ -85,7 +85,7 @@ class Engine:
         self._next_hero_check = 0.0
         self._hero_seen: list[tuple[float, str, int]] = []  # (time, hero, points) of recent checks
         self._hero_at = float("-inf")  # when the current hero was last confirmed
-        self._elim_at = float("-inf")
+        self._owed: list[float] = []  # kills read from the feed whose banner may still come
         self._streak_blows, self._streak_clipped = 0, False
         self.stats = {"kills": 0, "headshots": 0, "clips": 0}
         # Setup wizard: when on, send a preview of each detected kill + a kill-feed snapshot
@@ -142,14 +142,19 @@ class Engine:
                 self.emit("warn", {"msg": "CLUTCH hasn't seen your name in the kill feed yet, so no kills are "
                                           "counted. Did you change your Overwatch name?"})
         self._note_streak(t)
-        for _ in range(max(elims, new_kills if not elims and t - self._elim_at > self.feed.PAIR else 0)):
-            self.combo.add_elim(t)
-            self._elim_at = t
+        alone = sum(1 for ln in blows if not ln.banner)
+        self._owed = [o for o in self._owed if t - o <= self.feed.PAIR]
+        late = min(elims, len(self._owed))
+        del self._owed[:late]
+        self._owed += [t] * alone
+        if elims or alone:
+            self.combo.add_elim(t, elims - late + alone)
         for i in range(new_kills):
             kill = self.combo.add_kill(t)
             self.extra.add_kill(kill)
             self._streak_blows += 1
-            log.info("final blow (%s)%s", self.hero, "" if elims else ", from the kill feed line")
+            log.info("final blow (%s)%s", self.hero,
+                     ", seen in the kill feed only" if blows and not blows[i].banner else "")
             if blows:
                 blows[i].kill = kill
             self.stats["kills"] += 1

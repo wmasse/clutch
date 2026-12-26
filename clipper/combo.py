@@ -7,6 +7,7 @@ from typing import Optional
 STREAK_GAP = 5.0  # in recordings the game carried a streak over 4.4 s and dropped it after 5.9 s
 
 ENV_REASON = "Environmental kill"
+ASSIST_REASON = "Multi-kill with assists"
 LABELS = {1: "Kill", 2: "Double", 3: "Triple", 4: "Quad", 5: "Penta", 6: "TeamWipe"}
 
 
@@ -69,12 +70,13 @@ class ComboTracker:
         self.streak_elims = 0
 
     # ---- events -------------------------------------------------------
-    def add_elim(self, t: float) -> None:
-        """Any elimination you got credit for. Keeps the streak going but isn't a kill by itself."""
+    def add_elim(self, t: float, count: int = 1) -> None:
+        """Any elimination you got credit for. Keeps the streak going but isn't a kill by itself.
+        count=0: the late banner of one already counted."""
         if t - self.streak_last > self.cfg.get("streak_gap_seconds", STREAK_GAP):
             self.streak_start, self.streak_elims = t, 0
         self.streak_last = t
-        self.streak_elims += 1
+        self.streak_elims += count
 
     def in_streak(self, t: float) -> list[Kill]:
         """Your kills in the streak that is running at time t."""
@@ -136,7 +138,12 @@ class ComboTracker:
                     or (streak and len(streak) >= c["min_kills"] and self._qualifies(streak, []))):
                 times = [k.t for k in self.recent] + [b.t for b in self.bonuses]
                 self.active = {"start": min(times), "last": max(times),
-                               "kills": list(self.recent), "bonuses": list(self.bonuses)}
+                               "kills": list(self.recent), "bonuses": list(self.bonuses), "reason": ""}
+            elif (c.get("count_assists") and now >= self.cooldown_until and len(streak) >= 2
+                  and self.streak_elims >= c["min_kills"]):
+                # the game calls it a triple, but an assist is one of the three
+                self.active = {"start": streak[0].t, "last": max(streak[-1].t, self.streak_last),
+                               "kills": list(streak), "bonuses": [], "reason": ASSIST_REASON}
             return None
 
         a = self.active
@@ -147,6 +154,7 @@ class ComboTracker:
                 score=self._score(a["kills"], a["bonuses"]),
                 bonuses=[b.name for b in a["bonuses"]],
                 marks=[(k.t, k.headshot) for k in a["kills"]],
+                reason="" if len(a["kills"]) >= c["min_kills"] else a["reason"],
             )
             self.active = None
             self.recent.clear()
