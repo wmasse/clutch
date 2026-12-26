@@ -1,6 +1,7 @@
 """Screen-reading detection: template watchers, count-rise detection, hero fingerprinting."""
 from __future__ import annotations
 
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,6 +9,8 @@ from typing import Optional
 
 import cv2
 import numpy as np
+
+_QUIET = 0x08004000 if sys.platform == "win32" else 0  # no console window, below-normal priority
 
 
 ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / "assets"
@@ -391,8 +394,27 @@ class HeroDetector:
         return best if total[best] >= cls.NEEDED and total[best] > 0.6 * sum(total.values()) else None
 
     def identify_clip(self, video, samples: int = 14) -> Optional[str]:
-        """Work out the hero from a recorded clip."""
-        cap = cv2.VideoCapture(str(video))
+        """Work out the hero from a recorded clip. May run while you play, so it stays on one processor core."""
+        try:
+            votes = [self.look(g)[0::2] for g in self._keyframes(video)]
+        except (OSError, subprocess.SubprocessError):
+            votes = []
+        return self.verdict(votes) or self._search_clip(video, samples)
+
+    def _keyframes(self, video) -> np.ndarray:
+        """The hero area from the frames that are stored whole, which are the quick ones to read."""
+        from .editing import ffmpeg_exe
+        x0, y0, x1, y1 = self.region
+        w, h = self.W, self.H
+        out = subprocess.run(
+            [ffmpeg_exe(), "-v", "error", "-nostdin", "-threads", "1", "-skip_frame", "nokey", "-i", str(video), "-an",
+             "-vf", f"crop=iw*{x1 - x0:.6f}:ih*{y1 - y0:.6f}:iw*{x0:.6f}:ih*{y0:.6f},scale={w}:{h}:flags=area,format=gray",
+             "-fps_mode", "passthrough", "-f", "rawvideo", "-"],
+            capture_output=True, timeout=60, creationflags=_QUIET).stdout
+        return np.frombuffer(out[:len(out) // (w * h) * w * h], np.uint8).reshape(-1, h, w)
+
+    def _search_clip(self, video, samples: int) -> Optional[str]:
+        cap = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, 1])
         votes = []
         try:
             n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
@@ -402,6 +424,9 @@ class HeroDetector:
                 if ok:
                     name, _, points = self.look(cv2.cvtColor(crop(frame, self.region), cv2.COLOR_BGR2GRAY))
                     votes.append((name, points))
+                    best = self.verdict(votes)
+                    if best and sum(p for h, p in votes if h == best) >= 6:
+                        break
         finally:
             cap.release()
         return self.verdict(votes)

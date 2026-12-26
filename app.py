@@ -4,7 +4,15 @@
   CLUTCH.exe --tray          start hidden in the tray (used by "start with Windows")
   CLUTCH.exe --calibrate ... run the calibration tool
 """
+import os
 import sys
+
+# numpy reserves about 480 MB for a pool of maths threads CLUTCH never uses. It reads this once, while loading,
+# so it's removed again: programs started from here (the montage maker) shouldn't inherit it.
+if "OPENBLAS_NUM_THREADS" not in os.environ:
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    import numpy  # noqa: F401
+    del os.environ["OPENBLAS_NUM_THREADS"]
 
 
 def run() -> int:

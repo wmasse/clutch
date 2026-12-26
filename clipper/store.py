@@ -304,7 +304,7 @@ def make_thumb_async(video: Path, done: Callable[[str, str], None]) -> None:
     def work():
         import cv2
         THUMBS.mkdir(parents=True, exist_ok=True)
-        cap = cv2.VideoCapture(str(video))
+        cap = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, 1])  # it may use every core
         try:
             n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             if n > 0:

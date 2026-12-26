@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+from ctypes import wintypes
 
 _IS_WIN = sys.platform == "win32"
 
@@ -80,9 +81,44 @@ def find_obs() -> str:
     return ""
 
 
+class _ProcessEntry(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+                ("exe", wintypes.WCHAR * 260)]
+
+
+def _in_process_list(name: str) -> bool | None:
+    """Ask Windows directly: 7 ms, where starting tasklist takes 100. None if it won't say."""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    for f in (k.Process32FirstW, k.Process32NextW):
+        f.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    snap = k.CreateToolhelp32Snapshot(2, 0)
+    if snap in (None, ctypes.c_void_p(-1).value):
+        return None
+    try:
+        e = _ProcessEntry(size=ctypes.sizeof(_ProcessEntry))
+        more = k.Process32FirstW(snap, ctypes.byref(e))
+        if not more:
+            return None
+        while more:
+            if e.exe.lower() == name.lower():
+                return True
+            more = k.Process32NextW(snap, ctypes.byref(e))
+        return False
+    finally:
+        k.CloseHandle(snap)
+
+
 def process_running(name: str) -> bool:
     if not _IS_WIN:
         return False
+    found = _in_process_list(name)
+    if found is not None:
+        return found
     import subprocess
     out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}", "/NH"], capture_output=True,
                          text=True, creationflags=0x08000000).stdout  # CREATE_NO_WINDOW
