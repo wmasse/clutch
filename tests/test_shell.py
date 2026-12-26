@@ -14,7 +14,7 @@ from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from clipper import gui, library, review_page, settings as S, stats, store, winutil  # noqa: E402
+from clipper import gui, library, recordcheck, review_page, settings as S, stats, store, winutil  # noqa: E402
 
 GB = 1024 ** 3
 
@@ -33,6 +33,8 @@ def win(tmp_path, monkeypatch, looked):
     app = QApplication.instance() or QApplication([])
     gui.T.Fonts.init()
     monkeypatch.setattr(S, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(S, "SETTINGS_PATH", tmp_path / "data" / "settings.json")
+    monkeypatch.setattr(S, "CALIBRATION_PATH", tmp_path / "data" / "calibration.json")
     app.setStyleSheet(gui.T.stylesheet())
     monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
     monkeypatch.setattr(store, "make_thumb_async", lambda *a: None)
@@ -172,8 +174,10 @@ def test_obs_message_goes_away_when_it_works_again(win):
     assert win.pages.currentIndex() == 4 and gui.FIELDS[tested[0]][0] == "Recording"
     win.on_event("recorder", {"ok": True})
     assert win.banner.isHidden()
-    win.on_event("recorder", {"ok": False, "msg": gui.BLACK})  # it does answer: testing it would say all is well
-    assert win.banner.action.isHidden()
+    for msg in (recordcheck.BLACK, recordcheck.FROZEN):  # it does answer: testing it would say all is well
+        win.on_event("recorder", {"ok": True})
+        win.on_event("recorder", {"ok": False, "msg": msg})
+        assert win.banner.text() == msg and win.banner.action.isHidden()
 
 
 def test_full_drive_warning(win):

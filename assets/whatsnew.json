@@ -50,9 +50,16 @@
           "Clips and kills each have their own chart"
         ],
         "Settings": [
-          "Six sections, a search box, and a line that explains each setting",
+          "Seven sections, a search box, and a line that explains each setting",
           "A bar shows when you have changes you haven't saved",
           "Optional: an assist can count towards a multi-kill (off unless you turn it on)"
+        ],
+        "Backups and safety": [
+          "A backup every day of your clip names, favorites, stats, taught heroes and settings. Videos aren't in it",
+          "Restore one in Settings, Backups. It only fills in what's missing, unless you choose to replace",
+          "If the settings file is damaged or gone, CLUTCH offers your last backup before it saves anything",
+          "If the settings file can't be read for a moment, CLUTCH leaves it alone and doesn't reset it",
+          "When a clip drive isn't connected it says so, and your clips come back when you connect it"
         ],
         "Recording": [
           "A warning when OBS records a black or frozen picture, or skips frames",

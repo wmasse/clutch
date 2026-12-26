@@ -16,17 +16,18 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QD
                                QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QStackedWidget, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
 
-from . import common, icons, whatsnew
+from . import backup, common, icons, whatsnew
 from . import theme as T
+from .backup_ui import tell, when
 from .common import bin_clip, retry as _retry
-from .controls import Elided, KeyCap, NavButton, Notice, button, card, label
+from .controls import Elided, KeyCap, NavButton, Notice, button, card, confirm, label
 from .engine import LiveRunner
 from .library import LibraryPage
 from .montage_page import MontagePage
-from .recordcheck import BLACK, FROZEN
+from .recordcheck import BLACK, FROZEN as FROZEN_PICTURE
 from .review_page import ReviewPage
-from .settings import APP_DIR, DATA_DIR, FROZEN, load_settings, save_settings
-from .settings_page import FIELDS, SettingsPage
+from .settings import (APP_DIR, DATA_DIR, DEFAULTS, FROZEN, _merge, load_settings, read_raw, save_settings)
+from .settings_page import FIELDS, SettingsPage, file_state
 from .store import ClipItem, ClipStore, fmt_size
 from .widgets import ThumbHub, hero_color
 
@@ -151,7 +152,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.s = load_settings()
+        self.s = self._load_settings()
         self.store = ClipStore(self.s)
         from .stats import Stats
         self.stats = Stats()
@@ -177,6 +178,7 @@ class MainWindow(QMainWindow):
         self._space_at = -1e9       # when the drive was last looked at
         self._space_due = False     # a clip came in during a game: look afterwards
         self._space_free = 0
+        self._found: list[backup.Backup] | None = None  # backups to offer, because the settings are lost
         self._space_closed = 0      # free bytes when you closed the warning
 
         root = QWidget()
@@ -194,7 +196,8 @@ class MainWindow(QMainWindow):
         self.banner = Notice("error")
         self.space = Notice("warn")
         self.space.closed.connect(self._space_dismissed)
-        self.notices = NoticeArea(self.banner, self.space)
+        self.away = Notice("warn")  # a clip drive that isn't connected
+        self.notices = NoticeArea(self.banner, self.away, self.space)
         right.addWidget(self.notices)
         self.pages = QStackedWidget()
         self.review = ReviewPage(self)
@@ -215,7 +218,8 @@ class MainWindow(QMainWindow):
         self.review.refresh()
         self._dark_titlebar()
         self.start_runner()
-        if self.store.problem:
+        self._show_away()
+        if self.store.problem and not self.away.text():
             self.show_banner(self.store.problem)
         self.register_hotkeys()
         # pick up clips saved by other tools / while the app was closed
@@ -227,8 +231,9 @@ class MainWindow(QMainWindow):
         self._cleanup_timer = QTimer(self, interval=3600_000, timeout=self.cleanup_review)
         self._cleanup_timer.start()
         QTimer.singleShot(20000, self.cleanup_review)
-        if not self.s["general"].get("setup_done"):
-            QTimer.singleShot(500, self.open_setup)
+        self.backup_problem, self._backups_failed, self._told_backup = "", 0, False
+        self._asking = self._lost in ("broken", "missing")  # until we know there's no backup, or you've chosen
+        QTimer.singleShot(500, self._after_start)
 
     # ---------------------------------------------------------------- layout bits
     PAGES = (("REVIEW", "review"), ("LIBRARY", "library"), ("MONTAGE", "montage"), ("STATS", "stats"),
@@ -418,16 +423,20 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- what's new
     def _news_soon(self) -> None:
-        if self.tells_news and self.isVisible():
+        if (self.tells_news or self._found) and self.isVisible():
             self._news_timer.start()
 
     def _offer_news(self) -> None:
         """Once per version, when you're looking at this window and nothing else is going on. If this isn't the
         moment, the next time you come back to the window is."""
-        playing = self.gaming and self.s["general"]["only_when_overwatch_focused"]  # else it always says so
-        if (not self.tells_news or playing or not self.isVisible() or not self.isActiveWindow() or self.is_full
+        if (self._playing() or not self.isVisible() or not self.isActiveWindow() or self.is_full
                 or QApplication.activeModalWidget() or QApplication.activePopupWidget()
                 or (self.wizard and self.wizard.isVisible())):
+            return
+        if self._found:
+            self._offer_restore()
+            return
+        if not self.tells_news or self._lost:
             return
         self.tells_news = False
         if not self.s["general"].get("setup_done"):
@@ -482,18 +491,161 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- settings / runner
     def raw_settings(self) -> dict:
-        """Settings without calibration-derived regions merged in (what we write back)."""
-        import json
-        from .settings import DEFAULTS, SETTINGS_PATH, _merge
-        data = {}
-        if SETTINGS_PATH.exists():
-            try:
-                data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                pass
+        """Settings without calibration-derived regions merged in (what we write back). OSError if the file can't be
+        read now: then don't save, or everything in it would go back to its default."""
+        if getattr(self, "_lost", "") == "locked":  # what's in memory are only the defaults
+            raise OSError("CLUTCH couldn't read its settings file when it started")
+        if getattr(self, "_asking", False):  # a restore fills in what's missing, so nothing may be saved before it
+            raise OSError("You haven't chosen yet whether to restore your settings")
+        data = read_raw()
+        if file_state() == "broken":  # what's in memory is all there is; saving keeps a copy of the damaged file
+            return copy.deepcopy(self.s)
         s = _merge(DEFAULTS, data)
         s["heroes"] = copy.deepcopy(self.s["heroes"])
         return s
+
+    def save_raw(self, change=lambda s: None) -> bool:
+        """Save one thing without the Settings page: change(s) gets the whole file as a dict. If that can't be done
+        now it says so, returns False, and the file stays as it was."""
+        try:
+            s = self.raw_settings()
+            change(s)
+            save_settings(s)
+            return True
+        except OSError:
+            self.toast.pop("Not saved", "CLUTCH can't use its settings file right now, so it forgets this when you "
+                           "quit. Try again in a moment.", T.WARN, 5000)
+            return False
+
+    def _load_settings(self) -> dict:
+        """_lost says why these are only the defaults: "locked", "broken" or "missing"."""
+        self._lost = ""
+        try:
+            read_raw()
+        except OSError:
+            self._lost = "locked"
+        s = load_settings()
+        if not self._lost and not s["general"].get("setup_done"):
+            from . import settings
+            self._lost = file_state() or ("" if settings.SETTINGS_PATH.exists() else "missing")
+        return s
+
+    # ---------------------------------------------------------------- after starting: finish, repair, set up
+    def _after_start(self) -> None:
+        if self._quitting:
+            return
+        threading.Thread(target=self._recover, args=(self.store,), name="clutch-recover", daemon=True).start()
+        if self._lost == "locked":
+            self._say_locked()
+        elif self._lost:  # damaged, gone, or this is the first start
+            threading.Thread(target=lambda: self._emit("settings_lost", {"backups": backup.backups()}),
+                             name="clutch-backups", daemon=True).start()
+        elif not self.s["general"].get("setup_done"):
+            self.open_setup()
+
+    def _recover(self, store: ClipStore) -> None:
+        """On a worker: finish what a crash interrupted."""
+        try:
+            n = store.recover()
+        except OSError:
+            return
+        if n:
+            self._emit("recovered", {"count": n})
+
+    def _say_locked(self) -> None:
+        self.show_banner("CLUTCH couldn't read its settings, so it's using the standard ones for now. Yours are still "
+                         "in the file.", ("Try again", self.apply_settings))
+
+    def _settings_lost(self, found: list[backup.Backup]) -> None:
+        if found:
+            self._found = found
+            self._news_soon()  # ask as soon as you're looking at this window
+            return
+        self._asking = False
+        if self._lost == "broken":
+            self.show_banner("Your settings file is damaged and there's no backup yet, so CLUTCH uses the standard "
+                             "settings. A copy of the damaged file is kept next to it.", kind="warn")
+        self.open_setup()
+
+    def _offer_restore(self) -> None:
+        found, self._found, self._asking = self._found, None, False
+        b = next((b for b in found if not b.before_restore), found[0])
+        why = ("Your settings file is damaged. CLUTCH kept a copy of it." if self._lost == "broken" else
+               "CLUTCH can't find your settings.")
+        if confirm(self, "Restore your settings?", f"{why} The last backup is from {when(b.made_at)}. Restoring it "
+                   "only fills in what's missing. Your videos aren't touched.", "Restore", "Not now"):
+            self.restore_backup(b.path)
+        if not self.s["general"].get("setup_done"):
+            self.open_setup()
+
+    def restore_backup(self, path: Path, overwrite: bool = False) -> backup.Restored | None:
+        """Put a backup back and read everything again. None if it didn't happen; the reason is then on screen."""
+        if not self.stats.flush():
+            QMessageBox.warning(self, "Couldn't restore", "CLUTCH can't write in its data folder right now. Nothing "
+                                "was changed.")
+            return None
+        settings = copy.deepcopy(self.s)
+        self._stats_timer.stop()  # it would write today's numbers over the restored ones
+        try:
+            r = common.run_with_progress(self, "Restoring…",
+                                         lambda progress: backup.restore(path, settings, overwrite, progress=progress))
+        except Exception as e:  # noqa: BLE001 - BackupError, or CLUTCH is closing
+            if not self._quitting:
+                QMessageBox.warning(self, "Couldn't restore", str(e))
+            return None
+        finally:
+            self._stats_timer.start()
+        self.stats.reload()
+        self.apply_settings()
+        for page in (self.library, self.stats_page):
+            if page.isVisible():
+                page.refresh()
+        tell(self, r)
+        if r.need_obs_password:
+            self.open_settings("Recording")
+            self.settings_page.widgets[("recorder", "obs_password")][1].setFocus()
+        return r
+
+    def _playing(self) -> bool:
+        """With "only watch while Overwatch is in front" off, gaming is always on and says nothing."""
+        return self.gaming and self.s["general"]["only_when_overwatch_focused"]
+
+    def _back_up(self) -> None:
+        """Today's backup, if there isn't one yet."""
+        self.stats.flush()
+        settings = self.s
+        backup.start_daily(settings, busy=lambda: self._playing() or backup.game_running(settings),
+                           done=lambda path, problem: self._emit("backup", {"made": bool(path), "problem": problem}))
+
+    def _backed_up(self, made: bool, problem: str) -> None:
+        if made:
+            self.backup_problem, self._backups_failed = "", 0
+        elif problem:  # it's tried every hour; once can be a file in use
+            self.backup_problem = problem
+            self._backups_failed += 1
+            if self._backups_failed >= 3 and self.banner.isHidden() and not self._told_backup:
+                self._told_backup = True
+                self.show_banner(f"CLUTCH can't make its daily backup. {problem}",
+                                 ("Open Backups", lambda: self.open_settings("Backups")), "warn")
+        if (made or problem) and self.settings_page.backups.isVisible():
+            self.settings_page.backups.look()
+
+    def _show_away(self) -> None:
+        """Say it when a clip drive isn't connected, and bring the lists back when it is again."""
+        why = self.store.offline()
+        if why == self.away.text():
+            return
+        self.away.show_message(why, "warn")
+        if not why:
+            self._refresh_lists()
+
+    def _refresh_lists(self) -> None:
+        self.library.dirty = True
+        if self.gaming:
+            return  # the lists are read again after the game
+        self.review.refresh()
+        if self.library.isVisible():
+            self.library.refresh()
 
     def _emit(self, kind: str, data: dict) -> None:
         """Called from worker threads; harmless no-op once the window is gone."""
@@ -529,18 +681,21 @@ class MainWindow(QMainWindow):
     def apply_settings(self) -> None:
         if self.runner:
             self.runner.stop()
-        self.s = load_settings()
+        self.s = self._load_settings()
         self.store.update(self.s)
         self._sync_startup()
         self.banner.hide()
+        self._show_away()
         self.settings_page.load()
         self.start_runner()
         self.register_hotkeys()
+        if self._lost == "locked":
+            self._say_locked()
         self.review.refresh()
         self.library.dirty = True
 
     def _sync_startup(self) -> None:
-        if not FROZEN:  # only the installed app registers itself, never a dev run
+        if not FROZEN or getattr(self, "_lost", ""):  # only the installed app registers itself, never a dev run
             return
         from . import winutil
         want = bool(self.s["general"].get("start_with_windows"))
@@ -554,6 +709,9 @@ class MainWindow(QMainWindow):
         """Clips that have been in Recently deleted for bin_days move on to the Windows Recycle Bin, and
         long-forgotten review clips go to Recently deleted (only if you turned that on)."""
         from .store import old_review_clips
+        if self._quitting or self._playing() or self._lost:  # the defaults don't know your folders or how long you keep clips
+            return
+        self._back_up()
         if self.gaming:
             return
         try:
@@ -581,9 +739,7 @@ class MainWindow(QMainWindow):
 
     def set_manual_hero(self, hero: str) -> None:
         self.s["heroes"]["manual_hero"] = hero
-        s = self.raw_settings()
-        s["heroes"]["manual_hero"] = hero
-        save_settings(s)
+        self.save_raw(lambda s: s["heroes"].update(manual_hero=hero))
         if self.runner:
             self.runner.set_manual_hero(hero)
         self.hero_chip.set((hero or "AUTO").upper(), hero_color(hero, self.s) if hero else T.MUTED)
@@ -884,6 +1040,7 @@ class MainWindow(QMainWindow):
     def _poll_review(self) -> None:
         if self.gaming:
             return
+        self._show_away()
         n = len(self.store.review_clips())
         if n != len(self.review.items):
             self.review.refresh()
@@ -929,13 +1086,19 @@ class MainWindow(QMainWindow):
         elif kind == "recorder":
             if not d["ok"]:
                 self._recorder_msg = d["msg"]
-                picture = d["msg"] in (BLACK, FROZEN) or "skipping frames" in d["msg"]  # OBS does answer
+                picture = d["msg"] in (BLACK, FROZEN_PICTURE) or "skipping frames" in d["msg"]  # OBS does answer
                 self.show_banner(d["msg"], None if picture else ("Test connection", self._test_obs))
             elif getattr(self, "_recorder_msg", None) and self.banner.text() == self._recorder_msg:
                 self._recorder_msg = None
                 self.banner.hide()  # OBS problem fixed itself (e.g. you opened OBS)
         elif kind == "space":
             self._show_space(d["drive"], d["free"])
+        elif kind == "backup":
+            self._backed_up(d["made"], d["problem"])
+        elif kind == "recovered":
+            self._refresh_lists()
+        elif kind == "settings_lost":
+            self._settings_lost(d["backups"])
         elif kind == "error":
             if d.get("fatal"):
                 self._show_state("error")

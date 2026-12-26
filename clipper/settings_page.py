@@ -5,8 +5,6 @@ with two decimals, a recorder it doesn't know) is never rounded or lost just bec
 from __future__ import annotations
 
 import copy
-import json
-import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -17,6 +15,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBo
 
 from . import settings as S
 from . import theme as T
+from .backup_ui import BackupPanel
 from .combo import ClipRequest
 from .controls import EmptyState, PageHeader, button, card, label, no_wheel
 from .recorder import format_name
@@ -113,6 +112,9 @@ FIELDS = [
          "next clean-up, about once an hour."),
         ("general", "review_cleanup_days", "Delete unreviewed clips after", "int", (0, 365, " days", "Never"),
          "Clips left in Review this long move to Recently deleted. 0 means never."),
+    ]),
+    ("Backups", "One a day by itself, so a damaged file or a new PC doesn't cost you your clip names and stats.", [
+        ("", "backups", "Backups", "panel", None, "backup restore back up copy safety lost damaged"),
     ]),
     ("Advanced", "These are already set well for most people.", [
         ("general", "monitor", "Monitor", "int", (1, 6, "", ""), "The screen Overwatch is on. 1 is usually the main one."),
@@ -342,6 +344,11 @@ class SettingsPage(QWidget):
                 v.addWidget(w)
                 rows.append((w, heading, None))
                 continue
+            if kind == "panel":
+                self.backups = BackupPanel(self.win)
+                v.addWidget(self.backups)
+                rows.append((self.backups, f"{title} {caption}".casefold(), (sec, key)))
+                continue
             control, value = self._make(kind, extra, name)
             row = Row(name, caption, kind, control, value)
             self.widgets[(sec, key)], self.rows[(sec, key)] = (kind, value), row
@@ -556,8 +563,10 @@ class SettingsPage(QWidget):
         self.bar.setVisible(bool(keys))
 
     def collect(self) -> dict:
-        """The settings file as it is now, with your changes in it."""
-        s = self.win.raw_settings() if file_state() != "broken" else copy.deepcopy(self.win.s)
+        """The settings file as it is now, with your changes in it. OSError if it can't be read now."""
+        return self._with_changes(self.win.raw_settings())
+
+    def _with_changes(self, s: dict) -> dict:
         for key in self.changed():
             sec, name = key
             new = self._get(key)
@@ -589,12 +598,14 @@ class SettingsPage(QWidget):
         return {k: why for k, why in out.items() if why}
 
     def save(self) -> None:
-        state = file_state()
-        if state == "locked":  # saving now would lose everything that isn't on this page
+        try:
+            if file_state() == "locked":
+                raise OSError
+            s = self.collect()
+        except OSError:  # saving now would lose everything that isn't on this page
             QMessageBox.warning(self, "Settings not saved", "Windows won't let CLUTCH read its settings file right "
                                 "now. Nothing was changed. Try again in a moment.")
             return
-        s = self.collect()
         bad = self.problems(s)
         for key, row in self.rows.items():
             row.set_error(bad.get(key, ""))
@@ -606,8 +617,6 @@ class SettingsPage(QWidget):
             QMessageBox.warning(self, "Settings not saved", bad[first])
             return
         try:
-            if state == "broken":
-                shutil.copy2(S.SETTINGS_PATH, S.SETTINGS_PATH.with_name("settings.broken.json"))
             save_settings(s)
         except OSError as e:
             QMessageBox.warning(self, "Settings not saved", f"Couldn't write the settings file: {e.strerror or e}. "
@@ -620,7 +629,7 @@ class SettingsPage(QWidget):
     def _test_obs(self) -> None:
         """Tries what's in the boxes now, saved or not."""
         from .recorder import OBSRecorder, RecorderError, friendly_obs_error
-        cfg = {**self.collect()["recorder"], "auto_start_replay_buffer": False}
+        cfg = {**self._with_changes(copy.deepcopy(self.win.s))["recorder"], "auto_start_replay_buffer": False}
         self.obs_btn.setText("Testing…")
         self.obs_btn.setEnabled(False)
         self.obs_btn.repaint()
@@ -659,12 +668,12 @@ class SettingsPage(QWidget):
 def file_state() -> str:
     """The settings file: "" fine or not there yet, "locked" can't be read now, "broken" isn't settings any more."""
     try:
-        json.loads(S.SETTINGS_PATH.read_text(encoding="utf-8"))
+        S.read_json(S.SETTINGS_PATH)
     except FileNotFoundError:
         return ""
     except OSError:
         return "locked"
-    except ValueError:
+    except S.Damaged:
         return "broken"
     return ""
 
