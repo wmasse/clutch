@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from clipper import common, gui, library, settings as S, stats, store, winutil  # noqa: E402
+from clipper import common, gui, library, review_page, settings as S, settings_page, stats, store, winutil  # noqa: E402
 from clipper.recorder import read_sidecar, write_sidecar  # noqa: E402
 
 
@@ -74,7 +74,7 @@ def win(tmp_path, monkeypatch):
     gui.T.Fonts.init()
     monkeypatch.setattr(store, "THUMBS", tmp_path / "thumbs")
     monkeypatch.setattr(stats, "STATS_PATH", tmp_path / "stats.json", raising=False)
-    for m in (library, gui):
+    for m in (library, gui, review_page):
         monkeypatch.setattr(m, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(winutil, "foreground_process_name", lambda: "")
     monkeypatch.setattr(gui.QMessageBox, "warning", lambda *a: pytest.fail(str(a[2:])))
@@ -87,8 +87,8 @@ def win(tmp_path, monkeypatch):
     (tmp_path / "Review").mkdir()
     for n in "ab":
         (tmp_path / "Review" / f"{n}.mp4").write_bytes(b"x")
-    monkeypatch.setattr(gui.Player, "load", lambda self, *a, trim=None, **k: self._fake(trim), raising=False)
-    monkeypatch.setattr(gui.Player, "_fake", lambda self, trim: (
+    monkeypatch.setattr(review_page.Player, "load", lambda self, *a, trim=None, **k: self._fake(trim), raising=False)
+    monkeypatch.setattr(review_page.Player, "_fake", lambda self, trim: (
         self.slider.setRange(0, 30000), self.slider.set_trim(*([int(x * 1000) for x in trim] if trim else (None, None)))),
         raising=False)
     w = gui.MainWindow()
@@ -124,7 +124,7 @@ def test_new_clip_during_a_trim_does_not_change_the_name(win, tmp_path, monkeypa
         t = tmp_path / "short.mp4"
         t.write_bytes(b"short")
         return t
-    monkeypatch.setattr(gui, "run_with_progress", slow)
+    monkeypatch.setattr(review_page, "run_with_progress", slow)
     r.rename.setText("My best play")
     r.hero.setCurrentText("Ana")
     r.player.slider.set_trim(5000, 9000)
@@ -164,7 +164,7 @@ def test_bad_folder_is_refused_and_never_fatal(win, monkeypatch, tmp_path):
     blocked.write_text("x")
     said, saved = [], []
     monkeypatch.setattr(gui.QMessageBox, "warning", lambda *a: said.append(a[2]))
-    monkeypatch.setattr(gui, "save_settings", saved.append)
+    monkeypatch.setattr(settings_page, "save_settings", saved.append)
     win.settings_page.widgets[("recorder", "save_dir")][1].setText(str(blocked / "in"))
     win.settings_page.save()
     assert said and not saved
@@ -193,3 +193,28 @@ def test_playback_starts_at_the_action():
     pl.trim_to_action()
     assert pl.trim_seconds() == (16.0, 26.5) and at[-1] == 16000
     pl.release()
+
+
+def test_undo_brings_back_the_last_deleted_clip(win):
+    r = win.review
+    before = [c.path for c in r.items]
+    r.discard()
+    r.discard()
+    assert not r.items and win.stats.total("deleted") == 2
+    assert {win.undo_delete(), win.undo_delete()} == set(before) and win.undo_delete() is None
+    assert len(r.items) == 2 and win.stats.total("deleted") == 0
+
+
+def test_saving_settings_keeps_every_key(win, monkeypatch):
+    """The page shows some settings. The rest of the file must come through a save untouched."""
+    saved = []
+    raw = copy.deepcopy(win.s)
+    raw["general"]["from_a_newer_version"] = {"x": [1, 2]}
+    raw["recorder"]["obs_password"] = "not-a-real-one"
+    monkeypatch.setattr(win, "raw_settings", lambda: copy.deepcopy(raw))
+    monkeypatch.setattr(settings_page, "save_settings", saved.append)
+    monkeypatch.setattr(win, "apply_settings", lambda: None)
+    win.s = copy.deepcopy(raw)
+    win.settings_page.load()
+    win.settings_page.save()
+    assert saved == [raw]

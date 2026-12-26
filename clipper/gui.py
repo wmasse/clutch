@@ -4,538 +4,32 @@ from __future__ import annotations
 import copy
 import ctypes
 import os
-import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QProcess, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-                               QPushButton, QScrollArea, QSpinBox, QStackedWidget, QSystemTrayIcon, QVBoxLayout,
-                               QWidget)
+from PySide6.QtCore import QEvent, QObject, QProcess, Qt, QTimer, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow,
+                               QMenu, QMessageBox, QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from . import theme as T
 from . import common
-from .common import bin_clip, page_header as _page_header, retry as _retry, run_with_progress
+from .common import bin_clip, retry as _retry
 from .engine import LiveRunner
 from .library import LibraryPage
 from .montage_page import MontagePage
+from .review_page import ReviewPage
 from .settings import APP_DIR, DATA_DIR, FROZEN, load_settings, save_settings
+from .settings_page import SettingsPage
 from .store import ClipItem, ClipStore
-from .widgets import ClipCard, Player, ThumbHub, TrimRow, UploadDialog, fill_hero_combo, hero_color, lbl
+from .widgets import ThumbHub, hero_color, lbl
 
 
 class Bridge(QObject):
     """Thread-safe hop from capture/keyboard threads onto the UI thread."""
     event = Signal(str, object)
-
-
-# =============================================================================== Review
-class _Queue(QListWidget):
-    """Review queue: prefers 370px, but gives way (to 300) before the player's buttons do."""
-
-    def sizeHint(self) -> QSize:
-        return QSize(370, 400)
-
-
-class ReviewPage(QWidget):
-    def __init__(self, win: "MainWindow"):
-        super().__init__()
-        self.win = win
-        self.setObjectName("page")
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(28, 24, 28, 24)
-        outer.setSpacing(16)
-        outer.addLayout(_page_header("REVIEW", "Keep the bangers. Bin the rest."))
-        root = QHBoxLayout()
-        root.setSpacing(24)
-        outer.addLayout(root, 1)
-
-        self.list = _Queue()  # 370 wide when there's room, down to 300 in a small window
-        self.list.setMinimumWidth(300)
-        self.list.setMaximumWidth(370)
-        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.list.currentRowChanged.connect(self._select)
-        root.addWidget(self.list)
-
-        self.stack = QStackedWidget()
-        root.addWidget(self.stack, 1)
-
-        empty = QWidget()
-        ev = QVBoxLayout(empty)
-        ev.addStretch()
-        big = lbl("ALL CAUGHT UP", font=T.Fonts.disp(44))
-        big.setAlignment(Qt.AlignCenter)
-        ev.addWidget(big)
-        sub = lbl("New clips land here the moment they're captured. Go frag.", "muted")
-        sub.setAlignment(Qt.AlignCenter)
-        ev.addWidget(sub)
-        ev.addStretch()
-        self.stack.addWidget(empty)
-
-        content = QWidget()
-        cv = QVBoxLayout(content)
-        cv.setContentsMargins(0, 0, 0, 0)
-        cv.setSpacing(12)
-        top = QHBoxLayout()
-        self.title = lbl("", font=T.Fonts.disp(36))
-        top.addWidget(self.title)
-        top.addStretch()
-        self.chip = T.HeroChip("", T.MUTED)
-        top.addWidget(self.chip)
-        cv.addLayout(top)
-        self.meta = lbl("", "muted")
-        self.meta.setWordWrap(True)  # wraps in a narrow window instead of forcing it wider
-        cv.addWidget(self.meta)
-        self.player = Player()
-        cv.addWidget(self.player, 1)
-
-        cv.addLayout(TrimRow(self.player, self.export))
-        self.player.slider.trimChanged.connect(self._trim_changed)
-
-        edit = QHBoxLayout()
-        edit.addWidget(lbl("HERO", "h2"))
-        self.hero = QComboBox()
-        self.hero.setMinimumWidth(180)
-        self.hero.setMaxVisibleItems(18)
-        edit.addWidget(self.hero)
-        edit.addSpacing(12)
-        edit.addWidget(lbl("NAME", "h2"))
-        self.rename = QLineEdit()
-        self.rename.setPlaceholderText("Optional, e.g. 'Nano blade 5k on Lijiang'")
-        edit.addWidget(self.rename, 1)
-        cv.addLayout(edit)
-
-        actions = QHBoxLayout()
-        actions.setSpacing(14)
-        self.del_btn = T.SlantButton("Delete", T.DANGER, filled=False, hint="X  ·  Del")
-        self.up_btn = T.SlantButton("Keep + Upload", T.ACCENT_2, filled=False, hint="U")
-        self.keep_btn = T.SlantButton("Keep", T.ACCENT, hint="K  ·  Enter")
-        for b in (self.del_btn, self.up_btn, self.keep_btn):
-            b.setMinimumHeight(58)
-            actions.addWidget(b, 1)
-        self.del_btn.clicked.connect(self.discard)
-        self.up_btn.clicked.connect(lambda: self.keep(upload=True))
-        self.keep_btn.clicked.connect(self.keep)
-        cv.addLayout(actions)
-        self.stack.addWidget(content)
-
-        # QLineEdit claims plain letters/Delete while typing, so these never fire mid-rename.
-        for keys, fn in ((("K", "Return", "Enter"), self.keep), (("X", "Delete"), self.discard),
-                         (("U",), lambda: self.keep(upload=True)), (("Space",), self.player.toggle),
-                         (("Left",), lambda: self.player.seek(-2000)), (("Right",), lambda: self.player.seek(2000)),
-                         (("I",), self.player.mark_in), (("O",), self.player.mark_out),
-                         (("Escape",), self.player.clear_trim), (("E",), self.export),
-                         (("Period",), lambda: self.player.jump_marker(1)),
-                         (("Comma",), lambda: self.player.jump_marker(-1))):
-            for k in keys:
-                QShortcut(QKeySequence(k), self, activated=fn, context=Qt.WidgetWithChildrenShortcut,
-                          autoRepeat=fn not in (self.keep, self.discard))  # holding X mustn't bin them all
-        QShortcut(QKeySequence("Down"), self, activated=lambda: self._step(1), context=Qt.WidgetWithChildrenShortcut)
-        QShortcut(QKeySequence("Up"), self, activated=lambda: self._step(-1), context=Qt.WidgetWithChildrenShortcut)
-
-        self.items: list[ClipItem] = []
-        self._loaded = None
-        self._draft = None  # (clip, trim) while the player is closed because you went into the game
-        self._busy = False  # trimming/moving: don't let anything reopen (and lock) the file
-
-    def _step(self, d: int) -> None:
-        if self.items:
-            self.list.setCurrentRow(max(0, min(len(self.items) - 1, self.list.currentRow() + d)))
-
-    def refresh(self, keep_row: int | None = None) -> None:
-        cur = self.current()
-        cur_path = cur.path if cur else None
-        self.items = self.win.store.review_clips()
-        self.list.blockSignals(True)
-        self.list.clear()
-        row_to_select = 0
-        for i, it in enumerate(self.items):
-            card = ClipCard(it, self.win.s)
-            li = QListWidgetItem()
-            li.setSizeHint(card.sizeHint())
-            self.list.addItem(li)
-            self.list.setItemWidget(li, card)
-            self.win.thumbs.request(it.path, card.set_thumb)
-            if it.path == cur_path:
-                row_to_select = i
-        self.list.blockSignals(False)
-        if keep_row is not None:
-            row_to_select = min(keep_row, len(self.items) - 1)
-        self.win.set_review_count(len(self.items))
-        if cur_path and keep_row is None and self.items and self.items[row_to_select].path == cur_path:
-            # still on the same clip: leave the name, hero and trim you're working on alone
-            self.list.blockSignals(True)
-            self.list.setCurrentRow(row_to_select)
-            self.list.blockSignals(False)
-            it = self.items[row_to_select]
-            if it.hero != cur.hero:  # found out who you were playing meanwhile
-                self.chip.set(it.hero, hero_color(it.hero, self.win.s))
-                if self.hero.currentText() == cur.hero:
-                    self.hero.setCurrentText(it.hero)
-            self.load_current()
-            return
-        if not self.items:
-            self.unload()
-            self.list.hide()  # empty state uses the full width so it sits centred
-            self.stack.setCurrentIndex(0)
-            return
-        self.list.show()
-        self.stack.setCurrentIndex(1)
-        if self.list.currentRow() != row_to_select:
-            self.list.setCurrentRow(row_to_select)
-        else:
-            self._select(row_to_select)
-
-    def current(self) -> ClipItem | None:
-        r = self.list.currentRow()
-        return self.items[r] if 0 <= r < len(self.items) else None
-
-    def _select(self, row: int) -> None:
-        it = self.current()
-        if not it:
-            return
-        self.title.setText(it.title)
-        self.chip.set(it.hero, hero_color(it.hero, self.win.s))
-        m = it.meta
-        parts = []
-        if m.get("kills"):
-            parts.append(f"{m['kills']} kills in {m.get('combo_seconds', 0):.1f}s")
-        if m.get("headshots"):
-            parts.append(f"{m['headshots']} lethal headshot{'s' if m['headshots'] != 1 else ''}")
-        parts.append(it.when.strftime("%a %b %d, %H:%M"))
-        if m.get("markers"):
-            parts.append("◆ press , and . to jump between kills")
-        self.meta.setText("   ·   ".join(parts))
-        fill_hero_combo(self.hero, self.win.s)
-        self.hero.setCurrentText(it.hero)
-        self.rename.clear()
-        self._loaded = self._draft = None
-        self.load_current()
-        self._trim_changed()
-        self.list.setFocus()
-
-    def showEvent(self, e) -> None:
-        super().showEvent(e)
-        self.load_current()
-
-    def hideEvent(self, e) -> None:
-        super().hideEvent(e)
-        self.player.player.pause()  # no sound from a page you can't see
-
-    def load_current(self) -> None:
-        """Load the selected clip into the player, unless you're in game (saves memory) or the
-        window is hidden. Called again when you come back to CLUTCH, so it never stays black."""
-        it = self.current()
-        if self._busy or not it or self.win.gaming or not self.isVisible() or self._loaded == it.path:
-            return
-        self._loaded = it.path
-        draft, self._draft = self._draft, None
-        self.player.start_at_action = self.win.s["general"].get("start_at_action", True)
-        self.player.load(it.path, autoplay=self.win.isActiveWindow(), markers=it.meta.get("markers"),
-                         sounds=it.meta.get("audio_tracks"),
-                         trim=draft[1] if draft and draft[0] == it.path else None)
-
-    def unload(self) -> None:
-        if self._loaded and self.player.slider.has_trim():  # put back when the clip is shown again
-            self._draft = (self._loaded, self.player.trim_seconds())
-        self.player.release()
-        self._loaded = None
-
-    def _trim_changed(self) -> None:
-        self.keep_btn.hint = "K  ·  trimmed" if self.player.slider.has_trim() else "K  ·  Enter"
-        self.keep_btn.updateGeometry()
-        self.keep_btn.update()
-
-    def export(self) -> None:
-        from .widgets import ExportDialog
-        it = self.current()
-        if it:
-            ExportDialog(it, self.win.s, self.player.trim_seconds(), self.win).exec()
-
-    def keep(self, upload: bool = False) -> None:
-        if self._busy:
-            return
-        self._busy = True
-        try:
-            dst = self._keep()
-        finally:
-            self._busy = False
-        self.load_current()
-        if dst and upload:
-            from .recorder import read_sidecar
-            UploadDialog(ClipItem(dst, read_sidecar(dst)), self.win.s, self.win).exec()
-
-    def _keep(self) -> Path | None:
-        it = self.current()
-        if not it:
-            return None
-        row = self.list.currentRow()
-        a, b = self.player.trim_seconds()
-        duration = self.player.player.duration() / 1000
-        hero, name = self.hero.currentText(), self.rename.text()  # now: new clips may arrive while it trims
-        trimmed = None
-        self.unload()
-        if b is not None or a > 0:
-            from . import editing as E
-            tmp_dir = DATA_DIR / "tmp"
-            tmp_dir.mkdir(parents=True, exist_ok=True)
-            tmp = tmp_dir / f"{it.path.stem}.mp4"
-            try:
-                trimmed = run_with_progress(self, "Trimming…", lambda cb: E.export_trim(it.path, tmp, a, b, cb,
-                                                                                            all_tracks=True))
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, "Couldn't trim clip", f"{e}\n\nThe clip is still in Review, untouched.")
-                return None
-        try:
-            dst = _retry(lambda: self.win.store.keep(it, hero, name))
-            self.win.stats.add("kept")
-            if trimmed:
-                dst = self.win.store.swap_in_trim(dst, trimmed, duration, a, b if b is not None else duration)
-        except OSError as e:
-            QMessageBox.warning(self, "Couldn't keep clip", str(e))
-            return None
-        self.win.toast.pop("Saved", f"{hero}  ·  {dst.name}", T.GOOD, 1800)
-        self.refresh(keep_row=row)
-        self.win.library.dirty = True
-        return dst
-
-    def discard(self) -> None:
-        it = self.current()
-        if self._busy or not it:  # X again while this clip is still being deleted
-            return
-        row = self.list.currentRow()
-        self._busy = True
-        try:
-            self.unload()
-            if bin_clip(self.win.store, it):
-                self.win.stats.add("deleted")
-        except OSError as e:
-            QMessageBox.warning(self, "Couldn't delete clip", str(e))
-            return
-        finally:
-            self._busy = False
-        self.refresh(keep_row=row)
-
-
-# =============================================================================== Settings
-FIELDS = [
-    ("COMBO RULES", [
-        ("combo", "min_kills", "Kills needed", "int", (1, 6)),
-        ("combo", "window_seconds", "…within seconds", "float", (1, 30)),
-        ("combo", "count_assists", "Assists count too (2 kills must be yours)", "bool", None),
-        ("combo", "min_headshots", "Lethal headshots required", "int", (0, 6)),
-        ("combo", "min_score", "Or score at least (0 = off)", "float", (0, 20)),
-        ("combo", "headshot_bonus", "Points per lethal headshot", "float", (0, 5)),
-        ("combo", "post_roll_seconds", "Keep recording after last kill (s)", "float", (0, 15)),
-        ("combo", "max_combo_seconds", "Max combo length (s)", "float", (5, 120)),
-    ]),
-    ("EXTRA CLIPS BY HERO", [
-        ("profiles", "env", "Environmental kills, any hero", "bool", None),
-        ("profiles", "sniper", "Widowmaker, Hanzo, Ashe: 2 kills, 1 headshot", "bool", None),
-        ("profiles", "precision", "Cassidy, Kiriko, Sojourn…: 2 headshots", "bool", None),
-        ("profiles", "burst", "Genji, Tracer, Echo…: 2 fast kills", "bool", None),
-        ("profiles", "support", "Ana, Mercy, Lúcio…: 2 kills", "bool", None),
-        ("profiles", "teamfight", "Tanks, Reaper, Pharah…: 3 kills in 12 s", "bool", None),
-    ]),
-    ("DETECTION", [
-        ("detection", "kill_min_saturation", "Kill banner color strictness", "int", (40, 230)),
-        ("detection", "headshot_threshold", "Headshot icon threshold", "float", (0.3, 0.99)),
-        ("general", "fps", "Checks per second", "int", (5, 30)),
-        ("detection", "confirm_frames", "Frames to confirm", "int", (1, 5)),
-        ("general", "only_when_overwatch_focused", "Only while Overwatch is focused", "bool", None),
-        ("general", "monitor", "Monitor (1 = primary)", "int", (1, 6)),
-    ]),
-    ("RECORDING", [
-        ("recorder", "backend", "Recorder", "choice", ["obs", "hotkey", "none"]),
-        ("recorder", "obs_host", "OBS host", "str", None),
-        ("recorder", "obs_port", "OBS WebSocket port", "int", (1, 65535)),
-        ("recorder", "obs_password", "OBS WebSocket password", "password", None),
-        ("recorder", "launch_obs", "Open OBS in the tray when CLUTCH starts", "bool", None),
-        ("recorder", "auto_start_replay_buffer", "Start OBS replay buffer automatically", "bool", None),
-        ("recorder", "hd_video", "Record in 1080p60", "bool", None),
-        ("recorder", "split_audio", "Separate sound tracks", "bool", None),
-        ("recorder", "replay_buffer_seconds", "OBS replay buffer length (s)", "int", (5, 300)),
-        ("recorder", "hotkey", "Hotkey backend: key to press", "str", None),
-        ("recorder", "import_dir", "Hotkey backend: its clip folder", "dir", None),
-        ("recorder", "review_dir", "Review folder", "dir", None),
-        ("recorder", "save_dir", "Save folder (hero subfolders)", "dir", None),
-        ("recorder", "export_dir", "Exports folder (Discord, Shorts, trims)", "dir", None),
-        ("recorder", "filename", "File name pattern", "str", None),
-    ]),
-    ("APP", [
-        ("general", "manual_clip_hotkey", "Clip now", "str", None),
-        ("general", "record_hotkey", "Start/stop recording", "str", None),
-        ("general", "keep_last_hotkey", "Keep newest clip", "str", None),
-        ("general", "delete_last_hotkey", "Bin newest clip", "str", None),
-        ("general", "toggle_hotkey", "Pause/resume", "str", None),
-        ("general", "sound_on_clip", "Sound when a clip is saved", "bool", None),
-        ("general", "toast_on_clip", "Pop-up when a clip is saved", "bool", None),
-        ("general", "start_watching_on_launch", "Start watching on launch", "bool", None),
-        ("general", "minimize_to_tray", "Close button minimizes to tray", "bool", None),
-        ("general", "start_with_windows", "Start with Windows (hidden in the tray)", "bool", None),
-        ("general", "review_cleanup_days", "Bin unreviewed clips after (days, 0 = never)", "int", (0, 365)),
-    ]),
-]
-
-
-class SettingsPage(QWidget):
-    def __init__(self, win: "MainWindow"):
-        super().__init__()
-        self.win = win
-        self.setObjectName("page")
-        v = QVBoxLayout(self)
-        v.setContentsMargins(28, 24, 28, 24)
-        head = QHBoxLayout()
-        head.addLayout(_page_header("SETTINGS", "Tune what counts as clip-worthy."))
-        head.addStretch()
-        cal = T.SlantButton("Setup & test", T.ACCENT_2, filled=False, hint="guided, ~2 minutes")
-        cal.setMinimumWidth(220)
-        cal.clicked.connect(self.win.open_setup)
-        save = T.SlantButton("Save", T.ACCENT)
-        save.clicked.connect(self.save)
-        head.addWidget(cal)
-        head.addWidget(save)
-        v.addLayout(head)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        body = QWidget()
-        body.setObjectName("page")
-        grid = QGridLayout(body)
-        grid.setSpacing(16)
-        self.widgets: dict[tuple[str, str], tuple[str, QWidget]] = {}
-        for i, (title, fields) in enumerate(FIELDS):
-            box = QGroupBox(title)
-            form = QFormLayout(box)
-            form.setSpacing(10)
-            form.setLabelAlignment(Qt.AlignRight)
-            form.setRowWrapPolicy(QFormLayout.WrapLongRows)  # narrow window: field goes under its label
-            for sec, key, label, kind, extra in fields:
-                row_w, w = self._make(kind, extra)
-                self.widgets[(sec, key)] = (kind, w)
-                form.addRow(label, row_w)
-            if title == "DETECTION":
-                self.live = lbl("Live match scores appear here while you play.", "muted")
-                self.live.setWordWrap(True)
-                form.addRow("", self.live)
-            if title == "RECORDING":
-                test = QPushButton("Test OBS connection")
-                test.setObjectName("ghost")
-                test.clicked.connect(self._test_obs)
-                form.addRow("", test)
-            grid.addWidget(box, i // 2, i % 2, Qt.AlignTop)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
-        for _, w in self.widgets.values():
-            if not isinstance(w, QCheckBox):
-                w.setMinimumWidth(110)
-        scroll.setWidget(body)
-        self.scroll, self.body = scroll, body
-        v.addWidget(scroll, 1)
-
-    def showEvent(self, e) -> None:
-        super().showEvent(e)
-        self.scroll.setMinimumWidth(self.body.minimumSizeHint().width() + 16)  # both columns always fit
-
-    def _make(self, kind: str, extra) -> tuple[QWidget, QWidget]:
-        """Returns (widget to put in the form, widget holding the value)."""
-        if kind == "bool":
-            w = QCheckBox()
-            return w, w
-        if kind == "int":
-            w = QSpinBox()
-            w.setRange(*extra)
-            return w, w
-        if kind == "float":
-            w = QDoubleSpinBox()
-            w.setRange(*extra)
-            w.setSingleStep(0.05 if extra[1] <= 1 else 0.5)
-            w.setDecimals(2)
-            return w, w
-        if kind == "choice":
-            w = QComboBox()
-            w.addItems(extra)
-            return w, w
-        if kind == "dir":
-            holder = QWidget()
-            h = QHBoxLayout(holder)
-            h.setContentsMargins(0, 0, 0, 0)
-            w = QLineEdit()
-            b = QPushButton("…")
-            b.setObjectName("ghost")
-            b.setFixedWidth(42)
-            b.clicked.connect(lambda: (d := QFileDialog.getExistingDirectory(self, "Choose folder", w.text()))
-                              and w.setText(d))
-            h.addWidget(w, 1)
-            h.addWidget(b)
-            return holder, w
-        w = QLineEdit()
-        if kind == "password":
-            w.setEchoMode(QLineEdit.Password)
-        return w, w
-
-    def load(self) -> None:
-        s = self.win.s
-        for (sec, key), (kind, w) in self.widgets.items():
-            val = s[sec][key]
-            if kind == "bool":
-                w.setChecked(bool(val))
-            elif kind in ("int", "float"):
-                w.setValue(val)
-            elif kind == "choice":
-                w.setCurrentText(str(val))
-            else:
-                w.setText(str(val))
-
-    def collect(self) -> dict:
-        s = self.win.raw_settings()
-        for (sec, key), (kind, w) in self.widgets.items():
-            if kind == "bool":
-                s[sec][key] = w.isChecked()
-            elif kind in ("int", "float"):
-                s[sec][key] = w.value()
-            elif kind == "choice":
-                s[sec][key] = w.currentText()
-            else:
-                s[sec][key] = w.text()
-        return s
-
-    def save(self) -> None:
-        s = self.collect()
-        from .store import folder_problem
-        why = next((w for k in ("review_dir", "save_dir") if (w := folder_problem(Path(s["recorder"][k])))), "")
-        if why:
-            QMessageBox.warning(self, "Settings not saved", why)
-            return
-        save_settings(s)
-        self.win.apply_settings()
-        self.win.toast.pop("Settings saved", "Clipper restarted with the new rules.", T.GOOD, 1800)
-
-    def _test_obs(self) -> None:
-        from .recorder import OBSRecorder, RecorderError
-        cfg = self.collect()["recorder"]
-        cfg["auto_start_replay_buffer"] = False
-        try:
-            r = OBSRecorder(cfg)
-            on = r.cl.get_replay_buffer_status().output_active
-            r.close()
-            QMessageBox.information(self, "OBS", f"Connected. Replay buffer is {'running' if on else 'stopped'}.")
-        except (RecorderError, Exception) as e:  # noqa: BLE001
-            from .recorder import friendly_obs_error
-            QMessageBox.warning(self, "OBS", friendly_obs_error(e) if not isinstance(e, RecorderError) else str(e))
-
-    def show_scores(self, d: dict) -> None:
-        det = self.win.s["detection"]
-        kb = d.get("kill_banner", 0)
-        parts = ["Kill banner visible right now" if kb > 0 else "No kill banner on screen"]
-        if "headshot" in d:
-            parts.append(f"headshot {d['headshot']:.2f} (needs {det['headshot_threshold']:.2f})")
-        self.live.setText("   ·   ".join(parts))
 
 
 # =============================================================================== Main window
@@ -556,6 +50,7 @@ class MainWindow(QMainWindow):
         self.runner: LiveRunner | None = None
         self.gaming = False
         self._quitting = False
+        self._binned: list[ClipItem] = []  # what you deleted since CLUTCH started, for undo
         self._session = {"kills": 0, "headshots": 0, "clips": 0}
 
         self.setWindowTitle("CLUTCH · Overwatch Auto-Clipper")
@@ -776,10 +271,15 @@ class MainWindow(QMainWindow):
             self.show_banner(f"Couldn't change Start with Windows: {e}")
 
     def cleanup_review(self) -> None:
-        """Send long-forgotten review clips to the Recycle Bin (only if you turned this on)."""
+        """Old deleted clips move on to the Recycle Bin, and long-forgotten review clips get deleted (only if
+        you turned that on)."""
         from .store import old_review_clips
         if self.gaming:
             return
+        try:
+            self.store.purge_binned(float(self.s["general"].get("bin_days", 7)))
+        except OSError:
+            pass
         cur = self.review.current()
         n = 0
         for it in old_review_clips(self.store, int(self.s["general"].get("review_cleanup_days", 0))):
@@ -792,7 +292,7 @@ class MainWindow(QMainWindow):
                 pass
         if n:
             self.review.refresh()
-            self.toast.pop("Tidied up", f"{n} old unreviewed clip{'s' if n != 1 else ''} moved to the Recycle Bin",
+            self.toast.pop("Tidied up", f"{n} old unreviewed clip{'s' if n != 1 else ''} moved to Recently deleted",
                            T.MUTED, 3500)
 
     def runner_reload_heroes(self) -> None:
@@ -909,18 +409,45 @@ class MainWindow(QMainWindow):
             self.review.unload()
         self.review._busy = True
         try:
-            if bin_clip(self.store, it):
-                self.stats.add("deleted")
+            self.note_binned(bin_clip(self.store, it))
         except OSError as e:
             self.toast.pop("Couldn't delete clip", str(e), T.DANGER)
             return
         finally:
             self.review._busy = False
-        self.toast.pop("Binned", f"{it.title}  ·  moved to Recycle Bin", T.DANGER, 2000)
+        self.toast.pop("Binned", f"{it.title}  ·  get it back in Library > Recently deleted", T.DANGER, 2000)
         if not self.gaming:
             self.review.refresh()
         else:
             self.set_review_count(len(items) - 1)
+
+    def note_binned(self, item: ClipItem | None) -> None:
+        """Call with what bin_clip returned."""
+        if item:
+            self.stats.add("deleted")
+            self._binned.append(item)
+
+    def undo_delete(self) -> Path | None:
+        """Bring back the clip you deleted last. Returns where it is now, or None if there's nothing to undo."""
+        while self._binned:
+            item = self._binned.pop()
+            if item.path.exists():
+                return self.restore_clip(item)
+        return None
+
+    def restore_clip(self, item: ClipItem) -> Path | None:
+        """Bring back any recently deleted clip."""
+        try:
+            path = _retry(lambda: self.store.restore(item))
+        except OSError as e:
+            QMessageBox.warning(self, "Couldn't restore clip", str(e))
+            return None
+        if (item.meta.get("binned") or {}).get("reason") == "deleted":
+            self.stats.add("deleted", n=-1)
+        self.library.dirty = True
+        self.review.refresh()
+        self.toast.pop("Restored", path.stem, T.GOOD, 1800)
+        return path
 
     def toggle_record(self) -> None:
         if self.runner:

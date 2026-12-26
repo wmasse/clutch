@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import send2trash  # noqa: E402
 
-from clipper import gui, store  # noqa: E402
+from clipper import common, review_page, store  # noqa: E402
 
 
 @pytest.fixture
@@ -23,8 +23,8 @@ def st(tmp_path, monkeypatch):
 
 def test_already_gone_is_not_an_error(st):
     it = st.review_clips()[0]
-    assert gui.bin_clip(st, it).path.exists()
-    assert gui.bin_clip(st, it) is None
+    assert common.bin_clip(st, it).path.exists()
+    assert common.bin_clip(st, it) is None
 
 
 def test_vanishing_mid_delete_is_not_an_error(st, monkeypatch):
@@ -42,11 +42,11 @@ def test_x_pressed_again_while_the_file_is_locked(st, monkeypatch):
     class Page:
         _busy = False
         items = st.review_clips()
-        discard = gui.ReviewPage.discard
+        discard = review_page.ReviewPage.discard
 
         class win:
             store = st
-            stats = type("S", (), {"add": staticmethod(lambda k: calls.append(k))})
+            note_binned = staticmethod(lambda it: calls.append("deleted") if it else None)
         list = type("L", (), {"currentRow": staticmethod(lambda: 0)})
         unload = staticmethod(lambda: None)
 
@@ -66,8 +66,8 @@ def test_x_pressed_again_while_the_file_is_locked(st, monkeypatch):
             raise PermissionError(src)
         move(src, dst)
     monkeypatch.setattr(store, "move_file", locked_once)
-    monkeypatch.setattr(gui.QApplication, "processEvents", lambda *a: page.discard())  # X again
-    monkeypatch.setattr(gui.QMessageBox, "warning", lambda *a: errors.append(a))
+    monkeypatch.setattr(common.QApplication, "processEvents", lambda *a: page.discard())  # X again
+    monkeypatch.setattr(review_page.QMessageBox, "warning", lambda *a: errors.append(a))
     page.discard()
     assert calls == ["deleted"] and not errors and len(st.review_clips()) == 2
 
