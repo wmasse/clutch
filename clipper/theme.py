@@ -6,19 +6,36 @@ accent; condensed italic type and slanted (parallelogram) shapes for an esports-
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QFontMetrics, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSizePolicy, QWidget
 
-BG = "#0B0E14"
-PANEL = "#121722"
-RAISED = "#1A2130"
-LINE = "#252E40"
+# ---- colour. Contrast on BG / PANEL / RAISED is in the comments; text needs 4.5, control edges 3.
+BG = "#0B0E14"            # page
+PANEL = "#121722"         # sidebar, cards
+RAISED = "#1A2130"        # controls, the selected row
+HOVER = "#232C3F"         # under the mouse
+LINE = "#252E40"          # dividers and card edges: decoration only
+CONTROL = "#66738C"       # edge of buttons, fields and checkboxes: 4.0 / 3.8 / 3.4
 TEXT = "#E9EDF4"
-MUTED = "#8691A6"
-ACCENT = "#FF9A1F"      # hot orange
-ACCENT_2 = "#33C6FF"    # cool cyan for secondary info
-DANGER = "#FF4D5E"
+TEXT_2 = "#A9B3C6"        # secondary text, and any quiet text on HOVER
+MUTED = "#8691A6"         # captions and placeholders; not on HOVER
+DISABLED = "#7C879C"      # disabled text, on BG or PANEL
+ACCENT = "#FF9A1F"        # hot orange: the main action, the current page, selection
+ACCENT_HOVER = "#FFB04D"
+ACCENT_DOWN = "#E8860F"
+ACCENT_2 = "#33C6FF"      # cool cyan: keyboard focus, playback position, information
+DANGER = "#FF6472"
 GOOD = "#3DDC97"
+WARN = "#FFCF5C"          # needs attention, but isn't broken
+SCRIM = (11, 14, 20, 204)  # behind words on a picture: QColor(*SCRIM)
+# Words on ACCENT, DANGER, GOOD, ACCENT_2 and WARN are always BG.
+
+# ---- space, size, radius (pixels)
+S1, S2, S3, S4, S5, S6, S7, S8 = 4, 8, 12, 16, 24, 32, 40, 48
+MARGIN, MARGIN_COMPACT = S5, S4       # around a page
+H_CONTROL, H_SMALL, H_MAIN, H_ROW = 36, 28, 48, 44
+R_CONTROL, R_THUMB, R_CARD = 6, 8, 10
+SLANT, SLANT_CHIP = 14, 7
 
 
 def pick_font(*families: str) -> str:
@@ -30,21 +47,58 @@ def pick_font(*families: str) -> str:
 
 
 class Fonts:
+    """Bahnschrift ships with Windows 10 and 11; its semi-condensed cut reads like a game HUD.
+    Text that isn't a title, a figure, a clip name or a main button is plain Segoe UI."""
     display = "Segoe UI"
     body = "Segoe UI"
+    _cut: QFont | None = None  # the display face, any size
+
+    ROLES = {  # name: (display face?, pixels, weight)
+        "hero_num": (True, 40, QFont.Bold), "stat": (True, 32, QFont.Bold), "title": (True, 28, QFont.Bold),
+        "play": (True, 18, QFont.Bold), "button": (True, 18, QFont.Bold), "nav": (True, 16, QFont.Bold),
+        "chip": (True, 13, QFont.Bold), "section": (False, 15, QFont.DemiBold), "body": (False, 13, QFont.Normal),
+        "strong": (False, 13, QFont.DemiBold), "caption": (False, 12, QFont.Normal),
+    }
 
     @classmethod
     def init(cls) -> None:
-        # Bahnschrift ships with Windows 10/11 and has a condensed cut that reads like a game HUD.
-        cls.display = pick_font("Bahnschrift SemiBold Condensed", "Bahnschrift Condensed", "Bahnschrift", "Segoe UI")
         cls.body = pick_font("Segoe UI Variable Text", "Segoe UI")
+        cls._cut = None
+        for family, style in (("Bahnschrift", "Bold SemiCondensed"), ("Bahnschrift", "SemiBold SemiCondensed"),
+                              ("Bahnschrift SemiBold SemiConden", ""), ("Bahnschrift", "Bold"), ("Bahnschrift", "")):
+            if family not in QFontDatabase.families() or (style and style not in QFontDatabase.styles(family)):
+                continue
+            f = QFontDatabase.font(family, style, 10) if style else QFont(family)
+            if QFontInfo(f).family() == family:  # Windows really has it, not a stand-in
+                cls._cut, cls.display = f, family
+                return
+        cls.display = pick_font("Segoe UI Semibold", "Segoe UI")
+
+    @classmethod
+    def _make(cls, px: int, italic: bool, weight) -> QFont:
+        f = QFont(cls._cut) if cls._cut else QFont(cls.display)
+        f.setPixelSize(px)
+        f.setItalic(italic)
+        if not cls._cut or weight != QFont.Bold:
+            f.setWeight(weight)
+        return f
+
+    @classmethod
+    def role(cls, name: str) -> QFont:
+        """The font for a job: hero_num, stat, title, play (clip names), button, nav, chip, section, body, strong,
+        caption. Nothing in the app is smaller than caption."""
+        display, px, weight = cls.ROLES[name]
+        if display:
+            return cls._make(px, True, weight)
+        f = QFont(cls.body)
+        f.setPixelSize(px)
+        f.setWeight(weight)
+        return f
 
     @classmethod
     def disp(cls, size: int, italic: bool = True, weight=QFont.Bold) -> QFont:
-        f = QFont(cls.display, size)
-        f.setItalic(italic)
-        f.setWeight(weight)
-        return f
+        """Display face at a size in points (older code; new code asks for a role)."""
+        return cls._make(round(size * 4 / 3), italic, weight)
 
 
 def stylesheet() -> str:
