@@ -217,8 +217,8 @@ class ReviewPage(QWidget):
         else:
             self.outer.setContentsMargins(T.MARGIN, T.MARGIN, T.MARGIN, T.S3 if low else T.MARGIN)
         self.outer.setSpacing(0 if full else T.S2 if low else T.S4)
-        self.root.setSpacing(0 if full else T.S4 if narrow else T.S5)
-        self.side.setFixedWidth(248 if narrow else 360 if wide else 300)
+        self.root.setSpacing(0 if full else T.S3 if narrow else T.S5)
+        self.side.setFixedWidth(256 if narrow else 360 if wide else 300)
         self.cv.setSpacing(T.S2 if low else T.S3)
 
     def resizeEvent(self, e) -> None:
