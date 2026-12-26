@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
+STREAK_GAP = 5.0  # in recordings the game carried a streak over 4.4 s and dropped it after 5.9 s
+
 LABELS = {1: "Kill", 2: "Double", 3: "Triple", 4: "Quad", 5: "Penta", 6: "TeamWipe"}
 
 
@@ -57,8 +59,24 @@ class ComboTracker:
         self.bonuses: list[Bonus] = []
         self.active: Optional[dict] = None
         self.cooldown_until = float("-inf")
+        # the game's own multi-kill streak: it goes on while eliminations (assists too) keep coming
+        self.streak_start = self.streak_last = float("-inf")
+        self.streak_elims = 0
 
     # ---- events -------------------------------------------------------
+    def add_elim(self, t: float) -> None:
+        """Any elimination you got credit for. Keeps the streak going but isn't a kill by itself."""
+        if t - self.streak_last > self.cfg.get("streak_gap_seconds", STREAK_GAP):
+            self.streak_start, self.streak_elims = t, 0
+        self.streak_last = t
+        self.streak_elims += 1
+
+    def in_streak(self, t: float) -> list[Kill]:
+        """Your kills in the streak that is running at time t."""
+        if t - self.streak_last > self.cfg.get("streak_gap_seconds", STREAK_GAP):
+            return []
+        return [k for k in self.recent if k.t >= self.streak_start - 1.5]
+
     def add_kill(self, t: float) -> Kill:
         k = Kill(t)
         self.recent.append(k)
@@ -103,9 +121,14 @@ class ComboTracker:
         c = self.cfg
         if self.active is None:
             horizon = now - c["window_seconds"]
-            self.recent = [k for k in self.recent if k.t >= horizon]
+            # Overwatch's TRIPLE KILL allows about 5 s between kills, so three can take longer than the window
+            streak = self.in_streak(now)
+            self.recent = [k for k in self.recent if k.t >= horizon or k in streak]
+            recent = [k for k in self.recent if k.t >= horizon]
             self.bonuses = [b for b in self.bonuses if b.t >= horizon]
-            if now >= self.cooldown_until and self._qualifies(self.recent, self.bonuses):
+            if now >= self.cooldown_until and (
+                    self._qualifies(recent, self.bonuses)
+                    or (streak and len(streak) >= c["min_kills"] and self._qualifies(streak, []))):
                 times = [k.t for k in self.recent] + [b.t for b in self.bonuses]
                 self.active = {"start": min(times), "last": max(times),
                                "kills": list(self.recent), "bonuses": list(self.bonuses)}

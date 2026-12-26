@@ -6,6 +6,7 @@ seconds), converts each to grayscale and drops it right after matching. Nothing 
 """
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -16,13 +17,14 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
-from .combo import ClipRequest, ComboTracker
+from .combo import STREAK_GAP, ClipRequest, ComboTracker
 from .detect import HeroDetector, KillBarCounter, KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px
 from .killfeed import KillFeed
 from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration
 
 cv2.setNumThreads(1)  # no big OpenCV thread pool: we only match a few small crops
 
+log = logging.getLogger("clutch.detect")
 Emit = Callable[[str, dict], None]
 
 
@@ -79,6 +81,8 @@ class Engine:
         self._next_hero_check = 0.0
         self._hero_seen: list[tuple[float, str, int]] = []  # (time, hero, points) of recent checks
         self._hero_at = float("-inf")  # when the current hero was last confirmed
+        self._elim_at = float("-inf")
+        self._streak_blows, self._streak_clipped = 0, False
         self.stats = {"kills": 0, "headshots": 0, "clips": 0}
         # Setup wizard: when on, send a preview of each detected kill + a kill-feed snapshot
         self.snapshots = False
@@ -121,7 +125,7 @@ class Engine:
     def process(self, crops: dict[str, np.ndarray], screen_w: int, screen_h: int, t: float
                 ) -> Optional[ClipRequest]:
         elim = crops["elim"]
-        new_kills = self.kills.update(self.bars.count(elim, screen_w, screen_h), t)
+        new_kills = elims = self.kills.update(self.bars.count(elim, screen_w, screen_h), t)
         was_combo = self.combo.in_combo
         feed = crops.get("killfeed")
         gray = cv2.cvtColor(feed, cv2.COLOR_BGR2GRAY) if feed is not None and (self.hs or self.feed.ready) else None
@@ -133,8 +137,14 @@ class Engine:
                 self._name_warned = True
                 self.emit("warn", {"msg": "CLUTCH hasn't seen your name in the kill feed yet, so no kills are "
                                           "counted. Did you change your Overwatch name?"})
+        self._note_streak(t)
+        for _ in range(max(elims, new_kills if not elims and t - self._elim_at > self.feed.PAIR else 0)):
+            self.combo.add_elim(t)
+            self._elim_at = t
         for i in range(new_kills):
             kill = self.combo.add_kill(t)
+            self._streak_blows += 1
+            log.info("final blow (%s)%s", self.hero, "" if elims else ", from the kill feed line")
             if blows:
                 blows[i].kill = kill
             self.stats["kills"] += 1
@@ -187,11 +197,26 @@ class Engine:
                 self.emit("hero", {"hero": "Unknown", "auto": True})
 
         req = self.combo.tick(t)
+        if req:
+            self._streak_clipped = True
+            log.info("clip: %s, %d kills, %d headshots", req.label, req.kills, req.headshots)
         if self.combo.in_combo and not was_combo:
+            self._streak_clipped = True
             self.emit("combo", {"kills": len(self.combo.active["kills"])})
         if req:
             self.stats["clips"] += 1
         return req
+
+    def _note_streak(self, t: float) -> None:
+        """When a multi-kill ends without a clip, write down why: it's the only trace of a missed one."""
+        c = self.combo
+        if not c.streak_elims or t - c.streak_last <= c.cfg.get("streak_gap_seconds", STREAK_GAP):
+            return
+        if c.streak_elims >= c.cfg["min_kills"] and not self._streak_clipped:
+            log.info("no clip: %d eliminations in a row, %d of them your final blows (the rule needs %d)",
+                     c.streak_elims, self._streak_blows, c.cfg["min_kills"])
+        c.streak_elims = self._streak_blows = 0
+        self._streak_clipped = c.in_combo
 
     def process_full_frame(self, bgr: np.ndarray, t: float) -> Optional[ClipRequest]:
         """Convenience for offline tuning on recorded video (full BGR frames)."""
