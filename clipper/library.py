@@ -1327,14 +1327,15 @@ class LibraryPage(QStackedWidget):
 
     def delete(self, items: list[ClipItem]) -> tuple[list[ClipItem], list[str]]:
         """To Recently deleted. Returns the clips that went, and what was wrong with the others."""
-        gone, problems = [], []
+        gone, problems, binned = [], [], []
         for it in items:
             try:
-                self.win.note_binned(bin_clip(self.win.store, it))
+                binned.append(bin_clip(self.win.store, it))
                 gone.append(it)
             except OSError as e:  # also a clip that a montage is being made from
                 problems.append(str(e))
         if gone:
+            self.win.note_binned(binned)  # together, so one Ctrl+Z brings them all back
             self.dirty = True
         return gone, problems
 

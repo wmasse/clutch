@@ -387,7 +387,8 @@ class Notice(QFrame):
             self._hide.start(ms)
 
     def _first(self) -> str:
-        line = self._full.split("\n", 1)[0]
+        line = " ".join(w if len(w) <= 80 else f"{w[:30]}…{w[-45:]}"  # a long path: both ends say the most
+                        for w in self._full.split("\n", 1)[0].split(" "))
         if len(line) > 220:
             line = line[:200].rsplit(" ", 1)[0] + " …"
         return line

@@ -224,7 +224,7 @@ class SettingsPage(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(T.S5, T.S5, T.S5, T.S5)
         v.setSpacing(T.S4)
-        head = PageHeader("Settings", "What gets clipped, how it's recorded and where it goes.")
+        head = PageHeader("SETTINGS", "What gets clipped, how it's recorded and where it goes.")
         head.add(button("Setup and test", lambda: self.win.open_setup(),
                         tip="Checks kills, headshots, heroes and OBS with you, step by step."))
         v.addWidget(head)

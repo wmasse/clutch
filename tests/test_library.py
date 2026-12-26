@@ -299,7 +299,8 @@ def test_actions_on_a_selection(lib, win, monkeypatch):
     pick(0)
     g.delete_selected()  # one clip: no question
     assert len(asked) == 2 and names(lib) == ["delta"] and len(win.store.binned_clips()) == 3
-    assert win.undo_delete() and win.undo_delete() and win.undo_delete()
+    assert win.undo_delete() and wait(lambda: len(names(lib)) == 2, 2)
+    assert win.undo_delete()  # the two that were deleted together come back together
     assert wait(lambda: len(names(lib)) == 4, 2)
 
 
