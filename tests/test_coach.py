@@ -224,6 +224,21 @@ def test_out_of_position_is_the_thread_through_different_deaths():
     assert got[0]["key"] == "place" and "9 of your 12 deaths" in got[0]["seen"] and got[0]["position"]
 
 
+def test_the_first_look_is_about_one_hero_and_not_called_often():
+    widow = [stale(100.0), death(200.0, opened=170.0), death(300.0, crossfire=3), death(400.0)]
+    tank = [death(t) for t in (100.0, 200.0, 300.0, 400.0)]
+    place = lambda games, hero="": next((i for i in habits.habits(games, hero)["items"] if i["key"] == "place"), None)  # noqa: E731
+    two = [reviewed(1, widow), reviewed(2, widow)]
+    got = place(two)
+    assert got["title"] == "On Widowmaker, position cost you most so far" and (got["count"], got["of"]) == (6, 8)
+    assert "6 of your 8 deaths on Widowmaker" in got["seen"] and got["trend"] == [] and place(two, "Widowmaker") == got
+    clip = {**reviewed(5, widow, kind="clip"), "captured_at": "2026-12-20T20:00:00"}
+    mixed = place([reviewed(1, widow), clip, reviewed(2, tank, hero="Roadhog")])
+    assert (mixed["count"], mixed["of"]) == (6, 8) and "Widowmaker" in mixed["title"]   # not of all twelve
+    assert place([reviewed(1, tank, hero="Roadhog"), reviewed(2, tank, hero="Roadhog")]) is None
+    assert place([*two, reviewed(3, widow)])["title"] == "You're often out of position"
+
+
 def test_getting_better_is_only_said_when_it_is_clear():
     bad, fine = [stale(100.0), stale(200.0), stale(300.0), death(400.0)], [death(t) for t in (100.0, 200.0, 300.0)]
     got = habits.habits([reviewed(n, bad if n <= 4 else fine) for n in range(1, 8)])["items"]

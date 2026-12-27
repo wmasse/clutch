@@ -7,7 +7,7 @@ only help while there are few matches, and never for the trend.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Callable, Optional
 
@@ -35,6 +35,7 @@ class _Game:
     reads: dict = field(default_factory=dict)   # key -> [Read]
     fights: int = 0
     opened: int = 0                             # of those, the ones that began with your kill
+    hero: Callable[[float], str] = lambda t: ""   # who you played at a time
 
 
 def _hero_at(r: dict) -> Callable[[float], str]:
@@ -48,7 +49,7 @@ def _game(r: dict, hero: str) -> Optional[_Game]:
         return None
     at = _hero_at(r)
     clip = r.get("kind") == "clip" or m.get("alive", 0) < ENOUGH
-    g = _Game(r["key"], r.get("captured_at") or "", clip, [d for d in m["deaths"] if not hero or at(d["t"]) == hero])
+    g = _Game(r["key"], r.get("captured_at") or "", clip, [d for d in m["deaths"] if not hero or at(d["t"]) == hero], hero=at)
     found = [x for d in g.deaths for x in reads.of_death(d, at(d["t"]))]
     if not clip:
         found += [x for x in reads.of_play(m, at) if not hero or at(x.t) == hero]
@@ -163,8 +164,23 @@ def _change(matches: list[_Game], keys: tuple) -> str:
            f"{100 * old:.0f}% before."
 
 
+def _only(hero: str, use: list[_Game]) -> list[_Game]:
+    """These games with nothing but your deaths on this hero."""
+    return [replace(g, deaths=[d for d in g.deaths if g.hero(d["t"]) == hero],
+                    reads={k: [x for x in xs if g.hero(x.t) == hero] for k, xs in g.reads.items()}) for g in use]
+
+
 def _place(use: list[_Game], matches: list[_Game]) -> Optional[dict]:
-    """Your position is the common thread, whatever the single deaths looked like."""
+    """Your position is the common thread, whatever the single deaths looked like. Before there are enough matches one
+    game says little about the next, and a tank's game nothing about a sniper's: then it's about one hero, so far."""
+    if len(matches) >= GAMES:
+        return _stood(use, matches)
+    heroes = sorted({g.hero(d["t"]) for g in use for d in g.deaths})
+    found = [i for h in heroes if (i := _stood(_only(h, use), [], h, True))]
+    return max(found, key=lambda i: i["count"], default=None)
+
+
+def _stood(use: list[_Game], matches: list[_Game], hero: str = "", early: bool = False) -> Optional[dict]:
     keys = tuple(k for k, s in SAY.items() if s.position and k in ABOUT_DEATHS)
     first: dict = {}    # one read for each death, the costliest
     for g in use:
@@ -174,12 +190,12 @@ def _place(use: list[_Game], matches: list[_Game]) -> Optional[dict]:
                     first[g.key, x.t] = (g, x)
     of, n, where = sum(len(g.deaths) for g in use), len(first), {k for k, _ in first}
     kinds = Counter(x.key for _, x in first.values()).most_common()
-    if n < 5 or len(where) < IN or n < .5 * of or len(kinds) < 2:
+    if n < 5 or len(where) < IN or n < .5 * of or len(kinds) < 2 or early and 2 * n == of:
         return None
-    parts = [f"{WORDS[k]} ({c})" for k, c in kinds[:3]]
+    parts = [f"{WORDS[k]} ({c})" for k, c in kinds[:5]]
     return _made(
-        PLACE, "You're often out of position",
-        f"In {n} of your {many(of, 'death')} the way it went points to where you stood: "
+        PLACE, (f"On {hero}, position" if hero else "Position") + " cost you most so far" if early else "You're often out of position",
+        f"In {n} of your {many(of, 'death')}{f' on {hero}' if hero else ''} the way it went points to where you stood: "
         + (", ".join(parts[:-1]) + " and " + parts[-1]) + ".",
         "These deaths look different, but they share a cause that comes before any aiming: too much could see you, or "
         "you couldn't get away once it did.",

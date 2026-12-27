@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "0.5.1",
+      "date": "2026-12-27",
+      "sub": "The coach is more careful after one match.",
+      "note": "Three full matches make a pattern. Before that, it's a first look.",
+      "highlights": [
+        {"icon": "coach", "title": "A fairer first look", "show": "coach",
+         "text": "Position is now judged for one hero at a time, and called often only once you have three matches."}
+      ],
+      "changes": {}
+    },
+    {
       "version": "0.5.0",
       "date": "2026-12-27",
       "sub": "A coach that goes back to the decision before the death.",
