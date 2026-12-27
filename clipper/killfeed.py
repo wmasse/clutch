@@ -31,6 +31,7 @@ class Line:
     hits: int = 1                 # frames it was seen in
     back: float = 0.0             # when it was last seen again after being out of sight
     solo: bool = False            # may count without a banner
+    read: float = 1.0             # how clearly your name was read on it, at best
     banner: bool = False          # a banner confirmed it
     kill: object = field(default=None, repr=False)
     env_hits: int = 0             # frames the environmental kill icon was seen on it
@@ -42,6 +43,7 @@ class Line:
     eat_hits: int = 0             # frames it looked like an eaten ultimate's line
     eat_looks: int = 0
     eaten: bool = False
+    theirs: int = 0               # looks at which your name was on the other team's colour, less those it wasn't
     bot_looks: int = 0            # frames the victim's name was read in, and the bots it was read as
     bot_reads: list = field(default_factory=list)
 
@@ -50,8 +52,10 @@ class KillFeed:
     BASE_H = 720               # the name picture is taken from 720p frames
     FIRST, PITCH = 26, 28      # y of the name in the top line, and the distance between lines (720p)
     MIN_SCORE = 0.70
+    VICTIM_SCORE = 0.79  # yours scores 0.83 or more there, and the BOT of STANDARD BOT 0.73 for a short name
     PROBE = 0.52               # places worth a closer look (the name rarely sits on whole pixels)
     KNOWN_SCORE = 0.60         # enough to keep following a line that was already read clearly
+    CLEAR = 0.78               # without a banner, it has to be read this clearly once (real ones reach 0.86, others 0.73)
     SAME_X = 3                 # the same line's name never moves sideways more than this
     VICTIM_EDGE = 45           # a name ending this close to the right edge (720p) is the victim's
     LIFE = 7.0                 # a line fades out 7.4-7.7 s after it appears
@@ -64,6 +68,8 @@ class KillFeed:
     DEAD = 3                   # while you wait to respawn the whole list sits this many lines lower
     DEVICE_LOOKS = 3           # this many looks at a small line settle that it's a turret or a mech
     BLINK = 0.1                # not seen for longer than this: it was out of sight
+    KILL_CAM = 20.0            # this long after a death the feed may be your killer's, with your kills on it again
+    THEIRS = 28                # colours (Lab a and b) further apart than this are two teams
     BREAK = 1.5                # not looking for this long (paused, alt-tabbed): what's there may be old
 
     def __init__(self, name_png: Path, region):
@@ -71,16 +77,19 @@ class KillFeed:
         self.name = imread(name_png, cv2.IMREAD_GRAYSCALE) if Path(name_png).exists() else None
         self.lines: list[Line] = []
         self._name_x: dict[int, int] = {}  # where your name starts on each line (720p)
+        self._name_score: dict[int, float] = {}  # how well it was read
         self._name_y: dict[int, float] = {}  # and its middle, in the region image (720p)
         self._cand: dict[int, tuple[int, int | None]] = {}  # slot -> (frames in a row, name x)
         self._shifted = [] if self.name is None else [
             cv2.warpAffine(self.name, np.float32([[1, 0, dx], [0, 1, dy]]), self.name.shape[::-1],
                            borderMode=cv2.BORDER_REPLICATE) for dx, dy in ((.5, 0), (0, .5), (.5, .5))]
+        self._ink = self._extent(self.name)
         self._last_t: float | None = None
         self._watching_since = 0.0
         self._banners: list[float] = []
         self._died = 0            # frames in a row with you as the victim
         self._death_at = self._death_born = float("-inf")
+        self._mine: tuple[float, float] | None = None  # the colour behind your name
         self.unmatched = 0        # banners in a row without one of your lines
 
     @property
@@ -94,9 +103,34 @@ class KillFeed:
 
     def rename(self, other: "KillFeed") -> None:
         """You turn out to play under another name. Banners of the last moments are kept: they're for its lines."""
-        self.name, self._shifted = other.name, other._shifted
-        self.lines, self._cand, self._name_x, self._name_y = [], {}, {}, {}
+        self.name, self._shifted, self._ink = other.name, other._shifted, other._ink
+        self.lines, self._cand, self._name_x, self._name_y, self._name_score = [], {}, {}, {}, {}
         self._died = self.unmatched = 0
+        self._mine = None
+
+    @staticmethod
+    def _extent(name: np.ndarray | None) -> tuple[int, int] | None:
+        """Where the letters start and end in the picture of your name."""
+        if name is None:
+            return None
+        f = name.astype(np.float32)
+        lo, hi = np.percentile(f, 20), np.percentile(f, 97)
+        cols = np.flatnonzero((f > (lo + hi) / 2).sum(axis=0) >= 2)
+        return (int(cols[0]), int(cols[-1]) + 1) if len(cols) else None
+
+    def _whole_name(self, img: np.ndarray, x: int, y: int) -> bool:
+        """Is what was found here a whole name, with nothing written right beside it? The HOST in GHOST looks
+        enough like a short name to pass for it, and gave a kill that never happened (Dec 27)."""
+        if self._ink is None:
+            return True
+        a, b = self._ink
+        rows = img[y + 2:y + self.name.shape[0] - 2].astype(np.float32)
+        mine = rows[:, x + a:x + b]
+        lo, hi = np.percentile(mine, 20), np.percentile(mine, 97)
+        for beside in (rows[:, max(0, x + a - 4):max(0, x + a - 1)], rows[:, x + b + 1:x + b + 4]):
+            if beside.size and ((beside - lo) / max(hi - lo, 20) > .5).sum(axis=0).max() >= 3:
+                return False
+        return True
 
     def slots(self, feed_gray: np.ndarray, screen_w: int, screen_h: int) -> list[int]:
         """Which feed lines (0 = newest, on top) have your name on the killer's side."""
@@ -112,7 +146,7 @@ class KillFeed:
         limit = screen_w * k - x0 * k - self.VICTIM_EDGE - tw
         res = cv2.matchTemplate(img, self.name, cv2.TM_CCOEFF_NORMED)
         res[~np.isfinite(res)] = 0.0
-        out, weak, ys = {}, [], {}
+        out, weak, ys, scores = {}, [], {}, {}
         victim = False
         for _ in range(8):
             _, score, _, (x, y) = cv2.minMaxLoc(res)
@@ -125,21 +159,23 @@ class KillFeed:
                 score = max(score, fine if np.isfinite(fine) else 0.0)
             res[max(0, y - 9):y + 10, max(0, x - 40):x + 41] = 0.0
             row = (y + y0 * k - self.FIRST) / self.PITCH
-            fits = row > -0.4 and abs(row - round(row)) < 0.3
-            victim |= fits and x > limit and score >= self.MIN_SCORE
+            fits = (row > -0.4 and abs(row - round(row)) < 0.3 and score >= self.KNOWN_SCORE
+                    and self._whole_name(img, x, y))
+            victim |= fits and x > limit and score >= max(self.MIN_SCORE, self.VICTIM_SCORE)
             if x <= limit and fits:
                 slot = max(0, round(row))
                 if score >= self.MIN_SCORE:
                     out.setdefault(slot, x)
                     ys.setdefault(slot, y + th / 2)
-                elif score >= self.KNOWN_SCORE:
-                    weak.append((slot, x, y + th / 2))
-        for slot, x, mid in weak:  # only good enough for a line we know and can't see clearly elsewhere
+                    scores.setdefault(slot, score)
+                else:
+                    weak.append((slot, x, y + th / 2, score))
+        for slot, x, mid, score in weak:  # only good enough for a line we know and can't see clearly elsewhere
             if (slot not in out and all(abs(x - o) > self.SAME_X for o in out.values())
                     and any(ln.x is not None and abs(ln.x - x) <= self.SAME_X and 0 <= slot - ln.slot <= 2
                             for ln in self.lines)):
-                out[slot], ys[slot] = x, mid
-        self._name_x, self._name_y = out, ys
+                out[slot], ys[slot], scores[slot] = x, mid, score
+        self._name_x, self._name_y, self._name_score = out, ys, scores
         self._died = self._died + 1 if victim else 0
         return sorted(out)
 
@@ -186,6 +222,30 @@ class KillFeed:
     def _looks_small(self, ln: Line, feed_bgr: np.ndarray | None, screen_h: int) -> bool:
         line = self.whole_line(ln, feed_bgr, screen_h)
         return line is not None and (devicekill.is_small(line) or eat.is_eat(eat.measure(line)))
+
+    def _panel(self, ln: Line, feed_bgr: np.ndarray, screen_h: int) -> tuple[float, float] | None:
+        """The colour behind your name on this line."""
+        k, (a, b) = screen_h / self.BASE_H, self._ink or (0, self.name.shape[1])
+        mid = self._name_y.get(ln.slot)
+        if mid is None or ln.x is None:
+            return None
+        part = feed_bgr[max(0, round((mid - 6) * k)):round((mid + 6) * k), round((ln.x + a) * k):round((ln.x + b) * k)]
+        if part.size < 60:
+            return None
+        lab = cv2.cvtColor(part, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
+        lab = lab[lab[:, 0] <= np.percentile(lab[:, 0], 50)]  # not the letters
+        return float(np.median(lab[:, 1])) - 128, float(np.median(lab[:, 2])) - 128
+
+    def _of_kill_cam(self, ln: Line, t: float, feed_bgr: np.ndarray | None, screen_h: int) -> bool:
+        """The kill cam shows the feed as your killer saw it: your own last kills come in again, with your name on
+        the other team's colour (Dec 27: two kills that never happened, and a clip of them)."""
+        if feed_bgr is None or t - self._death_at > self.KILL_CAM or ln.seen != t:
+            return ln.theirs > 0
+        if (now := self._panel(ln, feed_bgr, screen_h)) is not None:
+            far = (now[0] > 25 if self._mine is None  # yours is blue unless you changed it, theirs red
+                   else np.hypot(now[0] - self._mine[0], now[1] - self._mine[1]) > self.THEIRS)
+            ln.theirs += 1 if far else -1
+        return ln.theirs > 0
 
     def fresh(self, ln: Line) -> bool:
         """Did this line come in while CLUTCH was watching? Else what it tells may be old."""
@@ -239,12 +299,13 @@ class KillFeed:
                 ln.back = t
             ln.seen = t
             ln.hits += 1
+            ln.read = max(ln.read, self._name_score.get(s, 1.0))
             if ln.x is None:
                 ln.x = xs[s]
         top = min((s for s, ln in here.items()), default=99)
         for s in slots:
             if s not in here and cand[s][0] >= 2:  # seen twice: a real new line
-                self.lines.append(Line(s, t, t, x=xs[s], hits=2,
+                self.lines.append(Line(s, t, t, x=xs[s], hits=2, read=self._name_score.get(s, 1.0),
                                        solo=s < top and t - self._watching_since > 0.5))
         self._banners = [b for b in self._banners if t - b <= self.PAIR] + [t] * banners
         self.unmatched += banners
@@ -255,16 +316,20 @@ class KillFeed:
             if ln.seen == t:
                 ln.small += 1 if self._looks_small(ln, feed_bgr, screen_h) else -1
                 ln.device = ln.small >= self.DEVICE_LOOKS
+            if self._of_kill_cam(ln, t, feed_bgr, screen_h):
+                continue
             if ln.small > 0:  # looks like a turret: wait until that's settled
                 continue
             if self._banners:
                 self._banners.pop(0)
                 ln.banner = True
             elif not (ln.solo and ln.x is not None and ln.hits >= self.SOLO_HITS and ln.seen == t
-                      and t - ln.born >= self.SOLO_AGE):
+                      and ln.read >= self.CLEAR and t - ln.born >= self.SOLO_AGE):
                 continue
             ln.final_blow = True
             self.unmatched = 0
+            if feed_bgr is not None and t - self._death_at > self.KILL_CAM and ln.seen == t:
+                self._mine = self._panel(ln, feed_bgr, screen_h) or self._mine
             new.append(ln)
         return new
 

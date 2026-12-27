@@ -101,6 +101,12 @@ FIELDS = [
         ("general", "toggle_hotkey", "Pause or resume", "str", None,
          "While paused CLUTCH doesn't look for kills. Clip now still works."),
     ]),
+    ("Coach", "Reviews are made from your videos once you've left the game, at the lowest priority.", [
+        ("coach", "auto_recordings", "Review full recordings", "bool", None,
+         "Goes through each match you record and says what to work on. A long one takes a while."),
+        ("coach", "auto_clips", "Review new clips", "bool", None,
+         "Mostly to measure your aim. With this off you can still press Review on the Coach page."),
+    ]),
     ("App", "How CLUTCH starts, tells you things and tidies up.", [
         ("general", "sound_on_clip", "Sounds", "bool", None,
          "Short beeps when a clip is saved and when you pause or resume. With this off CLUTCH makes no noise at all."),

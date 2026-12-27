@@ -704,3 +704,24 @@ def test_start_at_the_action_leaves_trim_loop_and_pause_alone(plays, ten):
     at = p.player.position()
     wait(lambda: False, .3)
     assert p.player.position() == at
+
+
+def test_a_stopping_video_never_waits_for_python(app):
+    """Else it can freeze the app (audioout.py)."""
+    import gc
+
+    import shiboken6
+    from PySide6.QtMultimedia import QMediaPlayer
+
+    from clipper.audioout import audio_output
+    for _ in range(20):
+        player, a, heard = QMediaPlayer(), audio_output(), []
+        a.mutedChanged.connect(heard.append)
+        player.setAudioOutput(a)
+        a.setMuted(True)
+        a.setVolume(.25)
+        assert heard == [True] and abs(a.volume() - .25) < .01
+        assert not shiboken6.createdByPython(a)
+        del player
+        gc.collect()
+        assert a.isMuted()

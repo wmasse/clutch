@@ -1,65 +1,25 @@
-"""Your clip rank: how hard your kept plays were, next to a small built-in scale. Nothing to do with your rank in the game.
+"""Your clip rank: how good the best of your kept plays are, next to a built-in scale. Nothing to do with your rank in
+the game.
 
-Works from the numbers CLUTCH saved with each clip while you played, so no video is opened and nothing goes online.
-A play's difficulty is how rarely an average player's kills would land like that: how many, how close together, and how
-many were headshots for that hero. assets/rank_scale.json turns it into "harder than 83% of plays", then into SR.
-The scale is modelled (tools/rank_scale.py), not measured on real players. To use real data one day, only that file changes.
+How good a play is comes from score.py: first from the numbers saved while you played, better once the coach has watched
+the clip (looks.py). That turns into "better than 83% of plays", then into SR. The plays it's compared with are modelled,
+not other people's clips. Nothing goes online.
 """
 from __future__ import annotations
 
-import json
 import math
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime
-from functools import lru_cache
 
-from . import settings
-from .hero_profiles import HERO_PROFILE, _key
+from . import looks, score
 
-SCALE = settings.RES_DIR / "assets" / "rank_scale.json"
 TIERS = ("Bronze", "Silver", "Gold", "Platinum", "Diamond", "Master", "Grandmaster", "Champion")
 LOWEST, HIGHEST = 1000, 5000   # 500 a tier, 100 a division
+LADDER = ((0, 1000), (10, 1500), (30, 2000), (55, 2500), (77, 3000), (91, 3500), (97.5, 4000), (99.6, 4500), (100, 5000))
 PLACEMENTS = 5                 # kept plays before you get a rank
 LAST = 30                      # only your newest plays count, so a rank can go down too
-ULT = 0.5                      # a kill made with your ultimate counts as this much of one
-
-AT_LEAST = (1.0, 0.75, 0.20, 0.05, 0.01)   # share of plays with at least 2, 3, 4, 5, 6 kills
-GAP = 4.0                                  # seconds a kill may take on average and still be one play
-FASTEST = 0.25                             # kills closer together than this can't be told apart
-# how many of an average player's kills are headshots
-NO_HEADSHOTS = {_key(h) for h in ("Brigitte", "Junkrat", "Moira", "Pharah", "Reinhardt", "Sigma", "Symmetra",
-                                  "Winston", "Zarya")}
-HEADSHOTS = {"sniper": 0.25, "precision": 0.30}
-USUAL, WIDOWMAKER = 0.15, 0.50
-SHARES = (0.0, USUAL, 0.25, 0.30, WIDOWMAKER)
-
-
-def headshot_share(hero: str) -> float:
-    k = _key(hero)
-    if k in NO_HEADSHOTS:
-        return 0.0
-    return WIDOWMAKER if k == "widowmaker" else HEADSHOTS.get(HERO_PROFILE.get(k, ""), USUAL)
-
-
-def difficulty(kills: float, seconds: float, headshots: int, share: float) -> float:
-    """In bits: one more means an average player does it half as often. kills may be a fraction (ultimate kills)."""
-    gaps = max(1.0, kills - 1)
-    i = min(max(kills, 2.0) - 2, len(AT_LEAST) - 1)
-    low = int(i)
-    high = min(low + 1, len(AT_LEAST) - 1)
-    many = -math.log2(AT_LEAST[low]) * (1 - i + low) - math.log2(AT_LEAST[high]) * (i - low)
-    fast = -math.log2(min(1.0, max(seconds, FASTEST * gaps) / (GAP * gaps))) * gaps
-    n, heads = max(1, round(kills)), min(headshots, max(1, round(kills)))
-    aim = 0.0
-    if share and heads:
-        aim = -math.log2(sum(math.comb(n, j) * share ** j * (1 - share) ** (n - j) for j in range(heads, n + 1)))
-    return many + fast + aim
-
-
-@lru_cache(maxsize=1)
-def scale() -> dict:
-    return json.loads(SCALE.read_text(encoding="utf-8"))
+REPLAYED = 40 * 60             # seconds from a play to the Play of the Match that shows it again, at most
 
 
 def _between(x: float, xs: list, ys: list) -> float:
@@ -76,37 +36,54 @@ class Play:
     headshots: int
     seconds: float
     ult_kills: int = 0
+    look: dict | None = field(default=None, compare=False, repr=False)   # what the coach saw, once it has watched it
+
+    @property
+    def _numbers(self) -> tuple:
+        return self.hero, self.kills, self.headshots, self.seconds, self.ult_kills, self.look
+
+    @property
+    def features(self) -> dict:
+        return score.features(*self._numbers)
 
     @property
     def beats(self) -> float:
-        """Harder than this share (0-1) of plays with the same kind of hero."""
-        share = headshot_share(self.hero)
-        counted = max(1.0, self.kills - (1 - ULT) * min(self.ult_kills, self.kills))
-        s = scale()
-        return _between(difficulty(counted, self.seconds, self.headshots, share), s["bits"][str(share)], s["beats"]) / 100
+        """Better than this share (0-1) of plays with the same kind of hero."""
+        return score.beats(self.hero, self.features, looks.shared().weights)
 
     @property
     def sr(self) -> int:
         return to_sr(self.beats)
 
+    @property
+    def reasons(self) -> tuple[list[str], list[str]]:
+        """(what speaks for it, what against)."""
+        return score.reasons(*self._numbers)
+
 
 def play_of(meta: dict) -> Play | None:
-    """None for a clip that can't be ranked: one you asked for yourself, a single kill, or an eaten ultimate."""
+    """None for a clip that can't be ranked: a single kill, an eaten ultimate, or one you asked for yourself, until the
+    coach has found two kills in it."""
     try:
-        kills = int(meta.get("kills") or 0)
-        if kills < 2 or not meta.get("captured_at") or meta.get("label") == "UltEat":
+        at = meta.get("captured_at")
+        if not at or meta.get("label") == "UltEat":
             return None
-        return Play(str(meta["captured_at"]), str(meta.get("hero") or "Unknown"), kills,
-                    int(meta.get("headshots") or 0), max(0.0, float(meta["combo_seconds"])),
-                    int(meta.get("ult_kills") or 0))
+        kills, hero = int(meta.get("kills") or 0), str(meta.get("hero") or "Unknown")
+        look = looks.shared().of(at)
+        seen = (look or {}).get("kills") or []
+        if kills < 2 and len(seen) >= 2:
+            return Play(str(at), hero, len(seen), sum(k["head"] for k in seen), seen[-1]["t"] - seen[0]["t"], 0, look)
+        if kills < 2:
+            return None
+        return Play(str(at), hero, kills, int(meta.get("headshots") or 0), max(0.0, float(meta["combo_seconds"])),
+                    int(meta.get("ult_kills") or 0), look)
     except (KeyError, TypeError, ValueError, OverflowError):  # no timing saved: it would look impossibly fast
         return None
 
 
 # ---- SR and tiers ----------------------------------------------------------------------
 def to_sr(beats: float) -> int:
-    ladder = scale()["ladder"]
-    return round(_between(100 * beats, [p for p, _ in ladder], [sr for _, sr in ladder]))
+    return round(_between(100 * beats, [p for p, _ in LADDER], [sr for _, sr in LADDER]))
 
 
 def tier(sr: int) -> tuple[str, int]:
@@ -130,6 +107,7 @@ class Rank:
     sr: int | None         # None: still in placements
     plays: tuple           # the newest ones it looked at, newest first
     counted: tuple         # the best third of them, best first
+    left_out: tuple = ()   # [(play, why it doesn't count)]
 
     @property
     def to_place(self) -> int:
@@ -145,18 +123,65 @@ def _same(a: Play, b: Play) -> bool:
     return near and (a.hero, a.kills, a.headshots) == (b.hero, b.kills, b.headshots) and abs(a.seconds - b.seconds) < 0.5
 
 
+def _seconds_after(a: Play, b: Play) -> float:
+    try:
+        return (datetime.fromisoformat(a.at) - datetime.fromisoformat(b.at)).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def sift(plays) -> tuple[list[Play], list[tuple[Play, str]]]:
+    """(the plays that count, [(play, why not)]), newest first, each with what the coach saw in it."""
+    known, good, out = looks.shared(), [], []
+    plays = [p if p.look else replace(p, look=known.of(p.at)) for p in sorted(plays, key=lambda p: p.at, reverse=True)]
+    # if the counter of players is never found in your videos, that doesn't tell the Practice Range from a match
+    tells = any(p.look and p.look["kind"] == looks.MATCH for p in plays)
+    for i, p in enumerate(plays):
+        kind = p.look["kind"] if p.look else ""
+        if p.look and p.look.get("ghosts") and len(p.look["kills"]) < 2:
+            out.append((p, "These were your killer's view of earlier kills"))
+        elif kind == looks.ELSEWHERE and tells:
+            out.append((p, "Not in a match"))
+        elif kind == looks.REPLAY and any(q.hero == p.hero and abs(q.kills - p.kills) <= 1 and 0 < _seconds_after(p, q) <= REPLAYED
+                                          and not (q.look and q.look["kind"] == looks.REPLAY) for q in plays[i + 1:]):
+            out.append((p, "The Play of the Match showed a clip again that already counts"))
+        elif any(_same(p, q) for q in good[-3:]):
+            pass
+        else:
+            good.append(p)
+    return good, out
+
+
 def rank(plays) -> Rank:
     """The best third of your newest plays. A third, not a fixed number: keeping more clips must not raise it."""
-    new: list[Play] = []
-    for p in sorted(plays, key=lambda p: p.at, reverse=True):
-        if len(new) < LAST and not any(_same(p, q) for q in new[-3:]):
-            new.append(p)
-    new = tuple(new)
+    good, out = sift(plays)
+    new = tuple(good[:LAST])
+    out = tuple(x for x in out if not good[LAST:] or x[0].at > new[-1].at)
     best = tuple(sorted(new, key=lambda p: -p.beats)[:math.ceil(len(new) / 3)])
     if len(new) < PLACEMENTS:
-        return Rank(None, new, best)
+        return Rank(None, new, best, out)
     mean = sum(p.beats for p in best) / len(best)
     # an average player's best third beats well over half of all plays; this puts that player at exactly 50%, and
     # leaves room below for one good play to still make a difference
     average = 1 - (len(best) + 1) / (2 * (len(new) + 1))
-    return Rank(to_sr(mean ** (math.log(0.5) / math.log(average))), new, best)
+    return Rank(to_sr(mean ** (math.log(0.5) / math.log(average))), new, best, out)
+
+
+# ---- "Which clip is better?" -------------------------------------------------------------
+def pair(plays, asked, rnd=None) -> tuple[Play, Play] | None:
+    """Two clips to compare: about as good as each other, but for different reasons, so your answer says most.
+    asked: pairs of captured_at that were already compared."""
+    import random
+    rnd, done = rnd or random.Random(), {frozenset(x) for x in asked}
+    good = [p for p in sift(plays)[0] if p.look and p.look["kind"] != looks.REPLAY][:60]
+    w, best = looks.shared().weights, []
+    rows = [(p, score._row(f := p.features), math.log(score.value(f, w))) for p in good]
+    for i, (p, a, x) in enumerate(rows):
+        for q, b, y in rows[i + 1:]:
+            if frozenset((p.at, q.at)) not in done:
+                far = math.sqrt(sum((score.WEIGHTS[k] * (m - n)) ** 2 for k, m, n in zip(score.FEATURES, a, b)))
+                best.append((far - 1.2 * abs(x - y) + .1 * rnd.random(), p, q))
+    if not best:
+        return None
+    _, p, q = max(best, key=lambda t: t[0])
+    return (p, q) if rnd.random() < .5 else (q, p)

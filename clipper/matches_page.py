@@ -263,6 +263,9 @@ class MatchView(QWidget):
         words.addWidget(self.title)
         words.addWidget(self.info)
         hv.addLayout(words, 1)
+        self.coach_btn = K.button("Coach", lambda: self.rec and self.win.open_coach(self.rec.path), icon="coach",
+                                  tip="What to work on in this match")
+        hv.addWidget(self.coach_btn)
         self.folder_btn = K.button("Show in folder", self.show_in_folder, icon="folder",
                                    tip="Full recordings are big. Delete the ones you're done with there.")
         hv.addWidget(self.folder_btn)

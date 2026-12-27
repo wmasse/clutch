@@ -7,6 +7,7 @@ A clip's hero is sometimes found later, from its picture. What was counted witho
 under "unnamed" (by the clip's captured_at, which it keeps wherever it goes) until name() gives it to the hero.
 
 "plays" holds the numbers of clips you kept, for your rank (rank.py): deleting one later to free up room costs nothing.
+"answers" is what you said to "Which clip is better?": it moves what a good clip is for you (score.py).
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ def _number(v) -> bool:
 
 def tidy(d: dict) -> tuple[dict, bool]:
     """Stats with every part in place, and whether anything had to be left out because it made no sense."""
-    odd, out = False, {k: v for k, v in d.items() if k not in ("days", "heroes", "best", "best_life", "since", "unnamed", "plays")}
+    odd, out = False, {k: v for k, v in d.items() if k not in ("days", "heroes", "best", "best_life", "since", "unnamed", "plays", "answers")}
     for part in ("days", "heroes"):
         out[part] = {}
         rows = d.get(part, {})
@@ -60,6 +61,13 @@ def tidy(d: dict) -> tuple[dict, bool]:
     odd = odd or good != rows
     if good:
         out["plays"] = good
+    rows = d.get("answers", [])
+    good = [r for r in rows if isinstance(r, list) and len(r) == 4 and all(isinstance(x, str) for x in r[:2])
+            and all(isinstance(f, dict) and all(isinstance(v, (int, float)) and abs(v) < 1e3 for v in f.values())
+                    for f in r[2:])] if isinstance(rows, list) else []
+    odd = odd or good != rows
+    if good:
+        out["answers"] = good
     since = d.get("since")
     out["since"] = since if isinstance(since, str) else date.today().isoformat()
     return out, odd
@@ -85,12 +93,16 @@ def combine(a: dict, b: dict, how) -> dict:
     out.pop("plays", None)
     if plays := {**b.get("plays", {}), **a.get("plays", {})}:
         out["plays"] = plays
+    out.pop("answers", None)
+    if answers := {frozenset(r[:2]): r for r in [*b.get("answers", []), *a.get("answers", [])]}:
+        out["answers"] = list(answers.values())
     return out
 
 
 class Stats:
     AFTER = 2.0    # a headshot, an ultimate or your death is seen up to this many seconds after the clip's last kill
     WAITING = 300  # clips without a hero to remember
+    ANSWERS = 300  # to "Which clip is better?"
     PLAYS = 300    # kept plays to remember for your rank: about 20 KB
 
     def __init__(self, path: Path | None = None):
@@ -196,6 +208,22 @@ class Stats:
 
     def plays(self) -> list[Play]:
         return [Play(at, *row) for at, row in self.d.get("plays", {}).items()]
+
+    def answer(self, better: Play, other: Play) -> None:
+        """You said which of two clips is the better one."""
+        def part(f: dict) -> dict:
+            return {k: round(v, 3) for k, v in f.items()}
+        rows = [r for r in self.d.get("answers", []) if {r[0], r[1]} != {better.at, other.at}]
+        self.d["answers"] = [*rows, [better.at, other.at, part(better.features), part(other.features)]][-self.ANSWERS:]
+        self.dirty = True
+
+    def answers(self) -> list[list]:
+        """[[captured_at of the better clip, of the other, features of the better one, of the other]]"""
+        return list(self.d.get("answers", []))
+
+    def forget_answers(self) -> None:
+        if self.d.pop("answers", None):
+            self.dirty = True
 
     def death(self, hero: str, kills: int, t: float | None = None) -> None:
         self.add("deaths", hero, t=t)

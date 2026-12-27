@@ -113,6 +113,11 @@ def _check(out: Path, problems: list[str]) -> None:
         problems.append("The Library doesn't show the test clip")
     p = w.library.clip.player
     p.audio.setMuted(True)
+    import shiboken6
+    from . import audioout
+    if shiboken6.createdByPython(p.audio):
+        problems.append("The sound output is made in Python, so stopping a video can freeze the app "
+                        f"(audioout.py: {audioout.problem})")
     p.load(clip, autoplay=True)
     if not wait(lambda: p.player.position() > 300 and p.video.videoSink().videoFrame().isValid()):
         problems.append(f"Video doesn't play: {p.player.errorString() or 'no picture'}")

@@ -11,7 +11,7 @@ from typing import Callable
 from PySide6.QtCore import QEvent, QMimeData, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QColor, QDesktopServices, QFontMetrics, QKeySequence, QPainter, QPen, QPixmap, QPolygonF,
                            QShortcut)
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout,
                                QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QChe
 from . import icons, store, youtube
 from . import settings as settings_mod
 from . import theme as T
+from .audioout import audio_output
 from .controls import Dropdown, Elided, EmptyState, button, label, no_wheel
 from .heroes import ROLE_COLORS, all_heroes, role_of
 from .recorder import write_sidecar
@@ -583,7 +584,7 @@ class Player(QWidget):
         v.addWidget(self.screen, 1)
 
         self.player = QMediaPlayer(self)
-        self.audio = QAudioOutput(self)
+        self.audio = audio_output()
         self.audio.setVolume(0.6)
         self.player.setAudioOutput(self.audio)
         self.player.setVideoOutput(self.video)

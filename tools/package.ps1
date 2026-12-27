@@ -14,3 +14,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($new, $zip, 'Optimal', $true)
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
 Write-Host ("{0}  {1:n0} MB`nSHA-256 {2}" -f $zip, ((Get-Item $zip).Length / 1MB), $hash)
+# the same thing as one program, for people who'd rather not unzip. The Update button in CLUTCH needs the zip.
+$version = [regex]::Match((Get-Content "$PSScriptRoot\..\clipper\__init__.py" -Raw), '__version__ = "([\d.]+)"').Groups[1].Value
+$setup = "$Out\CLUTCH-setup.exe"
+& "$PSScriptRoot\setup\make.ps1" -Zip $zip -Out $setup -Version $version
+Write-Host ("{0}  {1:n0} MB`nSHA-256 {2}" -f $setup, ((Get-Item $setup).Length / 1MB), (Get-FileHash $setup -Algorithm SHA256).Hash)

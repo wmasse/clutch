@@ -250,9 +250,13 @@ class MainWindow(QMainWindow):
         self.matches = MatchesPage(self)
         from .rank_page import RankPage
         self.rank_page = RankPage(self)
+        from .coach_page import CoachPage
+        self.coach = CoachPage(self)
+        self.coach.badge_changed.connect(self.nav_btns[self.page_at("coach")].set_badge)
+        self.coach.watched.connect(lambda: self.rank_page.isVisible() and not self.gaming and self.rank_page.refresh())
         self.matches.badge_changed.connect(self.nav_btns[self.page_at("matches")].set_badge)
         for p in (self.review, self.library, self.montage_page, self.stats_page, self.settings_page, self.matches,
-                  self.rank_page):
+                  self.rank_page, self.coach):
             self.pages.addWidget(p)
         right.addWidget(self.pages, 1)
         h.addLayout(right, 1)
@@ -290,8 +294,8 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- layout bits
     PAGES = (("REVIEW", "review"), ("LIBRARY", "library"), ("MONTAGE", "montage"), ("STATS", "stats"),
-             ("SETTINGS", "settings"), ("MATCHES", "matches"), ("RANK", "rank"))
-    ORDER = (0, 1, 5, 2, 3, 6, 4)  # how the sidebar shows them; the numbers themselves stay as they are
+             ("SETTINGS", "settings"), ("MATCHES", "matches"), ("RANK", "rank"), ("COACH", "coach"))
+    ORDER = (0, 1, 5, 7, 2, 3, 6, 4)  # how the sidebar shows them; the numbers themselves stay as they are
 
     def _sidebar(self) -> QWidget:
         side = QWidget()
@@ -420,6 +424,8 @@ class MainWindow(QMainWindow):
                 w.setVisible(compact)
         for w in (self.figures, self.reset_btn):
             w.setVisible(self.height() >= FIGURES_FROM)
+        for b in self.nav_btns:  # 8 pages and all the buttons under them just fit in the lowest window
+            b.setFixedHeight(40 if self.height() >= 660 else 35)
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
@@ -473,6 +479,28 @@ class MainWindow(QMainWindow):
         if self.pages.currentWidget() is not self.library:
             self._go(self.page_at("library"))
         self.library.focus_search()
+
+    def open_coach(self, path) -> None:
+        """The review of this video; if there is none yet, it's made now."""
+        self._go(self.page_at("coach"))
+        self.coach.open_video(path)
+
+    # ---- for the Rank page
+    def saved_clips(self) -> list:
+        return self.store.saved_clips()
+
+    def show_play(self, p) -> None:
+        """This play's clip, in the Library."""
+        if it := next((c for c in self.store.saved_clips() if c.meta.get("captured_at") == p.at), None):
+            self._go(self.page_at("library"))
+            self.library.open_clip([it], 0)
+
+    def watch_clips(self, paths: list) -> None:
+        for p in paths:
+            self.coach.line.add(p)
+
+    def coach_state(self, path) -> str:
+        return self.coach.line.state(path) or ("failed" if str(path) in self.coach.problems else "")
 
     def page_at(self, name: str) -> int:
         """A page's number, by its name in PAGES."""
@@ -1272,13 +1300,16 @@ class MainWindow(QMainWindow):
             self.review.unload()
             self.library.unload()
             self.montage_page.unload()
+            self.rank_page.unload()
             self.matches.set_gaming(True)
+            self.coach.set_gaming(True)
         else:  # back from the game: pick up clips saved meanwhile and load the one you're on
             self.review.refresh()
             self.review.load_current()
             self.library.load_current()
             self.montage_page.load_current()
             self.matches.set_gaming(False)
+            self.coach.set_gaming(False)
             self._fresh_stats()
             self._show_check()
             self._offer_name()
@@ -1308,6 +1339,7 @@ class MainWindow(QMainWindow):
             self.library.load_current()
             self.montage_page.load_current()
             self.matches.load_current()
+            self.coach.load_current()
             self._fresh_stats()  # it may be a new day
             self._show_check()
 
@@ -1384,6 +1416,7 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- events
     def on_event(self, kind: str, d: dict) -> None:
         self.matches.on_event(kind, d)
+        self.coach.on_event(kind, d)
         if kind == "state":
             st = d["state"]
             self._show_state(st)
@@ -1533,7 +1566,9 @@ class MainWindow(QMainWindow):
             self.review.unload()
             self.library.unload()
             self.montage_page.unload()
+            self.rank_page.unload()
             self.matches.unload()
+            self.coach.unload()
             self.hide()
             said = "CLUTCH is still clipping", "Right-click the tray icon to quit."
             if self.s["general"]["sound_on_clip"]:
@@ -1598,6 +1633,7 @@ class MainWindow(QMainWindow):
         clip = self.library.clip  # a name or tag you're still typing. Not in a hurry: a problem would wait for a click
         typed = () if hurry else (clip._save_name, clip.details.finish)
         for step in (self.stats.flush, *typed, self._unhook_hotkeys, self.matches.shutdown,
+                     self.coach.shutdown,
                      lambda: self._finish_saves(2.5 if hurry else SAVE_WAIT, quiet=hurry),
                      self.stats.flush,  # that clip counts too
                      self.montage_page.shutdown, lambda: self.runner and self.runner.stop(), self.tray.hide):

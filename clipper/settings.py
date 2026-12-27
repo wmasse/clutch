@@ -76,6 +76,12 @@ DEFAULTS: dict = {
         "hero_check_seconds": 2.0,
         "hero_min_score": 0.55,
     },
+    "coach": {
+        "auto_recordings": True,      # review a full recording by itself once you've left the game
+        "auto_clips": True,           # and new clips, mostly to measure your aim
+        "dpi": 0, "sens": 0.0, "scope": 0.0,  # your mouse and in-game sensitivity; 0 = not filled in
+        "fov": 103,
+    },
     "heroes": {
         "manual_hero": "",            # set from the app; "" = auto-detect
         "extra": {},                  # {"Damage": ["New Hero"]} for heroes released after this build

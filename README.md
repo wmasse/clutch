@@ -9,6 +9,8 @@ https://github.com/user-attachments/assets/3088154c-1360-4dcd-8e43-6ba3ac4f30fa
 - **It reads the screen, never the game's memory or files.** It shows you nothing about the match while you play.
 - **Every hero has their own rules.** Two kills with a headshot on Widowmaker, one kill off the map on anyone.
 - **One key to keep a clip.** Trim it, copy it for Discord, or export it without your voice chat.
+- **A coach for afterwards.** Record a match and see what cost you most, with the moments to watch, and whether your
+  flicks go too far. Made from your videos after the game, on your PC.
 - **Montages on the beat.** Pick a song, press one button.
 - **Light.** 0.92% of the processor while watching, measured on a Ryzen 7 3700X.
 - **Yours.** No account, no ads, no watermark. Clips stay on your PC unless you upload them.
@@ -17,18 +19,19 @@ For Windows 10 and 11, with [OBS Studio](https://obsproject.com).
 
 ## Download
 
-1. Get **CLUTCH-windows.zip** from [Releases](https://github.com/wmasse/clutch/releases/latest).
-2. Right-click it, choose **Extract All**, and put the CLUTCH folder somewhere you can keep it, like Documents
-   (not Program Files: CLUTCH keeps its settings next to CLUTCH.exe).
-3. Open **CLUTCH.exe**. Windows may say it protected your PC, because the app isn't signed. If you got it from the page
-   above, press **More info**, then **Run anyway**.
+1. Get **CLUTCH-setup.exe** from [Releases](https://github.com/wmasse/clutch/releases/latest) and open it.
+2. Windows may say it protected your PC, because the app isn't signed. If you got it from the page above, press
+   **More info**, then **Run anyway**.
+3. Press **Install**. It needs no administrator rights and puts CLUTCH in the Start menu and on your desktop.
+
+**Rather not install?** Get **CLUTCH-windows.zip** instead, choose **Extract All**, and open **CLUTCH.exe** in a folder you
+can keep, like Documents (not Program Files: CLUTCH keeps its settings next to CLUTCH.exe).
 
 **Updating:** when there's a new version CLUTCH says so at the top of its window. Press **Update**: it downloads it, checks
 it, closes and opens again. Your clips, settings and stats stay. If anything goes wrong, the version you had is put back.
 
-**From 0.2.0**, which has no Update button yet: download and extract the new zip anywhere, open the **CLUTCH.exe** in it
-and press **Update**. It finds the CLUTCH you already have and updates that one. Afterwards you can delete the folder you
-just extracted. From then on it's one button.
+**From 0.2.0**, which has no Update button yet: open the new **CLUTCH-setup.exe** and press **Update**. It finds the CLUTCH
+you already have and updates that one. From then on it's one button.
 
 It's new to other PCs: so far it's been used every day by one player, the person who makes it. If something goes wrong,
 [tell me here](https://github.com/wmasse/clutch/issues).
@@ -89,7 +92,7 @@ In-game shortcuts: Alt + the first letter of the action. Change them in Settings
 | `E` | export: trimmed, Discord size, or Shorts/TikTok |
 | `F` / `M` / `F2` / `H` / `B` | full screen / mute / rename / hero / favorite |
 | `Ctrl+Z` | bring back what you deleted last |
-| `Ctrl+1` to `Ctrl+7`, `Ctrl+F` | change page, search |
+| `Ctrl+1` to `Ctrl+8`, `Ctrl+F` | change page, search |
 
 **Review:** new clips wait here. ◆ marks your kills on the timeline (red = lethal headshot). Words beside the hero
 show ultimate and environmental kills, and ultimates you ate.
@@ -130,10 +133,13 @@ Turn it off in Settings > Recording.
 **Stats:** final blows, lethal headshots, ultimate kills, deaths, best life, clips captured, keep rate, best combo, top
 heroes and the last 14 days. Ultimate kills and deaths are counted from the version that added them.
 
-**Rank:** Bronze to Champion for your clips, overall and per role. It looks at how many kills a clip has, how close
-together they were and the headshots for that hero, never at your rank in the game. Keep 5 clips with 2 or more kills to get
-placed. The scale it compares with is built in and modelled on an average player, not made from other people's clips.
-Nothing is sent anywhere.
+**Rank:** Bronze to Champion for your clips, overall and per role, never your rank in the game. Kills count most, then being
+outnumbered, headshots, opening the fight, speed, low health and big flicks. Ultimate kills and tidying up after a won fight
+count less. Kills, headshots and speed are known at once; the rest once the coach has watched the clip. The Practice Range,
+and a Play of the Match that repeats a clip, are left out. Each clip says why it got its rank. If you see it differently,
+**Compare two clips** teaches CLUTCH your taste. "Best plays" in the Library and a montage's own choice use the same score.
+Keep 5 clips with 2 or more kills to get placed. The plays you're compared with are modelled on an average player, not made
+from other people's clips. Nothing is sent anywhere.
 
 **Tuning:** Settings > Clips sets how many kills, the time window, and the extra rules per hero. If kills are missed or
 things that aren't kills get clipped, see Settings > Advanced.
@@ -144,6 +150,25 @@ higher setting. If the game feels less smooth, untick *Record in 1080p60* in Set
 resolution in OBS (Settings > Video).
 
 **Extra events** (team wipe banner, POTG...): `python calibrate.py --add-event "Team Wipe" --points 3 --force-clip`
+
+## The coach
+
+`Alt+R` starts and stops a full recording. After the match, press **Coach** on it in Matches: a review takes about half
+as long as the match did, and waits while you play. You get one habit to fix first and at most two more, and a note on
+every death that goes back to the decision before it. New clips are looked at by themselves (Settings > Coach).
+
+**Patterns** counts the same things over all your matches: what keeps coming back, whether it's getting better, and
+whether the common thread is where you stand. It takes three matches before it's sure of anything.
+
+The advice comes from public reviews by coaches and top players, and names them. It is worked out from what your screen
+showed: health, abilities, where hits came from, how long you watched one line. It can't see the map or your
+teammates' plans, so a note about your position says what gave it away. Widowmaker is covered best.
+
+**Aim** shows how your flicks end: in one movement, past the target, or short of it. It says nothing about your
+sensitivity before 100 flicks from 3 videos, and it can't see where the enemy was, only where you fired.
+
+The reviews read the picture at 1920x1080 with the normal interface. They're made on your PC, after the game, and shown
+only in the CLUTCH window. Blizzard hasn't approved this or any tool like it.
 
 ## YouTube (optional)
 
@@ -164,7 +189,8 @@ resolution in OBS (Settings > Video).
 
 ## Building the download
 
-`tools\build.ps1 -NoInstall` builds the app and tries it out; `tools\package.ps1` zips it. It expects a Python environment
+`tools\build.ps1 -NoInstall` builds the app and tries it out; `tools\package.ps1` makes the zip and
+CLUTCH-setup.exe. It expects a Python environment
 in `%USERPROFILE%\.venvs\clutch`. The montage maker's two AI tools are optional and go in `vendor\rife`
 ([rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan), model rife-v4.6) and `vendor\realesrgan`
 ([Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan), model realesr-animevideov3).

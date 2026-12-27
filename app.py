@@ -4,6 +4,7 @@
   CLUTCH.exe --tray          start hidden in the tray (used by "start with Windows")
   CLUTCH.exe --calibrate ... run the calibration tool
   CLUTCH.exe --montage ...   make a montage (started by the Montage page)
+  CLUTCH.exe --coach VIDEO   review a recording or clip (started by the Coach page)
   CLUTCH.exe --check FOLDER  try out this build without showing or changing anything (see tools/build.ps1)
 """
 import os
@@ -38,6 +39,10 @@ def run() -> int:
         del sys.argv[1]
         from clipper.maker.montage import run as montage
         return montage() or 0
+    if len(sys.argv) == 3 and sys.argv[1] == "--coach":
+        _reopen_output()
+        from clipper.coach.work import main as coach
+        return coach(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "--calibrate":
         from clipper.calibrate import main as calibrate
         return calibrate(sys.argv[2:])

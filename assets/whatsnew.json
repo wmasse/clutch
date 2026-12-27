@@ -1,6 +1,68 @@
 {
   "releases": [
     {
+      "version": "0.5.0",
+      "date": "2026-12-27",
+      "sub": "A coach that goes back to the decision before the death.",
+      "note": "Built on public reviews by coaches and top players. It only knows what your screen showed, so watch the moment before you believe it.",
+      "highlights": [
+        {"icon": "coach", "title": "Death by death", "show": "coach",
+         "text": "Every death gets a note: what went wrong seconds before it, what to do instead, and a button to watch it."},
+        {"icon": "stats", "title": "Patterns across games", "show": "coach",
+         "text": "Out of position again and again? Leaving too late? Clutch counts it over your matches and says so."},
+        {"icon": "tick", "title": "No more beginner advice", "show": "coach",
+         "text": "A fair trade is called one. Dying with your ultimate ready isn't a mistake by itself, and overtime counts."}
+      ],
+      "changes": {
+        "Coach": [
+          "It notices how long you watched one line, where the first hit came from, and whether your way out was ready",
+          "One habit to fix first, with one rule for the next game",
+          "A new look, with your matches first",
+          "Reviews from before are made again"
+        ]
+      }
+    },
+    {
+      "version": "0.4.0",
+      "date": "2026-12-27",
+      "sub": "Meet the coach, and a rank that knows a good clip.",
+      "note": "Reviews are made from your videos after the game. Nothing is shown or measured while you play. Blizzard hasn't approved this or any tool like it.",
+      "highlights": [
+        {"icon": "coach", "title": "Your matches, reviewed", "show": "coach",
+         "text": "Record a match and see what to work on first: your deaths, fights and ultimates, with the moments to watch."},
+        {"icon": "stats", "title": "Your aim, measured", "show": "coach",
+         "text": "Do your flicks go too far or stop short? After enough of them, Clutch says whether to touch your sensitivity."},
+        {"icon": "rank", "title": "A better clip rank", "show": "rank",
+         "text": "It now sees if you were outnumbered or just tidying up, says why, and learns from which clips you like."}
+      ],
+      "changes": {
+        "Rank": [
+          "Each clip says what makes it good or not: outnumbered, opening the fight, low health, headshots, flicks",
+          "The Practice Range and a Play of the Match that repeats a clip no longer count",
+          "Compare two clips and CLUTCH learns what you think is good",
+          "Best plays in the Library and the clips a montage picks use the same score"
+        ],
+        "Kills and deaths": [
+          "Your old kills, shown again in the kill cam, are no longer counted as new ones",
+          "With some short names, a training bot that fell was counted as you dying"
+        ],
+        "Fixes": [
+          "CLUTCH could freeze, rarely, when a video stopped"
+        ]
+      }
+    },
+    {
+      "version": "0.3.5",
+      "date": "2026-12-27",
+      "sub": "No more kills that never happened.",
+      "note": "Mostly for short names. Clips you already have keep the kills they were saved with.",
+      "highlights": [
+        {"icon": "tick", "title": "Only your own name counts", "show": "matches",
+         "text": "A longer name that ends like yours, such as GHOST for HOST, is no longer taken for you."}
+      ],
+      "changes": {}
+    },
+    {
       "version": "0.3.4",
       "date": "2026-12-27",
       "sub": "Only real games end up in Review.",

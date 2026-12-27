@@ -75,10 +75,11 @@ def press(win, key, mod=Qt.NoModifier):
 
 
 def test_keys_change_page_and_mark_it(win):
-    names = ("review", "library", "matches", "montage", "stats", "rank", "settings")
+    names = ("review", "library", "matches", "coach", "montage", "stats", "rank", "settings")
     down = sorted(win.nav_btns, key=lambda b: b.y())
     assert [b.text().split()[0].lower() for b in down] == list(names)
-    for name, b, key in zip(names, down, (Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4, Qt.Key_5, Qt.Key_6, Qt.Key_7)):
+    for name, b, key in zip(names, down, (Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4, Qt.Key_5, Qt.Key_6, Qt.Key_7,
+                                           Qt.Key_8)):
         press(win, key, Qt.ControlModifier)
         i = win.page_at(name)
         assert b is win.nav_btns[i] and win.pages.currentIndex() == i and win.nav_btns[i].isChecked()
@@ -450,7 +451,7 @@ def test_an_error_while_closing_does_not_stop_the_rest(win, closing, monkeypatch
 def test_matches_sits_after_library_and_keeps_the_other_numbers(win):
     lay = win.nav_btns[0].parentWidget().layout()
     shown = sorted(win.nav_btns, key=lay.indexOf)
-    assert [b.name for b in shown] == ["REVIEW", "LIBRARY", "MATCHES", "MONTAGE", "STATS", "RANK", "SETTINGS"]
+    assert [b.name for b in shown] == ["REVIEW", "LIBRARY", "MATCHES", "COACH", "MONTAGE", "STATS", "RANK", "SETTINGS"]
     assert win.pages.widget(5) is win.matches and win.page_at("matches") == 5
     win.matches.badge_changed.emit("2 left")
     assert "2 left" in win.nav_btns[5].text()
@@ -776,7 +777,7 @@ def test_filing_gives_up_when_the_window_is_too_busy(win, shelf, monkeypatch):
 
 
 def test_open_stats_show_the_game_you_just_played(win):
-    press(win, Qt.Key_5, Qt.ControlModifier)
+    press(win, Qt.Key_6, Qt.ControlModifier)
     page = win.stats_page
     assert page.isVisible()
     shown = []

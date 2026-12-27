@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QApplication, QBoxLayout, QComboBox, QCompleter, 
                                QInputDialog, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
                                QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import icons, widgets
+from . import icons, looks, widgets
 from . import theme as T
 from .cards import ClipView
 from .common import bin_clip, retry, run_with_progress
@@ -358,8 +358,7 @@ class HeroGrid(QWidget):
 class ClipGrid(QWidget):
     taught = Signal(str, str)
     SORTS = {"Newest": None, "Oldest": None,
-             "Best plays": lambda c: (-(c.meta.get("score") or 0), -(c.meta.get("kills") or 0),
-                                      -(c.meta.get("headshots") or 0)),
+             "Best plays": lambda c: -looks.value(c.meta),
              "Most kills": lambda c: -(c.meta.get("kills") or 0),
              "Most headshots": lambda c: -(c.meta.get("headshots") or 0),
              "Favorites first": lambda c: not c.meta.get("fav"), "Largest files": None}

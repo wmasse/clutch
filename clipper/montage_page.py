@@ -20,13 +20,14 @@ from typing import TYPE_CHECKING, Optional
 
 from PySide6.QtCore import QEvent, QPointF, QProcess, QProcessEnvironment, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
+from PySide6.QtMultimedia import QMediaMetaData, QMediaPlayer
 from PySide6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                                QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar,
                                QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import icons
+from . import icons, looks
 from . import theme as T
+from .audioout import audio_output
 from .cards import ClipView
 from .common import retry
 from .controls import (Dropdown, Elided, EmptyState, Menu, Notice, PageHeader, Segmented, button, card, confirm, label, no_wheel)
@@ -536,7 +537,7 @@ class MontagePage(QStackedWidget):
         mv.addWidget(self.preview)
 
         self.player = QMediaPlayer(self)
-        self.audio = QAudioOutput(self)
+        self.audio = audio_output()
         self.audio.setVolume(0.6)
         self.player.setAudioOutput(self.audio)
         self.slider.sliderMoved.connect(self._seek)
@@ -1127,7 +1128,7 @@ class MontagePage(QStackedWidget):
     def _best(items: list[ClipItem], used_too: bool) -> set[Path]:
         all_ = [c for c in items if c.meta.get("markers")]  # clips saved by hand are yours to add
         pool = [c for c in all_ if not c.montages] or (all_ if used_too else [])
-        pool.sort(key=lambda c: (-c.meta.get("score", 0), -c.meta.get("kills", 0)))
+        pool.sort(key=lambda c: -looks.value(c.meta))
         return {c.path for c in pool[:MOST]}
 
     def _choose(self, paths: set[Path]) -> None:

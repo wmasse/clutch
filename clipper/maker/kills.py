@@ -4,6 +4,7 @@ the crosshair has the same shape every time (bright for ~4 frames at 30 fps, the
 Players can choose another colour for enemies: a clip without a red skull is searched again in every other colour."""
 import glob, json, os
 import cv2, numpy as np
+from .. import looks
 
 SAVED = os.path.expanduser(r"~\Videos\OW Clipper\Saved")
 LAG = .40                                                     # Clutch's usual delay, used when the skull is hidden
@@ -15,7 +16,7 @@ def info(path):
     side = os.path.splitext(path)[0] + ".json"
     m = json.load(open(side, encoding="utf-8")) if os.path.exists(side) else {}
     d["fps"] = 60 if d["fps"] > 45 else 30
-    d.update(hero=m.get("hero") or "Unknown", score=m.get("score", 0), title=m.get("title") or m.get("label", "Clip"), montages=m.get("montages") or [],
+    d.update(hero=m.get("hero") or "Unknown", score=round(looks.value(m), 2) if m.get("markers") else 0, title=m.get("title") or m.get("label", "Clip"), montages=m.get("montages") or [],
              marks=[(d["n"] / d["fps"] + x["t_from_end"], bool(x["hs"])) for x in m.get("markers", [])],
              game=m["audio_tracks"].index("game") if "game" in m.get("audio_tracks", []) else None)
     return d

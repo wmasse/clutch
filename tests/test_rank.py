@@ -9,14 +9,27 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-import rank_scale  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
-from clipper import rank as R, settings as S, theme as T  # noqa: E402
-from clipper.rank_page import RankPage  # noqa: E402
+from clipper import looks, rank as R, score, settings as S, theme as T  # noqa: E402
+from clipper.rank_page import PlayRow, RankPage  # noqa: E402
+from clipper.store import ClipItem  # noqa: E402
 from clipper.stats import Stats, combine  # noqa: E402
 
 START = datetime(2026, 12, 1, 20)
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "DATA_DIR", tmp_path)
+
+
+def saw(p, *odds, **kw):
+    """The coach watched this play: (us, them) at each kill."""
+    odds = odds or ((5, 5),) * p.kills
+    look = {"v": 1, "kind": "match", "size": 5, "ghosts": 0, "died": None, "kills": [
+        {"t": 2.0 * i, "head": False, "us": a, "them": b, "health": 100, "flick": 0} for i, (a, b) in enumerate(odds)], **kw}
+    looks.shared().add([{"captured_at": p.at, "look": look}])
+    return p
 
 
 def play(i=0, hero="Cassidy", kills=3, heads=0, secs=6.0, ult=0):
@@ -30,12 +43,6 @@ def test_harder_plays_score_higher():
     assert play(kills=6, heads=6, secs=3).sr <= R.HIGHEST and play(kills=2, secs=30).sr >= R.LOWEST
 
 
-def test_heroes_are_compared_with_their_own_kind():
-    assert play(hero="Widowmaker", heads=2).beats < play(hero="Bastion", heads=2).beats
-    assert play(hero="Reinhardt", heads=2).beats == play(hero="Reinhardt").beats  # a hammer has no headshots
-    assert R.headshot_share("Somebody New") == R.USUAL
-
-
 def test_tiers_and_divisions():
     assert [R.name(sr) for sr in (1000, 1099, 1100, 1499, 1500, 2464, 4999, 5000)] == [
         "Bronze 5", "Bronze 5", "Bronze 4", "Bronze 1", "Silver 5", "Gold 1", "Champion 1", "Champion 1"]
@@ -43,19 +50,11 @@ def test_tiers_and_divisions():
     assert steps == list(range(40))
 
 
-def test_the_scale_is_whole():
-    s = R.scale()
-    assert set(s["bits"]) == {str(x) for x in R.SHARES} and R.SCALE.stat().st_size < 4096
-    for row in (s["beats"], *s["bits"].values(), *zip(*s["ladder"])):
-        assert list(row) == sorted(set(row))
-    assert all(len(row) == len(s["beats"]) for row in s["bits"].values())
-
-
 def test_an_average_player_is_gold_however_many_clips_they_keep():
     rnd = random.Random(5)
     for n in (5, 10, 30, 90):
-        ranks = sorted(R.rank([play(i, "Cassidy", k, h, s) for i, (k, s, h) in
-                               enumerate(rank_scale.plays(.3, n, rnd))]).sr for _ in range(200))
+        ranks = sorted(R.rank([play(i, "Cassidy", k, h, s) for i, (k, s, h, _) in
+                               enumerate(score.model(.3, n, rnd))]).sr for _ in range(200))
         assert R.tier(ranks[100])[0] == "Gold", (n, ranks[100])
 
 
@@ -76,6 +75,63 @@ def test_one_play_clipped_twice_counts_once():
     a = play(1)
     b = R.Play((START + timedelta(hours=1, seconds=-20)).isoformat(), a.hero, 3, 0, 6.1)
     assert len(R.rank([a, b, play(2)]).plays) == 2
+
+
+def test_what_does_not_count_is_left_out_and_says_why():
+    ps = [play(i) for i in range(5)]
+    saw(ps[0])
+    saw(ps[1], (None, None), kind="elsewhere", size=0)
+    again = R.Play((START + timedelta(hours=2, minutes=9)).isoformat(), "Cassidy", 3, 0, 6)
+    saw(again, kind="replay", size=0)
+    saw(ps[3], *(), kills=[], ghosts=3)
+    r = R.rank([*ps, again])
+    assert {p.at for p in r.plays} == {ps[0].at, ps[2].at, ps[4].at} and r.sr is None
+    why = {p.at: w for p, w in r.left_out}
+    assert "match" in why[ps[1].at] and "Play of the Match" in why[again.at] and "killer" in why[ps[3].at]
+
+
+def test_a_replay_counts_when_the_play_itself_was_missed():
+    p = saw(play(1), kind="replay", size=0)
+    assert R.rank([p, play(5)]).left_out == () and len(R.rank([p, play(5)]).plays) == 2
+
+
+def test_a_display_whose_counter_is_never_found_loses_no_clips():
+    ps = [saw(play(i), (None, None), kind="elsewhere", size=0) for i in range(5)]
+    assert len(R.rank(ps).plays) == 5
+
+
+def test_a_clip_you_asked_for_counts_once_the_coach_finds_kills_in_it():
+    m = {"captured_at": play(1).at, "manual": True, "kills": 0, "hero": "Ana", "combo_seconds": 0}
+    assert R.play_of(m) is None
+    saw(play(1), (5, 5), (5, 4))
+    assert (p := R.play_of(m)).kills == 2 and p.seconds == 2.0
+
+
+def test_two_clips_to_compare_are_close_and_new():
+    ps = [saw(play(1, kills=2), (3, 5), (3, 4)), saw(play(2, secs=2)), saw(play(3, kills=5)), play(4)]
+    rnd = random.Random(1)
+    a, b = R.pair(ps, [], rnd)
+    asked = [[a.at, b.at]]
+    while two := R.pair(ps, asked, rnd):
+        assert {two[0].at, two[1].at} not in [set(x) for x in asked] and ps[3] not in two
+        asked.append([p.at for p in two])
+    assert len(asked) == 3 and R.pair([], []) is None
+
+
+def test_answers_are_kept_restored_and_cleaned(tmp_path):
+    s = Stats(tmp_path / "stats.json")
+    s.answer(play(1), play(2, kills=4))
+    s.answer(play(2, kills=4), play(1))   # you changed your mind
+    s.flush()
+    (row,) = Stats(s.path).answers()
+    assert row[:2] == [play(2).at, play(1).at] and row[2]["kills"] > row[3]["kills"]
+    assert combine({}, {"answers": [row]}, max)["answers"] == [row] == combine({"answers": [row]}, {"answers": [row]}, max)["answers"]
+    s.path.write_text(json.dumps({"answers": [row, 3, ["a", "b", {}, {"kills": "x"}]]}), encoding="utf-8")
+    s = Stats(s.path)
+    assert s.answers() == [row]
+    s.forget_answers()
+    s.flush()
+    assert Stats(s.path).answers() == []
 
 
 @pytest.mark.parametrize("meta", [{}, {"kills": 0, "captured_at": "x"}, {"kills": 1, "captured_at": "x"}, {"kills": 3},
@@ -105,10 +161,13 @@ def test_plays_are_kept_restored_and_cleaned(tmp_path):
 @pytest.fixture
 def page(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(S, "DATA_DIR", tmp_path)
     T.Fonts.init()
     app.setStyleSheet(T.stylesheet())
-    p = RankPage(SimpleNamespace(stats=Stats(tmp_path / "stats.json"), s=copy.deepcopy(S.DEFAULTS), read_plays=lambda: None))
+    clips = []
+    win = SimpleNamespace(stats=Stats(tmp_path / "stats.json"), s=copy.deepcopy(S.DEFAULTS), read_plays=lambda: None, clips=clips,
+                          saved_clips=lambda: clips, watched=[], opened=[], coach_state=lambda path: "")
+    win.watch_clips, win.show_play = win.watched.extend, win.opened.append
+    p = RankPage(win)
     p.resize(900, 700)
     p.show()
     yield p
@@ -133,6 +192,74 @@ def test_page_before_and_after_placements(page):
     assert page.name.text() == R.name(r.sr) and len(r.counted) == 3
     assert page.lists["counted"][1].count() == 3 and page.lists["other"][1].count() == 6
     assert page.roles["Tank"][1].text() != "Not placed" and page.roles["Support"][2].text() == "0 of 5 clips"
+
+
+def fill(page, n=5):
+    for i in range(n):
+        page.win.stats.play(play(i, kills=2 + i % 3))
+        page.win.clips.append(ClipItem(Path(f"C:/clips/{i}.mp4"), {"captured_at": play(i).at, "markers": []}))
+
+
+def test_the_coach_is_asked_to_watch_what_it_hasnt(page):
+    fill(page)
+    saw(play(0, kills=2), (2, 5), (2, 4))
+    page.refresh()
+    assert page.watch.isVisibleTo(page) and "4 clips below" in words(page) and not page.teach.isVisibleTo(page)
+    page.watch_btn.click()
+    assert sorted(p.name for p in page.win.watched) == ["1.mp4", "2.mp4", "3.mp4", "4.mp4"]
+    page.win.coach_state = lambda path: "waiting"
+    page.refresh()
+    assert "watching 4 clips" in words(page) and not page.watch_btn.isVisibleTo(page)
+    page.win.coach_state = lambda path: "failed"
+    page.refresh()
+    assert not page.watch.isVisibleTo(page)
+
+
+def test_a_row_says_why_and_opens_the_clip(page):
+    fill(page)
+    saw(play(0, kills=2), (2, 5), (2, 4))
+    page.refresh()
+    row = next(r for r in page.findChildren(PlayRow) if "2 against 5" in r.accessibleName())
+    row.click()
+    assert page.win.opened[0].at == play(0).at
+
+
+def test_comparing_two_clips_teaches_the_score(page, monkeypatch):
+    from clipper import rank_page
+    monkeypatch.setattr(rank_page.Player, "load", lambda *a, **k: None)
+    monkeypatch.setattr(rank_page, "confirm", lambda *a, **k: True)
+    fill(page)
+    for i in range(5):
+        saw(play(i, kills=2 + i % 3), *[(5 - i, 5)] * (2 + i % 3))
+    page.refresh()
+    page.teach_btn.click()
+    d = page.dialog
+    two = d.two
+    d.second.click()
+    assert page.win.stats.answers()[0][:2] == [two[1].at, two[0].at] and "1 answer" in d.count.text()
+    skipped = d.two
+    d.skip.click()
+    assert d.two is None or {p.at for p in d.two} != {p.at for p in skipped}
+    while d.two:
+        d.first.click()
+    assert not d.first.isEnabled()
+    d.accept()
+    n = len(page.win.stats.answers())
+    assert f"{n} answers so far" in words(page) and looks.shared().weights != score.WEIGHTS
+    page.forget_btn.click()
+    assert looks.shared().weights == score.WEIGHTS and not page.forget_btn.isVisibleTo(page)
+
+
+def test_the_comparison_closes_when_you_go_back_to_the_game(page, monkeypatch):
+    from clipper import rank_page
+    monkeypatch.setattr(rank_page.Player, "load", lambda *a, **k: None)
+    fill(page)
+    for i in range(5):
+        saw(play(i, kills=2 + i % 3))
+    page.refresh()
+    page.compare()
+    page.unload()
+    assert page.dialog is None
 
 
 @pytest.mark.parametrize("px", [34, 48, 112])

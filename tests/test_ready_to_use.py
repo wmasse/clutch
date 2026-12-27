@@ -91,8 +91,8 @@ def test_headshots_wait_for_your_name(pc):
 
 def test_nothing_personal_comes_with_clutch():
     """Only the known files: no name, no kill feed, no settings, and no notes inside a picture."""
-    want = {"clutch.ico", "clutch.png", "kill_skull.png", "whatsnew.json", "rank_scale.json", "taught/headshot.png",
-            "taught/feed_letters.png",
+    want = {"clutch.ico", "clutch.png", "kill_skull.png", "whatsnew.json", "taught/headshot.png",
+            "taught/feed_letters.png", "taught/digits.png", "taught/scope_lines.png", "taught/overtime.png",
             *(f"taught/heroes/{ascii_name(n)}.png" for n in ROSTER)}
     assert {p.relative_to(ASSETS).as_posix() for p in ASSETS.rglob("*") if p.is_file()} == want
     for p in (ASSETS / "taught").rglob("*.png"):
@@ -105,6 +105,13 @@ def test_nothing_personal_comes_with_clutch():
         h, w = imread(p, 0).shape
         if p.name == "feed_letters.png":  # the alphabet, one letter to a tile and no name
             assert (h, w) == (bots.TALL + 1, bots.TILE * len(bots.LETTERS))
+            continue
+        if p.name in ("digits.png", "scope_lines.png", "overtime.png"):  # the numbers 0 to 9, the sniper scope's own lines, a word
+            assert (h, w) == {"digits.png": (32, 30 * 24), "scope_lines.png": (360, 640), "overtime.png": (33, 116)}[p.name]
+            if p.name == "scope_lines.png":  # where the party, the chat and the kill feed show names: plain grey
+                img = imread(p, 0)
+                assert all((img[t:b, l:r] == 132).all() for l, t, r, b in
+                           ((0, 125, 75, 160), (0, 200, 140, 232), (0, 20, 80, 60), (440, 0, 640, 54)))
             continue
         assert (h, w) == (130, 518) if p.parent.name == "heroes" else h <= 32 and w <= 32  # too small for a name
 
