@@ -624,8 +624,20 @@ class MainWindow(QMainWindow):
                 self._emit("newer", {"release": found})
         threading.Thread(target=look, name="clutch-update", daemon=True).start()
 
+    def check_for_update(self) -> None:
+        """You pressed Check for updates: always look, and always answer."""
+        def look():
+            found, problem = None, ""
+            try:
+                found = update.check(whatsnew.version())
+            except update.UpdateError as e:
+                problem = str(e)
+            self._emit("update_checked", {"release": found, "problem": problem})
+        threading.Thread(target=look, name="clutch-update-asked", daemon=True).start()
+
     def _show_update(self, release) -> None:
         self._update = release
+        self.settings_page.show_update(release)
         if release.version != self._update_closed:
             self.newer.show_message(f"CLUTCH {release.version} is out. You have {whatsnew.version()}.", "info",
                                     ("Update", self.update_now))
@@ -1454,6 +1466,12 @@ class MainWindow(QMainWindow):
             self._backed_up(d["made"], d["problem"])
         elif kind == "newer":
             self._show_update(d["release"])
+        elif kind == "update_checked":
+            if d["release"]:
+                self._update_closed = ""  # you asked, so say it, also if you closed the message before
+                self._show_update(d["release"])
+            else:
+                self.settings_page.show_update(None, d["problem"])
         elif kind == "recovered":
             self._refresh_lists()
         elif kind == "settings_lost":

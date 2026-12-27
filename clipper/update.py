@@ -65,14 +65,24 @@ def _open(url: str):
     return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "CLUTCH"}), timeout=30)
 
 
-def newer(current: str) -> Release | None:
-    """A release newer than `current`, or None: also when GitHub can't be reached, since that can wait."""
+def check(current: str) -> Release | None:
+    """A release newer than `current`, or None if you have the newest. UpdateError if that can't be found out."""
     try:
         with _open(API) as r:
             found = read(json.loads(r.read(1 << 20)))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        raise UpdateError("Couldn't reach GitHub. Check your internet connection and try again.") from e
+    if not found or not number(current):
+        raise UpdateError("Couldn't tell which version is the newest. Try again later.")
+    return found if number(found.version) > number(current) else None
+
+
+def newer(current: str) -> Release | None:
+    """The same for the daily look: a problem can wait until the next one."""
+    try:
+        return check(current)
+    except UpdateError:
         return None
-    return found if found and number(current) and number(found.version) > number(current) else None
 
 
 def fetch(rel: Release, app: Path, progress: Callable[[float], None] = lambda _f: None) -> Path:

@@ -14,12 +14,12 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBo
                                QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from . import settings as S
-from . import theme as T
+from . import theme as T, whatsnew
 from .backup_ui import BackupPanel
 from .combo import ClipRequest
 from .controls import Dropdown, EmptyState, PageHeader, button, card, label, no_wheel
 from .recorder import format_name
-from .settings import save_settings
+from .settings import FROZEN, save_settings
 from .store import folder_problem
 
 if TYPE_CHECKING:
@@ -366,6 +366,8 @@ class SettingsPage(QWidget):
             self.widgets[(sec, key)], self.rows[(sec, key)] = (kind, value), row
             if key == "obs_password":
                 self._add_test(row)
+            elif key == "check_updates":
+                self._add_update(row)
             elif key == "filename":
                 self.example = label("", "caption", T.TEXT_2, wrap=True)
                 row.layout().addWidget(self.example)
@@ -386,6 +388,43 @@ class SettingsPage(QWidget):
         h.addWidget(self.obs_result, 1)
         h.addWidget(self.obs_btn, 0, Qt.AlignTop)
         row.layout().addLayout(h)
+
+    def _add_update(self, row: Row) -> None:
+        h = QHBoxLayout()
+        h.setContentsMargins(29, T.S1, 0, 0)  # under the words, not under the tick box
+        h.setSpacing(T.S3)
+        self.update_result = label(f"You have CLUTCH {whatsnew.version()}.", "caption", T.TEXT_2, wrap=True)
+        self.update_result.setTextFormat(Qt.PlainText)
+        self.update_btn = button("Check for updates", self._check_updates)
+        self._update_found = False
+        h.addWidget(self.update_result, 1)
+        h.addWidget(self.update_btn, 0, Qt.AlignTop)
+        row.layout().addLayout(h)
+
+    def _check_updates(self) -> None:
+        if self._update_found:
+            self.win.update_now()
+            return
+        self.update_btn.setEnabled(False)
+        self._say_update("Looking…", T.TEXT_2)
+        self.win.check_for_update()
+
+    def _say_update(self, words: str, color: str) -> None:
+        self.update_result.setText(words)
+        self.update_result.setStyleSheet(f"color:{color};")
+
+    def show_update(self, release, problem: str = "") -> None:
+        """What came out of looking for a new version, whoever asked for it."""
+        have = whatsnew.version()
+        self.update_btn.setEnabled(True)
+        self._update_found = bool(release) and FROZEN  # from source there's nothing to put in place
+        self.update_btn.setText("Update" if self._update_found else "Check for updates")
+        if release:
+            self._say_update(f"CLUTCH {release.version} is out. You have {have}.", T.ACCENT_2)
+        elif problem:
+            self._say_update(problem, T.WARN)
+        else:
+            self._say_update(f"You have the newest version, {have}.", T.GOOD)
 
     def _unsaved_bar(self) -> QWidget:
         self.bar, v = card(pad=T.S3)

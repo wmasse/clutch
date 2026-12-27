@@ -278,3 +278,42 @@ def test_when_it_looks(win, monkeypatch, looked):  # noqa: F811
     win.gaming = False
     win.s["general"]["check_updates"] = False
     assert not looks()
+
+
+def test_check_for_updates_always_answers(win, monkeypatch):  # noqa: F811
+    from clipper import settings_page
+    page, pressed = win.settings_page, []
+    monkeypatch.setattr(gui, "FROZEN", True)
+    monkeypatch.setattr(settings_page, "FROZEN", True)
+    monkeypatch.setattr(gui.threading, "Thread", lambda target, **k: type("Now", (), {"start": lambda _: target()})())
+    monkeypatch.setattr(win, "_emit", win.on_event)
+    monkeypatch.setattr(win, "update_now", lambda: pressed.append(1))
+    said, rel = page.update_result.text, U.Release("9.0", U.FILES, 189_000_000, "a" * 64)
+    have = gui.whatsnew.version()
+    assert have in said()
+    win.gaming, win.s["general"]["check_updates"] = True, False  # you asked, so it looks all the same
+
+    def offline(_):
+        raise U.UpdateError("Couldn't reach GitHub.")
+    for found, words in ((lambda v: None, "newest"), (offline, "reach GitHub")):
+        monkeypatch.setattr(U, "check", found)
+        page.update_btn.click()
+        assert words in said() and page.update_btn.isEnabled() and page.update_btn.text() == "Check for updates"
+        assert win.newer.isHidden() and not pressed
+    monkeypatch.setattr(U, "check", lambda v: rel)
+    win._update_closed = "9.0"
+    page.update_btn.click()
+    assert "9.0" in said() and have in said() and not win.newer.isHidden() and not pressed
+    assert page.update_btn.text() == "Update"
+    page.update_btn.click()
+    assert pressed == [1]
+
+
+def test_check_says_why_it_doesnt_know(monkeypatch):
+    for broken in (b"<html>", b"[]", b"{}"):
+        monkeypatch.setattr(U, "_open", lambda url, b=broken: io.BytesIO(b))
+        with pytest.raises(U.UpdateError):
+            U.check("0.1.0")
+    monkeypatch.setattr(U, "_open", lambda url: (_ for _ in ()).throw(OSError("offline")))
+    with pytest.raises(U.UpdateError, match="internet"):
+        U.check("0.1.0")
