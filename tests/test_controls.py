@@ -178,7 +178,7 @@ def test_notice_is_only_as_tall_as_its_words(app):
     app.processEvents()
     wide = n.height()
     assert wide <= 60 and w.minimumSizeHint().height() <= 60  # one line, and the page isn't pushed taller
-    w.resize(420, 400)
+    w.resize(340, 400)
     app.processEvents()
     assert n.height() > wide and n.label.height() >= n.label.heightForWidth(n.label.width())  # nothing cut
     w.resize(900, 400)

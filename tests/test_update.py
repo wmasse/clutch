@@ -139,6 +139,12 @@ def test_a_new_copy_finds_the_one_you_use(tmp_path, monkeypatch):
     monkeypatch.setattr(U, "_found", lambda: ["", str(tmp_path / "gone" / "CLUTCH.exe"), str(new / "CLUTCH.exe"),
                                               str(old / "CLUTCH.exe")])
     assert U.one_you_use(new, "0.3.0") == old
+    (new / "data" / "ui").mkdir(parents=True)  # opening it does this, before it can ask
+    (new / "data" / "clutch.log").write_text("")
+    assert U.one_you_use(new, "0.3.0") == old
+    (new / "data" / "settings.json").write_text("{}")  # you chose to keep both, and set this one up
+    assert U.one_you_use(new, "0.3.0") is None
+    (new / "data" / "settings.json").unlink()
     assert U.one_you_use(new, "0.2.0") is None  # not newer
     assert U.one_you_use(old, "0.3.0") is None  # it's in use itself
     (new / "holiday.jpg").write_text("x")  # unpacked between your own files: those must never be copied along

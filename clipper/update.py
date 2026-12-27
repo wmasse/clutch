@@ -157,8 +157,9 @@ def one_you_use(here: Path, current: str) -> Path | None:
     """The folder of the CLUTCH you already have, if `here` is a fresh, newer copy of it. Versions before 0.3.0 can't
     update themselves, so opening the new one offers to do it."""
     try:
-        if {p.name for p in here.iterdir()} != PARTS:  # it has been used, or it lies between other files
-            return None
+        # Just opening it makes a data folder (its window needs small pictures); settings only come from using it.
+        if {p.name for p in here.iterdir()} - {"data"} != PARTS or (here / "data" / "settings.json").exists():
+            return None  # it has been used, or it lies between other files
         for exe in filter(None, map(str.strip, _found())):
             app = Path(exe).parent
             if (Path(exe).name.lower() != "clutch.exe" or not Path(exe).is_file() or app.resolve() == here.resolve()
