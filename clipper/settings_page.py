@@ -44,6 +44,8 @@ FIELDS = [
         ("", "", "Extra clips by hero", "head", None, "Smaller plays that are saved as well, on top of the rule above."),
         ("profiles", "env", "Environmental kills", "bool", None,
          "Knocking someone off the map makes a clip on any hero, even a single kill."),
+        ("profiles", "eat", "Eaten ultimates: D.Va, Sigma and Orisa", "bool", None,
+         "Eating an enemy ultimate makes a clip, even without a kill. Needs your name: see Setup."),
         ("profiles", "sniper", "Ashe, Hanzo and Widowmaker", "bool", None,
          "2 kills in 8 seconds, at least 1 by headshot."),
         ("profiles", "precision", "Cassidy, Freja, Illari, Kiriko, Sojourn and Zenyatta", "bool", None,

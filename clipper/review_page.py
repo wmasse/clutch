@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QMenu,
 
 from . import controls as K, icons, theme as T
 from .cards import ClipView
-from .combo import ASSIST_REASON
+from .combo import ASSIST_REASON, EAT_REASON
 from .common import bin_clip, retry as _retry, run_with_progress
 from .settings import DATA_DIR
 from .store import ClipItem, DriveAway, details
@@ -46,11 +46,13 @@ def badges(meta: dict) -> list[str]:
     for key, one in (("ult_kills", "Ultimate kill"), ("env_kills", "Environmental kill")):
         if n := meta.get(key):
             out.append(one if n == 1 else f"{n} {one.lower()}s")
+    if n := meta.get("ult_eats"):
+        out.append("Ate an ultimate" if n == 1 else f"Ate {n} ultimates")
     why = meta.get("reason") or ""
     if why == ASSIST_REASON:
         out.append("With assists")
     elif why and not why[0].isdigit() and why not in out:  # "2 kills in 5 s" says nothing new
-        if not (meta.get("env_kills") and why == "Environmental kill"):
+        if not (meta.get("env_kills") and why == "Environmental kill" or meta.get("ult_eats") and why == EAT_REASON):
             out.append(why)
     return out
 

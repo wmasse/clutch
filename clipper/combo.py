@@ -7,6 +7,7 @@ from typing import Optional
 STREAK_GAP = 5.0  # in recordings the game carried a streak over 4.4 s and dropped it after 5.9 s
 
 ENV_REASON = "Environmental kill"
+EAT_REASON = "Ate an ultimate"
 ASSIST_REASON = "Multi-kill with assists"
 LABELS = {1: "Kill", 2: "Double", 3: "Triple", 4: "Quad", 5: "Penta", 6: "TeamWipe"}
 
@@ -40,6 +41,7 @@ class ClipRequest:
     env_kills: int = 0
     ult_kills: int = 0
     reason: str = ""  # set when a hero profile asked for this clip, not the main rule
+    eats: list = field(default_factory=list)  # when you ate an ultimate. Not kills: they change no count
 
     @property
     def label(self) -> str:
@@ -47,6 +49,8 @@ class ClipRequest:
             return "Manual"
         if self.reason == ENV_REASON:
             return "EnvKill"
+        if self.reason == EAT_REASON:
+            return "UltEat"
         return LABELS.get(self.kills, f"{self.kills}K") if self.kills else (self.bonuses[0] if self.bonuses else "Clip")
 
     @property
@@ -60,6 +64,7 @@ class ClipRequest:
             "combo_seconds": round(self.duration, 2), **({"reason": self.reason} if self.reason else {}),
             **({"env_kills": self.env_kills} if self.env_kills else {}),
             **({"ult_kills": self.ult_kills} if self.ult_kills else {}),
+            **({"ult_eats": len(self.eats)} if self.eats else {}),
         }
 
 
@@ -195,7 +200,7 @@ class SaveGate:
             if now - self.last_save <= self.manual_gap or now - self.last_no < self.HELD:
                 self.last_no = now
                 return "Already saved: that moment is in the clip you just saved."
-        elif req.end <= self.last_save:
+        elif max([req.end, *req.eats]) <= self.last_save:
             return "Already saved: this combo is in the clip you just saved."
         return ""
 

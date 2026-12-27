@@ -22,6 +22,7 @@ from . import ultkill
 from .combo import STREAK_GAP, ClipRequest, ComboTracker
 from .detect import (TAUGHT_HEADSHOT, TAUGHT_HEADSHOT_H, TAUGHT_HEROES, HeroDetector, Interrupted, KillBarCounter,
                      KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px)
+from .eat import EATERS, EatWatcher
 from .envkill import EnvKillWatcher
 from .hero_profiles import ProfileWatcher
 from .killfeed import KillFeed
@@ -59,12 +60,15 @@ def next_clip(combo: ComboTracker, extra: ProfileWatcher, hero: str, t: float) -
     """A clip from the main rule, or from this hero's profile when the main rule didn't take the kills."""
     req = combo.tick(t)
     hit = extra.tick(t, hero, combo.in_combo or req is not None)
+    if req:
+        req.eats = extra.take_eats()
     if req or not hit or not hit.reason:
         return req
     return ClipRequest(start=hit.start, end=hit.end, kills=len(hit.kills),
                        headshots=sum(k.headshot for k in hit.kills), score=combo._score(hit.kills, []),
                        marks=[(k.t, k.headshot) for k in hit.kills], reason=hit.reason,
-                       env_kills=sum(k.env for k in hit.kills), ult_kills=sum(k.ult for k in hit.kills))
+                       env_kills=sum(k.env for k in hit.kills), ult_kills=sum(k.ult for k in hit.kills),
+                       eats=extra.take_eats())
 
 
 class Engine:
@@ -111,6 +115,7 @@ class Engine:
         self.combo = ComboTracker({**settings["combo"], "headshot_link_seconds": det["headshot_link_seconds"],
                                    "max_combo_seconds": longest_play(settings)})
         self.env = EnvKillWatcher(DATA_DIR / "env_kill_samples") if settings.get("profiles", {}).get("env") else None
+        self.eat = EatWatcher(DATA_DIR / "ult_eat_samples") if settings.get("profiles", {}).get("eat") else None
         self.extra = ProfileWatcher(settings)  # smaller plays that matter for some heroes
         self.hero_det = HeroDetector(DATA_DIR / "heroes", self.regions["hero"], det["hero_min_score"], TAUGHT_HEROES)
         self.manual_hero = settings["heroes"].get("manual_hero", "")
@@ -237,6 +242,16 @@ class Engine:
                         and self.env.check(ln, whole)):
                     ln.kill.env = True
                     log.info("environmental kill (%s)", self.hero)
+
+        if self.eat and feed is not None and self.feed.ready and self.hero in EATERS:
+            for ln in self.feed.lines:
+                if (not ln.kill and ln.seen == t and ln.x is not None and t - ln.born < 2
+                        and (whole := self.feed.whole_line(ln, feed, screen_h)) is not None
+                        and self.eat.check(ln, whole, t, self.feed.fresh(ln))):
+                    self.extra.add_eat(t)
+                    if self.session:
+                        self.session.eat(t)
+                    log.info("ate an ultimate (%s)", self.hero)
 
         if feed is not None and self.feed.ready:
             for ln in self.feed.lines:

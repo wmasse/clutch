@@ -140,6 +140,8 @@ def make_card(item: ClipItem, when: Optional[datetime]) -> Card:
         kills.append((5, "ultimate"))
     if m.get("env_kills"):
         kills.append((4, "environmental"))
+    if m.get("ult_eats"):
+        kills.append((6, "ate ultimate"))
     secs = m.get("duration")
     length = _clock(secs) if isinstance(secs, (int, float)) and secs > 0 else ""
     tags, remark = m.get("tags"), m.get("note")

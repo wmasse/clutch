@@ -26,7 +26,8 @@ LOADING, EMPTY, LIST = 0, 1, 2
 LONGEST = 5 * 60  # seconds: more than this isn't a clip
 MOMENTS = 20      # how many best moments are listed
 WORDS = {"Kill": "One kill", "Double": "Double kill", "Triple": "Triple kill", "Quad": "Quad kill",
-         "Penta": "Penta kill", "TeamWipe": "Team wipe", "EnvKill": "Environmental kill", "Manual": "Clip"}
+         "Penta": "Penta kill", "TeamWipe": "Team wipe", "EnvKill": "Environmental kill", "UltEat": "Ate an ultimate",
+         "Manual": "Clip"}
 
 
 def count(n: int, word: str) -> str:
@@ -213,6 +214,8 @@ class _Moment(QWidget):
             bits.append("ultimate")
         if m.req.env_kills and m.label != "EnvKill":
             bits.append("environmental")
+        if m.req.eats and m.label != "UltEat":
+            bits.append("ate an ultimate")
         if several and m.hero != "Unknown":
             bits.insert(1, m.hero)
         self.facts = " · ".join(bits)

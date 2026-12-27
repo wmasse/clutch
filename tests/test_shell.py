@@ -540,6 +540,16 @@ def test_no_file_from_other_recorders_is_not_ready_to_review(win, monkeypatch, b
     assert "ready" not in str(pops) and (len(pops) == 1 and says in pops[0][1] if says else not pops)
 
 
+def test_an_eaten_ultimate_is_announced_as_one(win, monkeypatch, tmp_path):
+    pops = []
+    monkeypatch.setattr(win.toast, "pop", lambda *a: pops.append(a))
+    for label, kills in (("UltEat", 0), ("UltEat", 1), ("Triple", 3)):
+        win.on_event("clip", {"req": SimpleNamespace(kills=kills, headshots=0, label=label, marks=[], eats=[1.0]),
+                              "hero": "Sigma", "path": str(tmp_path / "a.mp4")})
+    assert [p[0] for p in pops] == ["Ate an ultimate", "Ate an ultimate", "Triple kill"]
+    assert "kill" not in pops[0][1] and "1 kill " in pops[1][1] and "ate an ultimate" in pops[2][1]
+
+
 def test_says_once_that_the_game_cannot_be_seen(win, monkeypatch):
     pops, bad = [], {"ok": False, "msg": "CLUTCH can't read the picture of the game."}
     monkeypatch.setattr(win.toast, "pop", lambda *a: pops.append(a))

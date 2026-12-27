@@ -25,7 +25,8 @@
           "Saving a clip does less while you play: CLUTCH no longer starts a second program to read each new clip",
           "The Sounds switch in Settings, App turns off every noise CLUTCH makes",
           "Environmental kills are found now. CLUTCH was looking for an icon a third smaller than the real one",
-          "Other enemy colors and colorblind filters should work now, with nothing to set. Tested on recolored recordings, not yet in a live game"
+          "Other enemy colors and colorblind filters should work now, with nothing to set. Tested on recolored recordings, not yet in a live game",
+          "Eating an ultimate with D.Va, Sigma or Orisa makes a clip, even without a kill. Tested on feed lines put into recordings, not yet on one in a live game"
         ]
       }
     },

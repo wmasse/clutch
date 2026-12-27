@@ -155,7 +155,8 @@ def matcher(query: str):
             bits.append(f"{m['headshots']}headshots headshots")
         ago = (today - when.date()).days
         bits += [w for w, on in (("today", ago == 0), ("yesterday", ago == 1), ("ultimate", m.get("ult_kills")),
-                                 ("environmental", m.get("env_kills")), ("favorite favourite", m.get("fav")),
+                                 ("environmental", m.get("env_kills")), ("ate eaten ultimate", m.get("ult_eats")),
+                                 ("favorite favourite", m.get("fav")),
                                  ("youtube uploaded", m.get("youtube_url")), ("trimmed", m.get("trimmed")),
                                  ("used montage", it.montages), ("manual", m.get("label") == "Manual")) if on]
         tags = f" {plain(' '.join(bits))} "
@@ -1294,7 +1295,8 @@ class ClipPage(QWidget):
             bits.append(plural(m["kills"], "kill"))
         if m.get("headshots"):
             bits.append(plural(m["headshots"], "headshot"))
-        bits += [w for w, on in (("ultimate", m.get("ult_kills")), ("environmental", m.get("env_kills"))) if on]
+        bits += [w for w, on in (("ultimate", m.get("ult_kills")), ("environmental", m.get("env_kills")),
+                                 ("ate an ultimate", m.get("ult_eats"))) if on]
         bits.append(f"{it.when:%a %b} {it.when.day}, {it.when:%H:%M}")
         bits.append("Used in " + ", ".join(it.montages) if it.montages else "Not used in a montage yet")
         self.info.setText(" · ".join(bits))

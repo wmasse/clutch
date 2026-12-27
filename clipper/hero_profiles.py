@@ -9,7 +9,7 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from typing import Iterable, Optional, Sequence
 
-from .combo import ENV_REASON
+from .combo import EAT_REASON, ENV_REASON
 
 
 @dataclass(frozen=True)
@@ -142,14 +142,15 @@ class ProfileHit:
     reason: str                                  # "" = save, then keep it only if a flick is found
     to_check: list = field(default_factory=list)  # kills to run flick.score_clip on
     profile: Profile = PROFILES["standard"]
+    eats: list = field(default_factory=list)      # the ultimates you ate, when that is what the clip is for
 
     @property
     def start(self) -> float:
-        return self.kills[0].t
+        return self.kills[0].t if self.kills else self.eats[0]
 
     @property
     def end(self) -> float:
-        return self.kills[-1].t
+        return self.kills[-1].t if self.kills else self.eats[-1]
 
     def trim(self) -> tuple[float, float]:
         """Suggested clip start and end, on the kills' clock."""
@@ -166,15 +167,34 @@ class ProfileWatcher:
     def __init__(self, settings: dict):
         self.s = settings
         self.kills: list = []
+        self.eats: list[float] = []  # ultimates you ate that aren't in a clip yet
 
     def add_kill(self, kill) -> None:
         self.kills.append(kill)
+
+    def add_eat(self, t: float) -> None:
+        self.eats.append(t)
+
+    def take_eats(self) -> list[float]:
+        """For the clip that is being made now: they are in it."""
+        eats, self.eats = self.eats, []
+        return eats
 
     def tick(self, now: float, hero: str, global_busy: bool) -> Optional[ProfileHit]:
         """global_busy: ComboTracker.in_combo, or it returned a clip this frame."""
         if global_busy:
             self.kills.clear()  # those kills are in the global rule's clip
             return None
+        p = profile_for(hero, self.s)
+        window = max(p.after, global_rule(self.s).window)
+        near = [k for k in self.kills if any(abs(k.t - e) <= window for e in self.eats)]
+        hit = self._tick_kills(now, hero)
+        if self.eats and not (hit and hit.reason) and (
+                now - max([self.eats[-1], *(k.t for k in near)]) >= window or now - self.eats[0] >= self.LONGEST):
+            return ProfileHit(hero, near, EAT_REASON, [], p, list(self.eats))
+        return hit
+
+    def _tick_kills(self, now: float, hero: str) -> Optional[ProfileHit]:
         if not self.kills:
             return None
         p = profile_for(hero, self.s)
