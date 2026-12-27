@@ -56,7 +56,7 @@ class Probe:
 
 def probe(path: Path) -> Probe:
     out = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True, text=True,
-                         encoding="utf-8", errors="replace", creationflags=_NO_WINDOW).stderr
+                         encoding="utf-8", errors="replace", creationflags=_NO_WINDOW | _LOW).stderr
     m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", out)
     if not m:
         raise EditError(f"Couldn't read {Path(path).name}: is it a video?")
@@ -68,6 +68,47 @@ def probe(path: Path) -> Probe:
     return Probe(dur, int(v[1]) if v else 1920, int(v[2]) if v else 1080,
                  float(f[1]) if f else 60.0, "Audio:" in out, len(re.findall(r"Stream #.*Audio:", out)),
                  vc[1] if vc else "", px[1] if px else "", ac[1] if ac else "")
+
+
+def _boxes(f, at: int, end: int):
+    """(kind, where its content starts, where it ends) of each part of an mp4 between two places."""
+    while at + 8 <= end:
+        f.seek(at)
+        head = f.read(16)
+        size, body = int.from_bytes(head[:4], "big"), at + 8
+        if size == 1:
+            size, body = int.from_bytes(head[8:16], "big"), at + 16
+        elif size == 0:
+            size = end - at
+        if size < body - at:
+            return
+        yield head[4:8], body, min(end, at + size)
+        at += size
+
+
+def quick_look(path: Path) -> tuple[float, int] | None:
+    """(length in seconds, sound tracks) of an mp4, read here from a few hundred bytes. You may be playing, and
+    probe() starts a program of 100 MB for this. None if the file doesn't say."""
+    try:
+        with open(path, "rb") as f:
+            moov = next((b for b in _boxes(f, 0, f.seek(0, 2)) if b[0] == b"moov"), None)
+            if not moov:
+                return None
+            seconds, sounds = 0.0, 0
+            for kind, a, b in _boxes(f, *moov[1:]):
+                if kind == b"mvhd":
+                    f.seek(a)
+                    d = f.read(32)
+                    scale, length = (d[20:24], d[24:32]) if d[0] == 1 else (d[12:16], d[16:20])
+                    seconds = int.from_bytes(length, "big") / max(1, int.from_bytes(scale, "big"))
+                elif kind == b"trak":
+                    for _, c, d in (x for x in _boxes(f, a, b) if x[0] == b"mdia"):
+                        for _, h, _ in (x for x in _boxes(f, c, d) if x[0] == b"hdlr"):
+                            f.seek(h + 8)
+                            sounds += f.read(4) == b"soun"
+            return (seconds, sounds) if 0 < seconds < 86400 else None
+    except (OSError, IndexError):
+        return None
 
 
 def plays_anywhere(path: Path, info: Probe) -> bool:

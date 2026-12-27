@@ -113,7 +113,8 @@ def test_every_row_can_be_changed_and_saved(env, tmp_path):
     letters = iter("bdefg")
     for (sec, name), (kind, w) in page.widgets.items():
         old = win.before[sec][name]
-        new = {"bool": lambda: not old, "choice": lambda: "hotkey", "int": lambda: w.value() + w.singleStep(),
+        new = {"bool": lambda: not old, "int": lambda: w.value() + w.singleStep(),
+               "choice": lambda: next(w.itemData(i) for i in (1, 0) if w.itemData(i) != old),
                "float": lambda: w.value() - w.singleStep() if w.value() else w.singleStep(),
                "dir": lambda: str(tmp_path / f"new {name}"), "wide": lambda: "{hero} {date}", "password": lambda: PASSWORD,
                "str": lambda: "127.0.0.1" if name == "obs_host" else f"ctrl+alt+{next(letters)}"

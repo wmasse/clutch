@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Optional
 from .detect import safe_name
 from .recorder import read_sidecar
 from .settings import DATA_DIR, Damaged, read_json, set_aside, write_json
+from .winutil import background
 
 VIDEO_EXT = {".mp4", ".mkv", ".mov", ".flv", ".webm"}
 THUMBS = DATA_DIR / "thumbs"
@@ -74,9 +76,10 @@ def _age(p: Path) -> float:
     return time.time() - max(s.st_mtime, s.st_ctime)
 
 
-def move_file(src: Path, dst: Path) -> None:
+def move_file(src: Path, dst: Path, quietly: bool = False) -> None:
     """Move, or fail leaving only the original. shutil.move copies a file that's in use and then can't
-    delete it, so every retry would leave one more duplicate."""
+    delete it, so every retry would leave one more duplicate. quietly: you may be playing, so a copy to another
+    drive lets the game use the disk first."""
     try:
         os.rename(src, dst)
         return
@@ -85,9 +88,10 @@ def move_file(src: Path, dst: Path) -> None:
             raise
     part = dst.with_name(f"{dst.name}.moving")  # not a video name: half a copy never looks like a clip
     try:
-        shutil.copy2(src, part)
-        with open(part, "rb+") as f:
-            os.fsync(f.fileno())  # really on the other drive before the original goes
+        with background() if quietly else nullcontext():
+            shutil.copy2(src, part)
+            with open(part, "rb+") as f:
+                os.fsync(f.fileno())  # really on the other drive before the original goes
         if part.stat().st_size != src.stat().st_size:
             raise OSError(errno.EIO, "The copy isn't complete", str(dst))
         os.rename(part, dst)

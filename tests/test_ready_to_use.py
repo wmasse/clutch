@@ -91,7 +91,7 @@ def test_headshots_wait_for_your_name(pc):
 
 def test_nothing_personal_comes_with_clutch():
     """Only the known files: no name, no kill feed, no settings, and no notes inside a picture."""
-    want = {"clutch.ico", "clutch.png", "kill_skull.png", "whatsnew.json", "taught/headshot.png",
+    want = {"clutch.ico", "clutch.png", "kill_skull.png", "whatsnew.json", "rank_scale.json", "taught/headshot.png",
             *(f"taught/heroes/{ascii_name(n)}.png" for n in ROSTER)}
     assert {p.relative_to(ASSETS).as_posix() for p in ASSETS.rglob("*") if p.is_file()} == want
     for p in (ASSETS / "taught").rglob("*.png"):

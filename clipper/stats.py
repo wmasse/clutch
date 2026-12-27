@@ -5,12 +5,15 @@ during a fight never waits on the disk.
 
 A clip's hero is sometimes found later, from its picture. What was counted without a hero for such a clip waits
 under "unnamed" (by the clip's captured_at, which it keeps wherever it goes) until name() gives it to the hero.
+
+"plays" holds the numbers of clips you kept, for your rank (rank.py): deleting one later to free up room costs nothing.
 """
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from .rank import Play
 from .settings import DATA_DIR, Damaged, read_json, set_aside, write_json
 
 STATS_PATH = DATA_DIR / "stats.json"
@@ -27,7 +30,7 @@ def _number(v) -> bool:
 
 def tidy(d: dict) -> tuple[dict, bool]:
     """Stats with every part in place, and whether anything had to be left out because it made no sense."""
-    odd, out = False, {k: v for k, v in d.items() if k not in ("days", "heroes", "best", "best_life", "since", "unnamed")}
+    odd, out = False, {k: v for k, v in d.items() if k not in ("days", "heroes", "best", "best_life", "since", "unnamed", "plays")}
     for part in ("days", "heroes"):
         out[part] = {}
         rows = d.get(part, {})
@@ -51,6 +54,12 @@ def tidy(d: dict) -> tuple[dict, bool]:
     odd = odd or good != rows
     if good:
         out["unnamed"] = good
+    rows = d.get("plays", {})
+    good = {k: r for k, r in rows.items() if isinstance(r, list) and len(r) == 5 and isinstance(r[0], str)
+            and all(_number(n) and 0 <= n < 1e6 for n in r[1:])} if isinstance(rows, dict) else {}
+    odd = odd or good != rows
+    if good:
+        out["plays"] = good
     since = d.get("since")
     out["since"] = since if isinstance(since, str) else date.today().isoformat()
     return out, odd
@@ -73,12 +82,16 @@ def combine(a: dict, b: dict, how) -> dict:
     out.pop("unnamed", None)
     if waiting:
         out["unnamed"] = waiting
+    out.pop("plays", None)
+    if plays := {**b.get("plays", {}), **a.get("plays", {})}:
+        out["plays"] = plays
     return out
 
 
 class Stats:
     AFTER = 2.0    # a headshot, an ultimate or your death is seen up to this many seconds after the clip's last kill
     WAITING = 300  # clips without a hero to remember
+    PLAYS = 300    # kept plays to remember for your rank: about 20 KB
 
     def __init__(self, path: Path | None = None):
         self.path = path or STATS_PATH
@@ -170,6 +183,19 @@ class Stats:
                 best["hero"] = hero
         self.dirty = True
         return True
+
+    def play(self, p: Play | None) -> None:
+        """A play you kept, for your rank. Again with other details (you corrected the hero): those replace it."""
+        plays = self.d.get("plays", {})
+        row = p and [p.hero, p.kills, p.headshots, round(p.seconds, 2), p.ult_kills]
+        if not row or plays.get(p.at) == row:
+            return
+        plays[p.at] = row
+        self.d["plays"] = {k: plays[k] for k in sorted(plays)[-self.PLAYS:]}
+        self.dirty = True
+
+    def plays(self) -> list[Play]:
+        return [Play(at, *row) for at, row in self.d.get("plays", {}).items()]
 
     def death(self, hero: str, kills: int, t: float | None = None) -> None:
         self.add("deaths", hero, t=t)

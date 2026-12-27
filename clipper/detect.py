@@ -7,6 +7,7 @@ import sys
 import time
 import unicodedata
 import zlib
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -139,10 +140,13 @@ class TemplateWatcher:
 
 
 class KillBarCounter:
-    """Counts Overwatch's red kill banners (skull + name + score) that stack under the crosshair.
+    """Counts Overwatch's kill banners (skull + name + score) that stack under the crosshair.
 
     A banner is recognised by its white skull icon sitting on crimson, in the strip where banners
     appear. Looking for red alone also counted red bots, enemy outlines and the glow behind "DOUBLE KILL".
+
+    Overwatch can draw enemies in another colour and has colour-blind filters. So when skulls keep turning up
+    that aren't on crimson, it goes by the white skull alone from then on (`other`), whatever is behind it.
     """
 
     # crimson banners sit at hue ~170 (OpenCV 0-180); orange effects are ~10, so they're excluded
@@ -150,6 +154,9 @@ class KillBarCounter:
     TOP, BOTTOM = 0.66, 0.87     # where banners can appear (share of screen height)
     LEFT, RIGHT = 135, 12        # skull's left edge: this many 720p pixels left of the screen centre
     MIN_SCORE, MIN_RED = 0.79, 0.6
+    # By the skull alone: 6,900 frames of real play had 2,601 at 0.83 or more, all banners, and nothing else over 0.75.
+    MIN_SHAPE = 0.82
+    LOOKS, SURE, SHARE = 90, 4, 0.12   # frames with a banner remembered, and how many aren't crimson before `other`
 
     def __init__(self, hue_lo: int = 155, hue_hi: int = 3, min_sat: int = 110, min_val: int = 80,
                  region=(0.36, 0.50, 0.64, 0.88)):
@@ -160,11 +167,44 @@ class KillBarCounter:
         if self.skull is None:
             raise FileNotFoundError("assets/kill_skull.png is missing: reinstall CLUTCH")
         self._bg = self.skull < 130  # the crimson part of the template
+        self._crimson: deque[bool] = deque(maxlen=self.LOOKS)
 
     def mask(self, bgr: np.ndarray) -> np.ndarray:
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
         h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
         return ((h >= self.hue_lo) | (h <= self.hue_hi)) & (s >= self.min_sat) & (v >= self.min_val)
+
+    @property
+    def other(self) -> bool:
+        """The banners aren't crimson for this player."""
+        n = self._crimson.count(False)
+        return n >= self.SURE and n > self.SHARE * len(self._crimson)
+
+    def _find(self, picture: np.ndarray, least: float, red: Optional[np.ndarray] = None) -> list[Match]:
+        th, tw = self.skull.shape
+        res = cv2.matchTemplate(picture, self.skull, cv2.TM_CCOEFF_NORMED)
+        res[~np.isfinite(res)] = 0.0
+        out: list[Match] = []
+        while len(out) < 8:
+            _, score, _, (x, y) = cv2.minMaxLoc(res)
+            if score < least:
+                break
+            res[max(0, y - th // 2):y + th // 2 + 1, max(0, x - tw // 2):x + tw // 2 + 1] = 0.0
+            if red is None or red[y:y + th, x:x + tw][self._bg].mean() >= self.MIN_RED:
+                out.append(Match(x, y, float(score)))
+        return out
+
+    def skulls(self, part: np.ndarray) -> list[Match]:
+        """The banners' skulls in the strip where they appear (720p)."""
+        found = self._find(cv2.cvtColor(part, cv2.COLOR_BGR2GRAY), self.MIN_SCORE, self.mask(part))
+        if found and not self.other:
+            self._crimson.append(True)
+            return found
+        # the darkest of the three colours: white stays white in it, and every other colour is dark
+        shapes = self._find(part.min(axis=2), self.MIN_SHAPE)
+        if found or shapes:
+            self._crimson.append(bool(found))
+        return shapes if self.other else found
 
     def bars(self, bgr: np.ndarray, screen_w: int, screen_h: int) -> list[tuple[int, int, int, int]]:
         """Returns (x1, y1, x2, y2) of each banner inside the region image."""
@@ -185,18 +225,10 @@ class KillBarCounter:
                               interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
         if part.shape[0] < th or part.shape[1] < tw:
             return []
-        res = cv2.matchTemplate(cv2.cvtColor(part, cv2.COLOR_BGR2GRAY), self.skull, cv2.TM_CCOEFF_NORMED)
-        res[~np.isfinite(res)] = 0.0
-        red = self.mask(part)
         out = []
-        while len(out) < 8:
-            _, score, _, (x, y) = cv2.minMaxLoc(res)
-            if score < self.MIN_SCORE:
-                break
-            res[max(0, y - th // 2):y + th // 2 + 1, max(0, x - tw // 2):x + tw // 2 + 1] = 0.0
-            if red[y:y + th, x:x + tw][self._bg].mean() < self.MIN_RED:
-                continue
-            self.last_best = max(self.last_best, float(score))
+        for m in self.skulls(part):
+            x, y = m.x, m.y
+            self.last_best = max(self.last_best, m.score)
             left = int(x0 + (x - 4) / k)  # banners are centred, so the right end mirrors the left
             out.append((max(0, left), int(y0 + (y - 1) / k), min(bgr.shape[1], int(2 * cx - left)),
                         int(y0 + (y + th + 1) / k)))

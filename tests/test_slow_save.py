@@ -129,6 +129,7 @@ def test_the_moment_noted_is_right_before_obs_is_asked(clock, tmp_path, monkeypa
         asked.append(clock.now)
         clock.sleep(1)
     monkeypatch.setattr(r, "_req", req, raising=False)
+    monkeypatch.setattr(r, "_frames", lambda: None)  # that is asked before the moment is noted
     monkeypatch.setattr(recorder, "_wait_until_stable", lambda p: clock.sleep(4))
     monkeypatch.setattr(recorder, "format_name", lambda *a: "clip")
     monkeypatch.setattr(recorder, "_about", lambda *a, **k: {})

@@ -542,7 +542,8 @@ class ReviewPage(QWidget):
                 self.refresh(keep_row=row)
             return None
         self._names.pop(it.path, None)
-        self.win.toast.pop("Saved", f"{hero}  ·  {dst.name}", T.GOOD, 1800)
+        up = self.win.rank_kept(dst)
+        self.win.toast.pop(up or "Saved", f"{hero}  ·  {dst.name}", T.GOOD, 3500 if up else 1800)
         self.refresh(keep_row=row)
         self.win.library.dirty = True
         return dst

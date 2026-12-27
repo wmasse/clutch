@@ -22,12 +22,12 @@ SHAPES = [
     [(100, 46), (82, 46), (77, 0), (100, 0)],
     [(153, 144), (168, 157), (183, 150), (185, 137), (245, 103), (245, 88), (222, 65), (222, 83), (161, 119)],
 ]
-LINE_H = 39                          # lines are compared at this height (a 1080p line)
-SIZES = (16, 18, 20, 22, 24, 26)     # icon heights to try
-# 120 real kill lines without the icon: highest 0.65. The same lines with it drawn in: 116 of 120 reach 0.70.
-MIN_SCORE = 0.70
+LINE_H = 48                          # cut-outs are compared at this height (1080p; killfeed.HALF up and down)
+SIZES = (34, 36, 38)                 # icon heights to try. It's 36 pixels at 1080p, as tall as the line itself
+# Three real ones (Dec 26) reach 0.93-0.97. The rest of 20 recordings, looked at once a second: highest 0.61.
+MIN_SCORE = 0.80
 FRAMES = 3                           # seen this many times on one line
-NEAR = 0.60                          # close calls are kept as pictures, to check against the real game
+NEAR = 0.68                          # close calls are kept as pictures, to check against the real game
 KEEP = 40
 
 

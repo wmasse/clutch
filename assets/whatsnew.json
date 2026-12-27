@@ -1,6 +1,35 @@
 {
   "releases": [
     {
+      "version": "0.3.0",
+      "date": "2026-12-26",
+      "sub": "A rank for your clips, updates with one button, and a quieter CLUTCH.",
+      "note": "Checked with tests and saved clips. Not yet in a live match.",
+      "highlights": [
+        {"icon": "rank", "title": "Your clip rank", "show": "rank",
+         "text": "Bronze to Champion for your best plays, overall and per role. Keep 5 multi-kills to get placed."},
+        {"icon": "refresh", "title": "Updates with one button", "show": "settings:App",
+         "text": "CLUTCH tells you when there's a new version. Press Update and it does the rest."}
+      ],
+      "changes": {
+        "Rank": [
+          "Every multi-kill you keep gets its own rank: kills, how fast they came, and headshots for that hero",
+          "Your rank is the best third of your last 30 kept clips, so keeping more clips doesn't raise it",
+          "It never uses your rank in the game, and nothing is sent anywhere"
+        ],
+        "Updates": [
+          "Looks for a new version once a day, never during a game. You can turn it off in Settings, App",
+          "If an update fails, the version you had is put back"
+        ],
+        "While you play": [
+          "Saving a clip does less while you play: CLUTCH no longer starts a second program to read each new clip",
+          "The Sounds switch in Settings, App turns off every noise CLUTCH makes",
+          "Environmental kills are found now. CLUTCH was looking for an icon a third smaller than the real one",
+          "Other enemy colors and colorblind filters should work now, with nothing to set. Tested on recolored recordings, not yet in a live game"
+        ]
+      }
+    },
+    {
       "version": "0.2.0",
       "date": "2026-12-26",
       "sub": "A new look on every page, and CLUTCH takes better care of your clips.",

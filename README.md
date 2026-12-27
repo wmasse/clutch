@@ -23,7 +23,12 @@ For Windows 10 and 11, with [OBS Studio](https://obsproject.com).
 3. Open **CLUTCH.exe**. Windows may say it protected your PC, because the app isn't signed. If you got it from the page
    above, press **More info**, then **Run anyway**.
 
-To update, quit CLUTCH and extract the new version over the old one. Your `data` folder stays as it is.
+**Updating:** when there's a new version CLUTCH says so at the top of its window. Press **Update**: it downloads it, checks
+it, closes and opens again. Your clips, settings and stats stay. If anything goes wrong, the version you had is put back.
+
+**From 0.2.0**, which has no Update button yet: download and extract the new zip anywhere, open the **CLUTCH.exe** in it
+and press **Update**. It finds the CLUTCH you already have and updates that one. Afterwards you can delete the folder you
+just extracted. From then on it's one button.
 
 It's new to other PCs: so far it's been used every day by one player, the person who makes it. If something goes wrong,
 [tell me here](https://github.com/wmasse/clutch/issues).
@@ -82,10 +87,17 @@ In-game shortcuts: Alt + the first letter of the action. Change them in Settings
 | `E` | export: trimmed, Discord size, or Shorts/TikTok |
 | `F` / `M` / `F2` / `H` / `B` | full screen / mute / rename / hero / favorite |
 | `Ctrl+Z` | bring back what you deleted last |
-| `Ctrl+1` to `Ctrl+6`, `Ctrl+F` | change page, search |
+| `Ctrl+1` to `Ctrl+7`, `Ctrl+F` | change page, search |
 
 **Review:** new clips wait here. ◆ marks your kills on the timeline (red = lethal headshot). Words beside the hero
 show ultimate and environmental kills.
+
+**Sounds**, at the top of **Settings > App**, turns off every noise CLUTCH makes. The "clip saved" pop-up has its own
+switch there.
+
+**Does your game stutter when a clip is saved?** `data\clutch.log` has a line for each one, "saved in", with how long
+OBS took to write it and to which drive. A replay folder on an SSD that isn't the game's drive is the quickest (OBS >
+Settings > Output > Recording Path).
 
 **Library:** every clip you kept, newest first. Search by name, hero, date or kind of kill, and filter by date,
 favorites or clips you haven't used in a montage. Select several (Ctrl/Shift-click) to favorite, delete, join, or use
@@ -107,6 +119,11 @@ Turn it off in Settings > Recording.
 
 **Stats:** final blows, lethal headshots, ultimate kills, deaths, best life, clips captured, keep rate, best combo, top
 heroes and the last 14 days. Ultimate kills and deaths are counted from the version that added them.
+
+**Rank:** Bronze to Champion for your clips, overall and per role. It looks at how many kills a clip has, how close
+together they were and the headshots for that hero, never at your rank in the game. Keep 5 clips with 2 or more kills to get
+placed. The scale it compares with is built in and modelled on an average player, not made from other people's clips.
+Nothing is sent anywhere.
 
 **Tuning:** Settings > Clips sets how many kills, the time window, and the extra rules per hero. If kills are missed or
 things that aren't kills get clipped, see Settings > Advanced.
@@ -131,8 +148,9 @@ resolution in OBS (Settings > Video).
   While Overwatch is focused, the window stops video playback and thumbnail loading.
 - No OBS? Set Recorder to `hotkey` to make it press ShadowPlay (`alt+f10`) or Game Bar's
   save key instead. Set "its clip folder" too, so those clips still show up in Review.
-- Detection depends on your HUD. With other colors (colorblind mode) headshots may be missed; teach the icon again
-  in Setup.
+- **Colorblind modes and other enemy colors** need no setting: CLUTCH notices when enemies aren't red. After you change
+  the color, the first few banners may be missed. White can't work. With a full-strength filter some turrets may count as
+  kills. This was tested on recolored recordings, not yet in a live game, so tell us if kills are missed.
 
 ## Building the download
 

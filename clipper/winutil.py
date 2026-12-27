@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+from contextlib import contextmanager
 from ctypes import wintypes
 
 _IS_WIN = sys.platform == "win32"
@@ -50,6 +51,23 @@ def ensure_shortcuts(exe: str, marker) -> None:
         marker.write_text("ok")
     except Exception as e:  # noqa: BLE001
         print(f"shortcut creation failed: {e}")
+
+
+@contextmanager
+def background():
+    """What this thread does in here waits for everyone else, reading and writing files included."""
+    begin, end = 0x00010000, 0x00020000  # THREAD_MODE_BACKGROUND_BEGIN and _END
+    on = False
+    if _IS_WIN:
+        k = ctypes.WinDLL("kernel32")
+        k.GetCurrentThread.restype = ctypes.c_void_p
+        k.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        on = bool(k.SetThreadPriority(k.GetCurrentThread(), begin))
+    try:
+        yield
+    finally:
+        if on:
+            k.SetThreadPriority(k.GetCurrentThread(), end)
 
 
 def beep(kind: str = "clip") -> None:

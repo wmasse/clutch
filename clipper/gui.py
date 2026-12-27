@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QD
                                QLabel, QMainWindow, QMenu, QMessageBox, QScrollArea, QStackedWidget, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
 
-from . import backup, common, icons, stats, whatsnew
+from . import __version__, backup, common, icons, rank, stats, update, whatsnew
 from . import theme as T
 from .backup_ui import tell, when
 from .common import bin_clip, retry as _retry
@@ -230,7 +230,9 @@ class MainWindow(QMainWindow):
         self.space = Notice("warn")
         self.space.closed.connect(self._space_dismissed)
         self.away = Notice("warn")  # a clip drive that isn't connected
-        self.notices = NoticeArea(self.banner, self.away, self.space)
+        self.newer = Notice("info")  # there's a newer CLUTCH
+        self.newer.closed.connect(self._update_dismissed)
+        self.notices = NoticeArea(self.banner, self.away, self.space, self.newer)
         right.addWidget(self.notices)
         self.pages = QStackedWidget()
         self.review = ReviewPage(self)
@@ -240,8 +242,11 @@ class MainWindow(QMainWindow):
         from .statspage import StatsPage
         self.stats_page = StatsPage(self)
         self.matches = MatchesPage(self)
+        from .rank_page import RankPage
+        self.rank_page = RankPage(self)
         self.matches.badge_changed.connect(self.nav_btns[self.page_at("matches")].set_badge)
-        for p in (self.review, self.library, self.montage_page, self.stats_page, self.settings_page, self.matches):
+        for p in (self.review, self.library, self.montage_page, self.stats_page, self.settings_page, self.matches,
+                  self.rank_page):
             self.pages.addWidget(p)
         right.addWidget(self.pages, 1)
         h.addLayout(right, 1)
@@ -269,11 +274,17 @@ class MainWindow(QMainWindow):
         self.backup_problem, self._backups_failed, self._told_backup = "", 0, False
         self._asking = self._lost in ("broken", "missing")  # until we know there's no backup, or you've chosen
         QTimer.singleShot(500, self._after_start)
+        self._update: update.Release | None = None
+        self._update_closed = ""    # the version you don't want to hear about until CLUTCH starts again
+        self._update_at = -1e9
+        self._update_timer = QTimer(self, interval=1800_000, timeout=self.look_for_update)
+        self._update_timer.start()
+        QTimer.singleShot(8000, self.look_for_update)
 
     # ---------------------------------------------------------------- layout bits
     PAGES = (("REVIEW", "review"), ("LIBRARY", "library"), ("MONTAGE", "montage"), ("STATS", "stats"),
-             ("SETTINGS", "settings"), ("MATCHES", "matches"))
-    ORDER = (0, 1, 5, 2, 3, 4)  # how the sidebar shows them; the numbers themselves stay as they are
+             ("SETTINGS", "settings"), ("MATCHES", "matches"), ("RANK", "rank"))
+    ORDER = (0, 1, 5, 2, 3, 6, 4)  # how the sidebar shows them; the numbers themselves stay as they are
 
     def _sidebar(self) -> QWidget:
         side = QWidget()
@@ -590,6 +601,59 @@ class MainWindow(QMainWindow):
                              name="clutch-backups", daemon=True).start()
         elif not self.s["general"].get("setup_done"):
             self.open_setup()
+        if why := update.last_result():
+            self.show_banner(f"The update didn't work. {why}")
+
+    # ---------------------------------------------------------------- a newer CLUTCH
+    def look_for_update(self) -> None:
+        """At the start and then once a day, never during a game. Only the CLUTCH.exe people download updates itself."""
+        now = time.monotonic()
+        if (not FROZEN or self._quitting or self._lost or self._playing() or now - self._update_at < 86400
+                or not self.s["general"].get("check_updates", True)):
+            return
+        self._update_at = now
+
+        def look():
+            if found := update.newer(whatsnew.version()):
+                self._emit("newer", {"release": found})
+        threading.Thread(target=look, name="clutch-update", daemon=True).start()
+
+    def _show_update(self, release) -> None:
+        self._update = release
+        if release.version != self._update_closed:
+            self.newer.show_message(f"CLUTCH {release.version} is out. You have {whatsnew.version()}.", "info",
+                                    ("Update", self.update_now))
+
+    def _update_dismissed(self) -> None:
+        self._update_closed = self._update.version if self._update else ""
+
+    def update_now(self) -> None:
+        rel = self._update
+        if not rel or self._ending:
+            return
+        if backup.game_running(self.s):
+            QMessageBox.information(self, "Update CLUTCH", "Close Overwatch first, so the update can't slow your game down "
+                                    "or miss a clip.")
+            return
+        if not self._ok_to_quit() or not confirm(
+                self, f"Update to CLUTCH {rel.version}?", f"It downloads {rel.size / 1e6:.0f} MB, then CLUTCH closes and "
+                "opens again by itself. Your clips, settings, heroes and stats stay as they are.", "Update"):
+            return
+        try:
+            new = common.run_with_progress(self, f"Downloading CLUTCH {rel.version}…",
+                                           lambda progress: update.fetch(rel, APP_DIR, progress))
+            if self._ending or backup.game_running(self.s):  # you started a game meanwhile
+                shutil.rmtree(new.parent, ignore_errors=True)
+                self.toast.pop("Not updated", "Overwatch was started. Try again after your game.", T.MUTED, 3500)
+                return
+            update.install_after_exit(new, APP_DIR)
+        except (update.UpdateError, OSError, RuntimeError) as e:
+            if not self._quitting:
+                QMessageBox.warning(self, "Couldn't update", f"{e}\n\nThe version you have still works.")
+            return
+        self._quitting = True
+        self._shutdown()
+        QApplication.quit()
 
     def _recover(self, store: ClipStore) -> None:
         """On a worker: finish what a crash interrupted."""
@@ -645,7 +709,7 @@ class MainWindow(QMainWindow):
             self._stats_timer.start()
         self.stats.reload()
         self.apply_settings()
-        for page in (self.library, self.stats_page):
+        for page in (self.library, self.stats_page, self.rank_page):
             if page.isVisible():
                 page.refresh()
         tell(self, r)
@@ -871,6 +935,31 @@ class MainWindow(QMainWindow):
         if any(found):
             self._named()
 
+    _plays_read = False
+
+    def read_plays(self) -> None:
+        """Your saved clips, for your rank: also the ones from before there was one, and heroes you corrected."""
+        for it in self.store.saved_clips():
+            self.stats.play(rank.play_of(it.meta))
+        self._plays_read = True
+
+    def rank_kept(self, path: Path) -> str:
+        """After a clip was kept: "" or what it did for your rank, in words."""
+        if not self._plays_read:
+            self.read_plays()
+        try:
+            play = rank.play_of(details(path, {}))
+        except OSError:
+            play = None  # it's read when you open the Rank page
+        if not play:
+            return ""
+        before = rank.rank(p for p in self.stats.plays() if p.at != play.at).sr
+        self.stats.play(play)
+        now = rank.rank(self.stats.plays()).sr
+        if now is None or before is not None and rank.steps(now) <= rank.steps(before):
+            return ""
+        return f"{'Rank up' if before is not None else 'Your first rank'}: {rank.name(now)}"
+
     def cleanup_review(self) -> None:
         """Clips that have been in Recently deleted for bin_days move on to the Windows Recycle Bin, and
         long-forgotten review clips go to Recently deleted (only if you turned that on)."""
@@ -994,7 +1083,8 @@ class MainWindow(QMainWindow):
             return
         finally:
             self.review._busy = False
-        self.toast.pop("Kept", f"{it.hero}  ·  {dst.name}", T.GOOD, 2000)
+        up = self.rank_kept(dst)
+        self.toast.pop(up or "Kept", f"{it.hero}  ·  {dst.name}", T.GOOD, 3500 if up else 2000)
         self.library.dirty = True
         if not self.gaming:
             self.review.refresh()
@@ -1265,8 +1355,13 @@ class MainWindow(QMainWindow):
                 ", but found no new video in its folder." if self.s["recorder"].get("import_dir") else ".")
         elif req.label == "Manual":  # you asked for it yourself
             title, sub = "No clip saved", "The recorder is set to None. Choose one in Settings > Recording."
-        if title and self.s["general"]["toast_on_clip"]:
-            self.toast.pop(title, sub, hero_color(hero, self.s))
+        if title:
+            self._pop_clip(title, sub, hero_color(hero, self.s))
+
+    def _pop_clip(self, title: str, sub: str, color: str) -> None:
+        """Say a clip was saved, right away: if it came later, you'd think it was missed and press Clip now."""
+        if self.s["general"]["toast_on_clip"]:
+            self.toast.pop(title, sub, color)
 
     # ---------------------------------------------------------------- events
     def on_event(self, kind: str, d: dict) -> None:
@@ -1281,7 +1376,7 @@ class MainWindow(QMainWindow):
             self.stats.add(key, self.runner.engine.hero if self.runner and self.runner.engine else "",
                            t=d.get("t"))
             self.stat_lbls[key].setText(str(self._session[key]))
-        elif kind in ("death", "ult_kill"):  # for the Stats page afterwards; nothing shows while you play
+        elif kind in ("death", "ult_kill"):  # for the Stats page afterwards
             hero = self.runner.engine.hero if self.runner and self.runner.engine else ""
             if kind == "death":
                 self.stats.death(hero, d["kills"], t=d.get("t"))
@@ -1313,8 +1408,7 @@ class MainWindow(QMainWindow):
             title = CLIP_NAMES.get(req.label, req.label)
             hs = f", {req.headshots} headshot{'' if req.headshots == 1 else 's'}" if req.headshots else ""
             sub = f"{hero}  ·  {req.kills} kill{'s' * (req.kills != 1)}{hs}  ·  ready to review"
-            if self.s["general"]["toast_on_clip"]:
-                self.toast.pop(title, sub, hero_color(hero, self.s))
+            self._pop_clip(title, sub, hero_color(hero, self.s))
             if self.s["general"]["sound_on_clip"]:
                 from .winutil import beep
                 threading.Thread(target=beep, daemon=True).start()
@@ -1346,6 +1440,8 @@ class MainWindow(QMainWindow):
             self._show_space(d["drive"], d["free"])
         elif kind == "backup":
             self._backed_up(d["made"], d["problem"])
+        elif kind == "newer":
+            self._show_update(d["release"])
         elif kind == "recovered":
             self._refresh_lists()
         elif kind == "settings_lost":
@@ -1403,8 +1499,11 @@ class MainWindow(QMainWindow):
             self.montage_page.unload()
             self.matches.unload()
             self.hide()
-            self.tray.showMessage("CLUTCH is still clipping", "Right-click the tray icon to quit.",
-                                  QSystemTrayIcon.Information, 2500)
+            said = "CLUTCH is still clipping", "Right-click the tray icon to quit."
+            if self.s["general"]["sound_on_clip"]:
+                self.tray.showMessage(*said, QSystemTrayIcon.Information, 2500)
+            else:  # Windows plays its own sound with that one
+                self.toast.pop(*said, T.ACCENT, 2500)
             return
         if not self._quitting and not self._ok_to_quit():
             e.ignore()
@@ -1578,10 +1677,36 @@ def _setup_logging() -> Path:
     return log
 
 
+def _update_the_one_you_use() -> bool:
+    """You unpacked a newer CLUTCH and opened it: offer to update the one you already have. True if it's on its way,
+    and this one has to close. Asked once: if you'd rather keep both, this copy starts like a new one."""
+    app = update.one_you_use(APP_DIR, __version__)
+    if not app:
+        return False
+    if not confirm(None, f"Update your CLUTCH to {__version__}?", f"You already use CLUTCH in {app}. This puts the new "
+                   "version there. Your clips, settings, heroes and stats stay as they are.", "Update", "Keep both"):
+        return False
+    while True:
+        if backup.game_running(DEFAULTS):
+            say, title = "Close Overwatch first, so nothing gets in the way of your game.", "Close Overwatch"
+        elif update.in_use(app):
+            say = ("Your old CLUTCH is still open. Right-click its icon by the clock (it may be behind the small arrow) "
+                   "and choose Quit. Then press Continue.")
+            title = "Quit the old CLUTCH"
+        else:
+            break
+        if not confirm(None, title, say, "Continue", "Not now"):
+            return True  # nothing was changed; opening this one again asks again
+    try:
+        update.take_place_of(app, APP_DIR)
+    except OSError as e:
+        QMessageBox.warning(None, "Couldn't update", f"{e}\n\nThe version you have still works.")
+    return True
+
+
 def main() -> int:
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-    _setup_logging()
     if sys.platform == "win32" and not FROZEN:
         # running from source via pythonw: give the taskbar our own identity/icon instead of Python's
         try:
@@ -1592,6 +1717,13 @@ def main() -> int:
     app.setApplicationName("CLUTCH")
     app.setWindowIcon(T.app_icon())
     app.setQuitOnLastWindowClosed(False)
+    T.Fonts.init()
+    app.setFont(T.Fonts.role("body"))
+    T.use_dark(app)
+    app.setStyleSheet(T.stylesheet())
+    if FROZEN and "--tray" not in sys.argv and _update_the_one_you_use():  # before this copy gets a data folder
+        return 0
+    _setup_logging()
 
     # Single instance: launching again just brings the running window to the front.
     sock = QLocalSocket()
@@ -1608,10 +1740,6 @@ def main() -> int:
         from .winutil import ensure_shortcuts
         threading.Thread(target=ensure_shortcuts, args=(sys.executable, DATA_DIR / ".shortcuts"),
                          daemon=True).start()
-    T.Fonts.init()
-    app.setFont(T.Fonts.role("body"))
-    T.use_dark(app)
-    app.setStyleSheet(T.stylesheet())
     w = MainWindow()
     w.tells_news = True
     app.commitDataRequest.connect(w.windows_ends, Qt.DirectConnection)

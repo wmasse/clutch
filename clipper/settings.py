@@ -27,7 +27,7 @@ DEFAULTS: dict = {
         "process_names": ["Overwatch.exe"],
         "fps": 15,
         "monitor": 1,                 # mss monitor index (1 = primary)
-        "sound_on_clip": True,
+        "sound_on_clip": True,           # every sound CLUTCH makes, whatever the name says
         "toast_on_clip": True,
         # Global keybinds (work in game). Alt + first letter of what it does.
         "manual_clip_hotkey": "alt+c",   # Clip: save the last ~30 s right now
@@ -36,6 +36,7 @@ DEFAULTS: dict = {
         "delete_last_hotkey": "alt+x",   # X: bin the newest clip
         "toggle_hotkey": "alt+p",        # Pause / resume auto clipping
         "start_watching_on_launch": True,
+        "check_updates": True,           # ask GitHub once a day if there's a newer CLUTCH
         "setup_done": False,             # first launch opens the Setup wizard
         "minimize_to_tray": True,
         "start_with_windows": False,     # sign-in starts CLUTCH hidden in the tray

@@ -17,7 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import devicekill
+from . import devicekill, headshot
 from .detect import frac_to_px, imread
 
 
@@ -156,15 +156,20 @@ class KillFeed:
                                       for ln in self.lines)]
         return len(up) == len(slots) and (len(up) >= 2 or up[:1] > [0])
 
-    def _looks_small(self, ln: Line, feed_bgr: np.ndarray | None, screen_h: int) -> bool:
+    def whole_line(self, ln: Line, feed_bgr: np.ndarray | None, screen_h: int) -> np.ndarray | None:
+        """A line right of your name, in its full height: HALF rows (720p) up and down from the name's middle."""
         if feed_bgr is None or ln.x is None or ln.slot not in self._name_y:
-            return False
+            return None
         k, half = screen_h / self.BASE_H, devicekill.HALF
         top = round((self._name_y[ln.slot] - half) * k)
         line = feed_bgr[max(0, top):top + round(2 * half * k), int((ln.x + self.name.shape[1]) * k):]
         if top < 0 and line.size:  # the top line: what's cut off is above it
             line = cv2.copyMakeBorder(line, -top, 0, 0, 0, cv2.BORDER_CONSTANT)
-        return devicekill.is_small(line)
+        return line
+
+    def _looks_small(self, ln: Line, feed_bgr: np.ndarray | None, screen_h: int) -> bool:
+        line = self.whole_line(ln, feed_bgr, screen_h)
+        return line is not None and devicekill.is_small(line)
 
     def _alive(self, ln: Line, t: float) -> bool:
         """Could this line still be on screen (or just hidden by something bright)?"""
@@ -261,6 +266,11 @@ class KillFeed:
             return 0.0
         h, s, v = cv2.split(cv2.cvtColor(patch_bgr, cv2.COLOR_BGR2HSV))
         return float((((h >= 165) | (h <= 5)) & (s >= 120) & (v >= 90)).mean())
+
+    def headshot_on(self, ln: Line, feed_bgr: np.ndarray | None, screen_h: int) -> bool:
+        """Is the headshot crosshair on this line, in whatever colour? For players whose enemies aren't red."""
+        line = self.whole_line(ln, feed_bgr, screen_h)
+        return line is not None and headshot.on_line(line)
 
     def after_name(self, ln: Line, feed_bgr: np.ndarray, screen_h: int) -> np.ndarray:
         """The part of a line right of your name: portraits, icons, arrow and victim."""

@@ -220,7 +220,7 @@ class Engine:
                 if self.feed.red_share(feed[m.y:m.y + th, m.x:m.x + tw]) >= HS_RED:
                     marked.add(self.feed.mark_slot(m.x, m.y, screen_h))
             for ln in fresh:
-                if ln.slot in marked and ln.seen == t:
+                if ln.seen == t and (ln.slot in marked or self.feed.headshot_on(ln, feed, screen_h)):
                     ln.kill.headshot = True
                     self.stats["headshots"] += 1
                     self.emit("headshot", {"t": t, "total": self.stats["headshots"]})
@@ -233,7 +233,8 @@ class Engine:
         if self.env and feed is not None and self.feed.ready:
             for ln in self.feed.lines:
                 if (ln.kill and not ln.kill.env and ln.seen == t and ln.x is not None and t - ln.born < 2
-                        and self.env.check(ln, self.feed.after_name(ln, feed, screen_h))):
+                        and (whole := self.feed.whole_line(ln, feed, screen_h)) is not None
+                        and self.env.check(ln, whole)):
                     ln.kill.env = True
                     log.info("environmental kill (%s)", self.hero)
 

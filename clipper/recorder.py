@@ -55,7 +55,7 @@ def _move_with_retry(src: Path, dst: Path, tries: int = 20) -> Path:
         for _ in range(tries):
             free = free_path(dst.parent, dst.name[:-len(dst.suffix)] if dst.suffix else dst.name, dst.suffix)
             try:
-                move_file(Path(src), free)
+                move_file(Path(src), free, quietly=True)
                 return free
             except (PermissionError, FileExistsError):
                 time.sleep(0.5)
@@ -75,14 +75,17 @@ def _markers(req: ClipRequest, saved_at: float) -> list[dict]:
 
 def _about(video: Path, tracks: bool = False) -> dict:
     """What the file itself says: its length in seconds and, if `tracks`, which sound is on which track.
-    Reads only the start of the file (about 50 ms). Empty if it can't be read."""
-    from .editing import EditError, probe
-    try:
-        info = probe(video)
-    except (EditError, OSError):
-        return {}
-    out = {"duration": round(info.duration, 2)} if info.duration > 0 else {}
-    if tracks and info.audio_streams == len(AUDIO_TRACKS):
+    Empty if it can't be read."""
+    from .editing import EditError, probe, quick_look
+    known = quick_look(video) if video.suffix.lower() == ".mp4" else None
+    if not known:
+        try:
+            info = probe(video)
+        except (EditError, OSError):
+            return {}
+        known = info.duration, info.audio_streams
+    out = {"duration": round(known[0], 2)} if known[0] > 0 else {}
+    if tracks and known[1] == len(AUDIO_TRACKS):
         out["audio_tracks"] = AUDIO_TRACKS
     return out
 
@@ -423,7 +426,7 @@ class OBSRecorder:
         if self.ensure_buffer():
             raise RecorderError("OBS's replay buffer was stopped, so there was nothing to save for this one. "
                                 "CLUTCH has started it again: your next clips will save.")
-        before = self._last()
+        before, frames = self._last(), self._frames()
         self.asked_at = time.monotonic()  # nothing after this is sure to be in the clip
         self._req("save_replay_buffer")
         saved_at = time.monotonic()  # the replay ends (about) now: kill markers are measured back from here
@@ -435,6 +438,7 @@ class OBSRecorder:
                 path = Path(cur)
                 break
             time.sleep(0.2)
+        written = time.monotonic() - saved_at
         if path is None:
             raise RecorderError("OBS didn't report a saved replay. Check OBS's replay buffer is running.")
         _wait_until_stable(path)
@@ -445,7 +449,26 @@ class OBSRecorder:
         meta = {**req.to_dict(), **_who(hero), "markers": _markers(req, saved_at),
                 "captured_at": now.isoformat(timespec="seconds")}
         _describe_clip(final, {**meta, **_about(final, self.split_audio)})
+        self._log_save(path, final, written, frames)
         return final
+
+    def _frames(self) -> Optional[tuple[int, int]]:
+        """Frames OBS couldn't draw and couldn't record in time so far. None if it can't say."""
+        try:
+            st = self._req("get_stats")
+            return int(st.render_skipped_frames), int(st.output_skipped_frames)
+        except (RecorderError, AttributeError, TypeError, ValueError):
+            return None
+
+    def _log_save(self, src: Path, dst: Path, written: float, before: Optional[tuple[int, int]]) -> None:
+        """For when saving a clip makes a game stutter: what this save did, step by step, in the log."""
+        try:
+            size, now = dst.stat().st_size / 1e6, self._frames()
+            late = f", OBS missed {now[0] - before[0]} + {now[1] - before[1]} frames" if before and now else ""
+            log.info("saved in %.1f s: OBS wrote %.0f MB to %s in %.1f s%s%s", time.monotonic() - self.asked_at, size,
+                     src.drive, written, f", copied to {dst.drive}" if src.drive != dst.drive else "", late)
+        except OSError:
+            pass
 
     def toggle_record(self) -> tuple[bool, str]:
         """Start/stop a full OBS recording. Returns (now_recording, saved_path_if_stopped)."""

@@ -30,6 +30,7 @@ $exclude = @('PySide6.QtWebEngineCore','PySide6.QtWebEngineWidgets','PySide6.Qt3
 $ErrorActionPreference = 'Continue'  # PyInstaller logs to stderr
 & $py -m PyInstaller --noconfirm --windowed --name CLUTCH `
     --icon "$root\assets\clutch.ico" --add-data "$root\assets;assets" `
+    --add-data "$root\tools\update.ps1;assets" --add-data "$root\tools\swap.ps1;assets" `
     --collect-data googleapiclient --hidden-import obsws_python --hidden-import send2trash `
     --hidden-import imageio_ffmpeg --collect-binaries imageio_ffmpeg `
     --distpath $stage --workpath $work --specpath $work @exclude "$root\app.py" 2>&1 |
@@ -37,7 +38,8 @@ $ErrorActionPreference = 'Continue'  # PyInstaller logs to stderr
 $code = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 if ($code -ne 0) { throw "PyInstaller failed (exit $code). The installed app was not changed." }
-foreach ($f in 'CLUTCH.exe', '_internal\python312.dll', '_internal\base_library.zip', '_internal\assets') {
+foreach ($f in 'CLUTCH.exe', '_internal\python312.dll', '_internal\base_library.zip', '_internal\assets',
+             '_internal\assets\update.ps1', '_internal\assets\swap.ps1') {
     if (-not (Test-Path "$new\$f")) { throw "Build is missing $f. The installed app was not changed." }
 }
 # Google's library brings descriptions of 600 services (110 MB); CLUTCH only uses YouTube

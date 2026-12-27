@@ -75,10 +75,10 @@ def press(win, key, mod=Qt.NoModifier):
 
 
 def test_keys_change_page_and_mark_it(win):
-    names = ("review", "library", "matches", "montage", "stats", "settings")
+    names = ("review", "library", "matches", "montage", "stats", "rank", "settings")
     down = sorted(win.nav_btns, key=lambda b: b.y())
     assert [b.text().split()[0].lower() for b in down] == list(names)
-    for name, b, key in zip(names, down, (Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4, Qt.Key_5, Qt.Key_6)):
+    for name, b, key in zip(names, down, (Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_4, Qt.Key_5, Qt.Key_6, Qt.Key_7)):
         press(win, key, Qt.ControlModifier)
         i = win.page_at(name)
         assert b is win.nav_btns[i] and win.pages.currentIndex() == i and win.nav_btns[i].isChecked()
@@ -450,7 +450,7 @@ def test_an_error_while_closing_does_not_stop_the_rest(win, closing, monkeypatch
 def test_matches_sits_after_library_and_keeps_the_other_numbers(win):
     lay = win.nav_btns[0].parentWidget().layout()
     shown = sorted(win.nav_btns, key=lay.indexOf)
-    assert [b.name for b in shown] == ["REVIEW", "LIBRARY", "MATCHES", "MONTAGE", "STATS", "SETTINGS"]
+    assert [b.name for b in shown] == ["REVIEW", "LIBRARY", "MATCHES", "MONTAGE", "STATS", "RANK", "SETTINGS"]
     assert win.pages.widget(5) is win.matches and win.page_at("matches") == 5
     win.matches.badge_changed.emit("2 left")
     assert "2 left" in win.nav_btns[5].text()
@@ -813,3 +813,26 @@ def test_your_name_is_asked_about_after_the_game(win, monkeypatch):
     assert not win.banner.isHidden() and "your name" in win.banner.text()
     win.banner.action.click()
     assert opened == [img] and win.banner.isHidden()
+
+
+def test_keeping_a_clip_says_when_your_rank_goes_up(win, tmp_path):
+    def clip(folder, i, kills, secs):
+        p = tmp_path / folder / f"{folder}{i}.mp4"
+        p.parent.mkdir(exist_ok=True)
+        p.write_bytes(b"x")
+        p.with_suffix(".json").write_text(json.dumps({"hero": "Ana", "kills": kills, "headshots": 0, "combo_seconds": secs,
+                                                      "captured_at": f"2026-12-0{i}T20:00:00"}), "utf-8")
+        return p
+    for i in range(1, 5):
+        clip("Saved", i, 3, 7)
+    assert win.rank_kept(clip("Saved", 5, 3, 7)).startswith("Your first rank: ")
+    assert win.rank_kept(clip("Saved", 6, 3, 8)) == ""         # a weaker one: nothing to cheer about
+    assert win.rank_kept(clip("Saved", 7, 5, 4)).startswith("Rank up: ")
+    assert win.rank_kept(tmp_path / "Saved" / "gone.mp4") == ""
+    before = win.stats.plays()
+    (tmp_path / "Saved" / "Saved7.mp4").unlink()               # deleted to free up room
+    win._go(win.page_at("rank"))
+    assert win.stats.plays() == before and len(before) == 7
+    clip("Review", 8, 5, 4)
+    win.read_plays()
+    assert len(win.stats.plays()) == 7                         # not kept yet, so not counted

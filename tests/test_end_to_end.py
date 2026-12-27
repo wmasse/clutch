@@ -204,7 +204,8 @@ def check_light(e):
     assert w.review._loaded is None and w.review.player.player.source().isEmpty()
     assert w.library.clip.player.player.source().isEmpty() and w.matches.match.player.player.source().isEmpty()
     ticking = sorted(t.interval() for t in w.findChildren(QTimer) if t.isActive() and not t.isSingleShot())
-    assert ticking == [5000, 15000, 3600_000], ticking  # look for new clips (skipped), write the stats, clean up
+    # look for new clips (skipped), write the stats, look for a new version (skipped), clean up
+    assert ticking == [5000, 15000, 1800_000, 3600_000], ticking
 
 
 def check_marks(marks, shown):
@@ -414,6 +415,8 @@ def test_obs_closes_and_comes_back_mid_match(pc):
     assert until(lambda: e.obs.buffer) and until(lambda: e.saw("recorder", ok=True)[1:])
     e.game.play(*QUICK)
     assert until(lambda: [d for d in e.saw("clip") if d["path"]])
+    assert "Triple kill" not in e.titles()  # not over the game
+    e.leave_game()
     assert len(e.clips()) == 1 and len(e.saw("kill")) == 6 and e.titles().count("Triple kill") == 1
     assert w.banner.isHidden()  # nor does it still say that OBS can't be reached
 

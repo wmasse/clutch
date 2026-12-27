@@ -1,6 +1,7 @@
 """Clutch clips -> exact kill frames.
 Clutch writes a .json next to every clip with the time of each kill, about 0.4 s late. The red skull Overwatch pops on
-the crosshair has the same shape every time (bright for ~4 frames at 30 fps, then a fading outline), so it gives the exact frame."""
+the crosshair has the same shape every time (bright for ~4 frames at 30 fps, then a fading outline), so it gives the exact frame.
+Players can choose another colour for enemies: a clip without a red skull is searched again in every other colour."""
 import glob, json, os
 import cv2, numpy as np
 
@@ -28,20 +29,37 @@ def mark_used(path, name):
     with open(tmp, "w", encoding="utf-8") as f: json.dump(m, f, indent=2)
     os.replace(tmp, side)
 
-def red_curve(d, spans):
+HUES = 18                                                     # colours tried when it isn't red, 20 degrees apart
+
+def hue_shares(c):
+    """Share of the area that is vivid, for each colour with its two neighbours."""
+    top = c.max(2); vivid = (top > 150) & (top.astype(np.int16) - c.min(2) > 75)
+    h = np.bincount(cv2.cvtColor(c, cv2.COLOR_BGR2HSV)[..., 0][vivid] // 10, minlength=HUES)[:HUES] / vivid.size
+    return h + np.roll(h, 1) + np.roll(h, -1)
+
+def curves(d, spans):
+    """[red share by frame, then the same for each other colour]"""
     cap = cv2.VideoCapture(d["path"]); want = set()
     for a, b in spans: want |= set(range(max(0, int(a * d["fps"])), min(d["n"], int(b * d["fps"]) + 1)))
-    out = {}; r = int(34 * d["h"] / 720); cy, cx = d["h"] // 2, d["w"] // 2
+    out = [{} for _ in range(HUES + 1)]; r = int(34 * d["h"] / 720); cy, cx = d["h"] // 2, d["w"] // 2
     for i in range(max(want, default=-1) + 1):
         if not cap.grab(): break
         if i in want:
-            c = cap.retrieve()[1][cy - r:cy + r, cx - r:cx + r].astype(np.int16); b, g, q = c[..., 0], c[..., 1], c[..., 2]
-            out[i] = float(((q > 150) & (q - g > 90) & (q - b > 60)).mean())
+            img = cap.retrieve()[1][cy - r:cy + r, cx - r:cx + r]; c = img.astype(np.int16); b, g, q = c[..., 0], c[..., 1], c[..., 2]
+            out[0][i] = float(((q > 150) & (q - g > 90) & (q - b > 60)).mean())
+            for k, v in enumerate(hue_shares(img)): out[k + 1][i] = float(v)
     cap.release(); return out
 
 def scan(d):
     """Clips saved by hand have no kill times: look for the skull through the whole clip. Strict, so it may miss one but rarely invents one."""
-    step = d["fps"] // 30; red = red_curve(d, [(0, d["n"] / d["fps"])]); out = []
+    red, *others = curves(d, [(0, d["n"] / d["fps"])]); found = skulls(d, red)
+    if not found:
+        found = max((skulls(d, c) for c in others), key=len)
+        if len(found) < 2: found = []                         # one lookalike in some colour proves nothing
+    return [(f, False, True) for f in found]
+
+def skulls(d, red):
+    step = d["fps"] // 30; out = []
     for f in range(step, d["n"] - 7 * step):
         v = [red.get(f + (k - 1) * step) for k in range(len(SHAPE))]
         if None in v: continue
@@ -49,13 +67,20 @@ def scan(d):
         if v[2:4].min() > .4 and v[5] < .4 and v[0] < .3 and e < .10:
             if out and f - out[-1][0] <= 5 * step: out[-1] = min(out[-1], (f, e), key=lambda x: x[1])
             else: out.append((f, e))
-    return [(f, False, True) for f, _ in out]
+    return [f for f, _ in out]
 
 def find_kills(d):
     """[(source frame, headshot, exact?)]"""
     fps, marks = d["fps"], d["marks"]
     if not marks: return scan(d)
-    red = red_curve(d, [(t - 1.0, t + .3) for t, _ in marks]); step = fps // 30; out = []; low = -1
+    red, *others = curves(d, [(t - 1.0, t + .3) for t, _ in marks]); out = timed(d, red)
+    if not any(ok for *_, ok in out):
+        best = max((timed(d, c) for c in others), key=lambda o: sum(ok for *_, ok in o))
+        if sum(ok for *_, ok in best) >= 2: out = best
+    return out
+
+def timed(d, red):
+    fps, marks = d["fps"], d["marks"]; step = fps // 30; out = []; low = -1
     for t, hs in marks:
         best = (9, None)
         for f in range(max(low + 1, int((t - .78) * fps)), int((t - .15) * fps)):
