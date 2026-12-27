@@ -17,7 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import devicekill, headshot
+from . import devicekill, eat, headshot
 from .detect import frac_to_px, imread
 
 
@@ -39,6 +39,9 @@ class Line:
     ult_hits: int = 0
     small: int = 0                # frames it looked like a turret's or mech's line, less those it didn't
     device: bool = False          # it is one: never counts
+    eat_hits: int = 0             # frames it looked like an eaten ultimate's line
+    eat_looks: int = 0
+    eaten: bool = False
 
 
 class KillFeed:
@@ -169,7 +172,11 @@ class KillFeed:
 
     def _looks_small(self, ln: Line, feed_bgr: np.ndarray | None, screen_h: int) -> bool:
         line = self.whole_line(ln, feed_bgr, screen_h)
-        return line is not None and devicekill.is_small(line)
+        return line is not None and (devicekill.is_small(line) or eat.is_eat(eat.measure(line)))
+
+    def fresh(self, ln: Line) -> bool:
+        """Did this line come in while CLUTCH was watching? Else what it tells may be old."""
+        return ln.born - self._watching_since > 0.5
 
     def _alive(self, ln: Line, t: float) -> bool:
         """Could this line still be on screen (or just hidden by something bright)?"""

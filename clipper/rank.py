@@ -91,10 +91,10 @@ class Play:
 
 
 def play_of(meta: dict) -> Play | None:
-    """None for a clip that can't be ranked: one you asked for yourself, or a single kill."""
+    """None for a clip that can't be ranked: one you asked for yourself, a single kill, or an eaten ultimate."""
     try:
         kills = int(meta.get("kills") or 0)
-        if kills < 2 or not meta.get("captured_at"):
+        if kills < 2 or not meta.get("captured_at") or meta.get("label") == "UltEat":
             return None
         return Play(str(meta["captured_at"]), str(meta.get("hero") or "Unknown"), kills,
                     int(meta.get("headshots") or 0), max(0.0, float(meta["combo_seconds"])),

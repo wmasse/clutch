@@ -89,6 +89,10 @@ class SessionLog:
     def death(self, t: float) -> None:
         self._note("death", t)
 
+    def eat(self, t: float) -> None:
+        """You ate an ultimate."""
+        self._note("eat", t)
+
     def hero(self, t: float, name: str) -> None:
         if name != self._hero and name != "Unknown":  # Unknown only means it wasn't seen for a while
             self._hero = name
@@ -192,6 +196,8 @@ class SessionLog:
                 continue
             elif what == "death":
                 self.live["deaths"].append(at)
+            elif what == "eat":
+                self.live.setdefault("eats", []).append(at)
             elif what == "clip":
                 self.live.setdefault("clips", []).append([max(0.0, round(at - more[0], 2)), at])
             else:
@@ -321,6 +327,7 @@ def _details(d: dict, video: Path, begin: float, length: float) -> dict:
     """The same shape as a clip's details, plus each mark's own time from the start."""
     # an unfinished file can't say how long it is: OBS's last word, or a play noted just after it
     length = length or max(0.0, max([d["seconds"], *(k["t"] for k in d["kills"]), *d["deaths"]]) - begin)
+    eats = [round(t - begin, 2) for t in d.get("eats", []) if begin <= t <= begin + length + 0.5]
     marks = [{"t": round(k["t"] - begin, 2), "t_from_end": round(min(0.0, k["t"] - begin - length), 3),
               "hs": bool(k.get("hs")), "hero": k.get("hero") or "Unknown",
               **{x: True for x in ("env", "ult") if k.get(x)}}
@@ -336,7 +343,7 @@ def _details(d: dict, video: Path, begin: float, length: float) -> dict:
             "hero": most.most_common(1)[0][0] if most else "Unknown",
             "kills": len(marks), "headshots": sum(m["hs"] for m in marks),
             "env_kills": sum("env" in m for m in marks), "ult_kills": sum("ult" in m for m in marks),
-            "markers": marks, "heroes": heroes,
+            "markers": marks, "heroes": heroes, **({"eats": eats, "ult_eats": len(eats)} if eats else {}),
             "deaths": [round(t - begin, 2) for t in d["deaths"] if begin <= t <= begin + length + 0.5],
             "clips": [[round(max(0.0, a - begin), 2), round(b - begin, 2)] for a, b in d.get("clips", [])
                       if b > begin and a < begin + length],
@@ -438,9 +445,18 @@ def _kills(rec) -> list[tuple[Kill, str]]:
                   key=lambda k: k[0].t)
 
 
+def _eats(rec) -> list[float]:
+    return sorted(float(t) for t in rec.meta.get("eats") or [])
+
+
+def _hero_at(rec, t: float) -> str:
+    return next((h["hero"] for h in reversed(rec.meta.get("heroes") or []) if h["t"] <= t), "Unknown")
+
+
 def _moment(rec, req: ClipRequest, hero: str, settings: dict) -> Moment:
     p, length = profile_for(hero, settings), rec.meta.get("duration") or req.end + 60
-    return Moment(max(0.0, req.start - p.before), min(length, req.end + p.after), hero, req)
+    start, end = min([req.start, *req.eats]), max([req.end, *req.eats])
+    return Moment(max(0.0, start - p.before), min(length, end + p.after), hero, req)
 
 
 def best_moments(rec, settings: dict, limit: int = 10) -> list[Moment]:
@@ -451,12 +467,17 @@ def best_moments(rec, settings: dict, limit: int = 10) -> list[Moment]:
                           "headshot_link_seconds": settings["detection"]["headshot_link_seconds"]})
     extra, kills, out = ProfileWatcher(settings), _kills(rec), []
     settle = max(40.0, settings["combo"]["max_combo_seconds"] + 10)  # by then every rule has made up its mind
+    eats = _eats(rec) if settings.get("profiles", {}).get("eat") else []
+    plays = sorted([k.t for k, _ in kills] + eats)
     i, t, hero = 0, 0.0, "Unknown"
-    while i < len(kills) or (kills and t < kills[-1][0].t + settle):
-        if not combo.active and not combo.recent and not extra.kills:  # nothing left to decide
-            if i == len(kills):
+    while plays and t < plays[-1] + settle:
+        coming = min([*(k.t for k, _ in kills[i:i + 1]), *eats[:1]], default=None)
+        if not combo.active and not combo.recent and not extra.kills and not extra.eats:  # nothing left to decide
+            if coming is None:
                 break
-            t = max(t, kills[i][0].t)
+            t = max(t, coming)
+        while eats and eats[0] <= t:
+            extra.add_eat(eats.pop(0))
         while i < len(kills) and kills[i][0].t <= t:
             k, hero = kills[i]
             combo.add_elim(k.t)
@@ -467,9 +488,12 @@ def best_moments(rec, settings: dict, limit: int = 10) -> list[Moment]:
         req = next_clip(combo, extra, hero, t)
         if req:
             who = Counter(h for k, h in kills if req.start <= k.t <= req.end and h != "Unknown")
-            out.append(_moment(rec, req, who.most_common(1)[0][0] if who else "Unknown", settings))
-        t = min(t + 0.1, kills[i][0].t) if i < len(kills) else t + 0.1
-    return sorted(out, key=lambda m: (-m.kills, -m.req.score, -m.req.env_kills - m.req.ult_kills, m.start))[:limit]
+            hers = who.most_common(1)[0][0] if who else _hero_at(rec, req.eats[0]) if req.eats else "Unknown"
+            out.append(_moment(rec, req, hers, settings))
+        coming = min([*(k.t for k, _ in kills[i:i + 1]), *eats[:1]], default=None)
+        t = min(t + 0.1, coming) if coming is not None else t + 0.1
+    return sorted(out, key=lambda m: (-m.kills, -m.req.score, -m.req.env_kills - m.req.ult_kills - len(m.req.eats),
+                                      m.start))[:limit]
 
 
 def already_clip(rec, moment: Moment) -> bool:
@@ -499,7 +523,7 @@ def moment_between(rec, start: float, end: float) -> Moment:
     ks = [k for k, _ in inside]
     req = ClipRequest(start, end, len(ks), sum(k.headshot for k in ks), 0.0, manual=True,
                       marks=[(k.t, k.headshot) for k in ks], env_kills=sum(k.env for k in ks),
-                      ult_kills=sum(k.ult for k in ks))
+                      ult_kills=sum(k.ult for k in ks), eats=[t for t in _eats(rec) if start <= t <= end])
     return Moment(start, end, who.most_common(1)[0][0] if who else rec.hero, req)
 
 

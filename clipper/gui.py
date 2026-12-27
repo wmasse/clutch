@@ -38,7 +38,8 @@ from .widgets import ThumbHub, hero_color
 
 log = logging.getLogger("clutch.gui")
 CLIP_NAMES = {"Double": "Double kill", "Triple": "Triple kill", "Quad": "Quad kill", "Penta": "Penta kill",
-              "TeamWipe": "Team wipe", "Manual": "Clipped", "EnvKill": "Environmental kill"}
+              "TeamWipe": "Team wipe", "Manual": "Clipped", "EnvKill": "Environmental kill",
+              "UltEat": "Ate an ultimate"}
 NOT_SAVED = "Saving clip failed"  # how the message about a lost clip starts (engine.py)
 SAVE_WAIT = 25.0            # seconds to let a clip finish when you quit
 LOW_SPACE = 5 * 1024 ** 3   # warn when the clip drive has less than this free
@@ -1407,7 +1408,10 @@ class MainWindow(QMainWindow):
             self._check_space(new_clip=True)
             title = CLIP_NAMES.get(req.label, req.label)
             hs = f", {req.headshots} headshot{'' if req.headshots == 1 else 's'}" if req.headshots else ""
-            sub = f"{hero}  ·  {req.kills} kill{'s' * (req.kills != 1)}{hs}  ·  ready to review"
+            eats = getattr(req, "eats", None)
+            ate = "  ·  ate an ultimate" if eats and req.label != "UltEat" else ""
+            count = f"  ·  {req.kills} kill{'s' * (req.kills != 1)}{hs}" if req.kills or not eats else ""
+            sub = f"{hero}{count}{ate}  ·  ready to review"
             self._pop_clip(title, sub, hero_color(hero, self.s))
             if self.s["general"]["sound_on_clip"]:
                 from .winutil import beep

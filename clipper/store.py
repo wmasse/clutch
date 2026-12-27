@@ -37,7 +37,7 @@ class ClipItem:
             return self.meta["title"]
         lbl = self.meta.get("label")
         return {"Double": "DOUBLE KILL", "Triple": "TRIPLE KILL", "Quad": "QUAD KILL", "Penta": "PENTA KILL",
-                "TeamWipe": "TEAM WIPE", "Manual": "MANUAL CLIP"}.get(lbl, (lbl or self.path.stem).upper())
+                "TeamWipe": "TEAM WIPE", "Manual": "MANUAL CLIP", "UltEat": "ATE AN ULTIMATE"}.get(lbl, (lbl or self.path.stem).upper())
 
     @property
     def montages(self) -> list[str]:

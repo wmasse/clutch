@@ -60,7 +60,8 @@ Heroes and the headshot icon need no teaching: CLUTCH comes with pictures of all
 yourself always comes first (Setup, or Library > Heroes). If you delete it from `data\heroes`, CLUTCH's own is used again.
 
 **Until CLUTCH knows your name**, assists count as kills, and headshots, deaths, ultimate kills and environmental kills
-aren't counted. If you skip that step, CLUTCH looks for your name while you play and asks you about it afterwards.
+aren't counted, and eaten ultimates aren't clipped. If you skip that step, CLUTCH looks for your name while you play
+and asks you about it afterwards.
 If you change your name, press **I changed my name** in Setup.
 
 **Heroes are only recognised on a 16:9 screen** (1280x720 up to 4K) with the game's normal HUD size. On other shapes,
@@ -90,7 +91,11 @@ In-game shortcuts: Alt + the first letter of the action. Change them in Settings
 | `Ctrl+1` to `Ctrl+7`, `Ctrl+F` | change page, search |
 
 **Review:** new clips wait here. ◆ marks your kills on the timeline (red = lethal headshot). Words beside the hero
-show ultimate and environmental kills.
+show ultimate and environmental kills, and ultimates you ate.
+
+**Eating an ultimate** with D.Va, Sigma or Orisa makes a clip too, even without a kill (Settings > Clips). CLUTCH reads
+it from your line in the kill feed. This is new and hasn't seen one in a live game yet: `data\ult_eat_samples` keeps
+pictures of what it found and what came close. Ordinary shots you eat aren't clipped, because the feed doesn't show them.
 
 **Sounds**, at the top of **Settings > App**, turns off every noise CLUTCH makes. The "clip saved" pop-up has its own
 switch there.
