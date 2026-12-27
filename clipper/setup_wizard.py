@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdi
 
 from . import icons
 from . import theme as T
-from .controls import button, card, label, no_wheel
+from .controls import Dropdown, button, card, label, no_wheel
 from .detect import imwrite
 from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration, save_calibration
 from .widgets import fill_hero_combo
@@ -344,7 +344,7 @@ class SetupWizard(QDialog):
         v.addSpacing(T.S2)
         row = QHBoxLayout()
         row.setSpacing(T.S2)
-        self.hero_pick = QComboBox()
+        self.hero_pick = Dropdown()
         self.hero_pick.setMinimumWidth(240)
         self.hero_pick.setMaxVisibleItems(18)
         self.hero_pick.setAccessibleName("Hero")

@@ -133,3 +133,21 @@ def test_page_before_and_after_placements(page):
     assert page.name.text() == R.name(r.sr) and len(r.counted) == 3
     assert page.lists["counted"][1].count() == 3 and page.lists["other"][1].count() == 6
     assert page.roles["Tank"][1].text() != "Not placed" and page.roles["Support"][2].text() == "0 of 5 clips"
+
+
+@pytest.mark.parametrize("px", [34, 48, 112])
+def test_the_number_is_in_the_middle_of_its_badge(px):
+    import numpy as np
+    from PySide6.QtGui import QFontDatabase, QImage
+    from PySide6.QtWidgets import QApplication
+    from clipper import rank_page, theme as T
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    QFontDatabase.addApplicationFont("C:/Windows/Fonts/bahnschrift.ttf")
+    T.Fonts.init()
+    for sr in [None] + [R.LOWEST + 100 * i for i in range(5)]:
+        im = rank_page.Badge(px, sr).grab().toImage().convertToFormat(QImage.Format_RGB32)
+        a = np.frombuffer(im.constBits(), np.uint8).reshape(im.height(), -1, 4)[..., :3].max(axis=2).astype(float)
+        k = a.shape[0] // 4
+        ink = np.clip(a[k:-k, k:-k] - 90, 0, None) > 25
+        ys, xs = np.nonzero(ink)
+        assert abs(xs.min() + xs.max() + 1 - ink.shape[1]) <= 3 and abs(ys.min() + ys.max() + 1 - ink.shape[0]) <= 3, sr

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from . import rank as R
@@ -74,9 +74,12 @@ class Badge(QWidget):
         p.drawPolygon(shape(px / 2 - edge))
         f = T.Fonts.role("hero_num")
         f.setPixelSize(round(px * .46))
-        p.setFont(f)
-        p.setPen(c if self.sr is not None else QColor(T.MUTED))
-        p.drawText(QRectF(0, 0, px, px), Qt.AlignCenter, str(R.tier(self.sr)[1]) if self.sr is not None else "?")
+        # Centred by what you see: a font's line has room for tails below, and these digits lean to the right.
+        digit = QPainterPath()
+        digit.setFillRule(Qt.WindingFill)  # the strokes of the 4 cross each other
+        digit.addText(0, 0, f, str(R.tier(self.sr)[1]) if self.sr is not None else "?")
+        p.translate(QPointF(px / 2, px / 2) - digit.boundingRect().center())
+        p.fillPath(digit, c if self.sr is not None else QColor(T.MUTED))
 
 
 class Bar(QWidget):

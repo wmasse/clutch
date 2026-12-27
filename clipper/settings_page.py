@@ -17,7 +17,7 @@ from . import settings as S
 from . import theme as T
 from .backup_ui import BackupPanel
 from .combo import ClipRequest
-from .controls import EmptyState, PageHeader, button, card, label, no_wheel
+from .controls import Dropdown, EmptyState, PageHeader, button, card, label, no_wheel
 from .recorder import format_name
 from .settings import save_settings
 from .store import folder_problem
@@ -244,7 +244,7 @@ class SettingsPage(QWidget):
         self.search.setAccessibleName("Search settings")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda *_: self._refresh(top=True))
-        self.picker = QComboBox()
+        self.picker = Dropdown()
         self.picker.setAccessibleName("Section")
         self.picker.addItems([title for title, _, _ in FIELDS])
         self.picker.activated.connect(self.open_section)
@@ -424,7 +424,7 @@ class SettingsPage(QWidget):
             w.valueChanged.connect(self._changed)
             return w, w
         if kind == "choice":
-            w = QComboBox()
+            w = Dropdown()
             for word, value in extra:
                 w.addItem(word, value)
             w.currentIndexChanged.connect(self._changed)

@@ -18,7 +18,7 @@ GLYPHS = {
     "play": 0xE768, "pause": 0xE769, "volume": 0xE767, "mute": 0xE74F, "fullscreen": 0xE740,
     "search": 0xE721, "folder": 0xE8B7, "upload": 0xE898, "copy": 0xE8C8, "delete": 0xE74D, "edit": 0xE70F,
     "tick": 0xE73E, "close": 0xE711, "back": 0xE72B, "forward": 0xE72A, "undo": 0xE7A7, "refresh": 0xE72C,
-    "chevron-down": 0xE70D, "chevron-up": 0xE70E, "star": 0xE734, "star-filled": 0xE735, "more": 0xE712,
+    "chevron-down": 0xE70D, "chevron-up": 0xE70E, "chevron-right": 0xE76C, "star": 0xE734, "star-filled": 0xE735, "more": 0xE712,
     "add": 0xE710, "warning": 0xE7BA, "info": 0xE946, "error": 0xE783, "music": 0xE8D6, "video": 0xE714,
     "record": 0xE7C8, "matches": 0xE7FC, "camera": 0xE722, "cut": 0xE8C6, "keyboard": 0xE765, "clock": 0xE823, "lock": 0xE72E,
     "rank": 0xEA18,
@@ -76,11 +76,11 @@ def icon(name: str, color: str = T.TEXT, px: int = 16, gap: int = 0) -> QIcon:
 
 # ---- pictures the stylesheet needs (it can only take them from files)
 _QSS = {"tick": ("tick", T.BG, 14), "down": ("chevron-down", T.TEXT_2, 10), "up": ("chevron-up", T.TEXT_2, 8),
-        "spin": ("chevron-down", T.TEXT_2, 8)}
+        "spin": ("chevron-down", T.TEXT_2, 8), "check": ("tick", T.ACCENT, 12), "more": ("chevron-right", T.TEXT_2, 10)}
 
 
 def qss_images() -> dict[str, str]:
-    """{"tick", "down", "up", "spin": path}, made once in DATA_DIR/ui, or in the temp folder when that can't be
+    """{"tick", "down", "up", "spin", "check", "more": path}, made once in DATA_DIR/ui, or in the temp folder when that can't be
     written. Empty when neither works; the stylesheet then does without them."""
     if QGuiApplication.instance() is None or not family():
         return {}

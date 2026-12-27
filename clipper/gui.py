@@ -24,7 +24,7 @@ from . import __version__, backup, common, icons, rank, stats, update, whatsnew
 from . import theme as T
 from .backup_ui import tell, when
 from .common import bin_clip, retry as _retry
-from .controls import Elided, KeyCap, NavButton, Notice, button, card, confirm, label
+from .controls import Elided, KeyCap, Menu, NavButton, Notice, button, card, confirm, label
 from .engine import LiveRunner
 from .library import HeroTile, LibraryPage
 from .matches_page import MatchesPage
@@ -530,7 +530,7 @@ class MainWindow(QMainWindow):
     def _tray(self) -> None:
         self.tray = QSystemTrayIcon(T.app_icon(), self)
         self.tray.setToolTip("CLUTCH: Overwatch Auto-Clipper")
-        m = QMenu()
+        m = Menu()
         m.addAction("Open CLUTCH", self.show_normal)
         self.tray_pause = m.addAction("Pause", self.toggle_pause)
         m.addAction("Clip now", self.clip_now)

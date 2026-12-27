@@ -21,6 +21,8 @@ TEXT = "#E9EDF4"
 TEXT_2 = "#A9B3C6"        # secondary text, and any quiet text on HOVER
 MUTED = "#8691A6"         # captions and placeholders; not on HOVER
 DISABLED = "#7C879C"      # disabled text, on BG or PANEL
+EDGE = "#3A455C"          # around menus, and the lines in them
+PICKED = "#313C54"        # the row you're on in a menu
 ACCENT = "#FF9A1F"        # hot orange: the main action, the current page, selection
 ACCENT_HOVER = "#FFB04D"
 ACCENT_DOWN = "#E8860F"
@@ -135,7 +137,8 @@ def stylesheet() -> str:
     from .icons import qss_images
     img = qss_images()
     _watch_focus()
-    tick, down, up, spin = (f'image: url("{img[k]}");' if k in img else "" for k in ("tick", "down", "up", "spin"))
+    tick, down, up, spin, check, more = (f'image: url("{img[k]}");' if k in img else "" 
+                                         for k in ("tick", "down", "up", "spin", "check", "more"))
     step = 22 if img else 0  # no arrows to draw: no room for them either
     button, ring = "padding: 8px 14px;", f"border: 2px solid {ACCENT_2};"
     return f"""
@@ -221,8 +224,10 @@ def stylesheet() -> str:
         padding: 0; }}
     QComboBox::drop-down {{ border: none; width: 26px; }}
     QComboBox::down-arrow {{ {down} width: 10px; height: 10px; }}
-    QComboBox QAbstractItemView {{ background: {RAISED}; border: 1px solid {CONTROL}; outline: none;
-        selection-background-color: {ACCENT}; selection-color: {BG}; }}
+    QComboBox {{ combobox-popup: 0; }}
+    QComboBoxPrivateContainer {{ background: transparent; border: none; }}
+    QComboBox QAbstractItemView {{ background: {RAISED}; border: 1px solid {EDGE}; border-radius: {R_THUMB}px;
+        padding: 4px; outline: none; }}
     QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ subcontrol-origin: border; width: {step}px;
         border: none; background: transparent; margin: 2px 2px 2px 0; }}
     QAbstractSpinBox::up-button {{ subcontrol-position: top right; }}
@@ -256,12 +261,17 @@ def stylesheet() -> str:
     QGroupBox {{ border: 1px solid {LINE}; border-radius: {R_CARD}px; margin-top: 14px;
         padding: 14px 12px 10px 12px; background: {PANEL}; }}
     QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 6px; color: {TEXT}; }}
-    QMenu {{ background: {RAISED}; border: 1px solid {CONTROL}; padding: 4px; font-family: "{Fonts.body}";
+    QMenu {{ background: {RAISED}; border: 1px solid {EDGE}; padding: 4px; font-family: "{Fonts.body}";
         font-size: 13px; }}
-    QMenu::item {{ padding: 7px 22px 7px 14px; border-radius: 4px; }}
-    QMenu::item:selected {{ background: {HOVER}; }}
+    Menu {{ border-radius: {R_THUMB}px; }}
+    QMenu::item {{ padding: 7px 26px 7px 12px; border-radius: 5px; }}
+    QMenu::item:selected {{ background: {PICKED}; }}
+    QMenu::icon {{ padding-left: 10px; }}
+    QMenu::indicator {{ width: 12px; height: 12px; margin-left: 10px; }}
+    QMenu::indicator:checked {{ {check} }}
+    QMenu::right-arrow {{ {more} width: 10px; height: 10px; margin-right: 8px; }}
     QMenu::item:disabled {{ color: {DISABLED}; }}
-    QMenu::separator {{ height: 1px; background: {LINE}; margin: 4px 8px; }}
+    QMenu::separator {{ height: 1px; background: {EDGE}; margin: 4px 8px; }}
     QMessageBox QLabel#qt_msgbox_label {{ min-width: 320px; }}
     QInputDialog QLineEdit, QInputDialog QComboBox {{ min-width: 380px; }}
     """

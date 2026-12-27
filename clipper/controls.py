@@ -6,10 +6,10 @@ from __future__ import annotations
 import re
 from typing import Callable, Iterable, Optional
 
-from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractSpinBox, QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
-                               QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
+                               QMenu, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import icons
 from . import theme as T
@@ -238,6 +238,118 @@ def no_wheel(root: QWidget) -> None:
         for w in [root] if isinstance(root, kind) else root.findChildren(kind):
             w.setFocusPolicy(Qt.StrongFocus)  # the wheel alone doesn't give it the keyboard either
             w.installEventFilter(_no_wheel)
+
+
+# =============================================================================== menus
+def _round(w: QWidget) -> None:
+    """Let a popup have round corners: what's outside them has to be see-through. Before it's shown for the first time."""
+    w.setWindowFlags(w.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+    w.setAttribute(Qt.WA_TranslucentBackground)
+
+
+class Menu(QMenu):
+    """A menu with round corners and quiet key hints at the right ("Delete\\tDel")."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self._hints = True  # False while drawing: then they're drawn here
+        _round(self)
+
+    def addMenu(self, *args):
+        if len(args) == 1 and isinstance(args[0], str):  # Qt would make a plain one
+            m = Menu(args[0], self)
+            super().addMenu(m)
+            return m
+        return super().addMenu(*args)
+
+    def initStyleOption(self, option, action) -> None:
+        super().initStyleOption(option, action)
+        if not self._hints:
+            option.text = option.text.split("\t")[0]
+
+    def paintEvent(self, e) -> None:
+        self._hints = False
+        try:
+            super().paintEvent(e)
+        finally:
+            self._hints = True
+        p = QPainter(self)
+        for a in self.actions():
+            hint = a.text().partition("\t")[2]
+            if hint and a.isVisible():
+                p.setPen(QColor(T.DISABLED if not a.isEnabled() else T.TEXT_2 if a is self.activeAction() else T.MUTED))
+                p.drawText(self.actionGeometry(a).adjusted(0, 0, -12, 0), Qt.AlignRight | Qt.AlignVCenter, hint)
+
+
+class _Rows(QStyledItemDelegate):
+    """The rows of a dropdown: a tick at the chosen one, a soft highlight at the one you're on."""
+    ROW, LINE, TICK = 32, 9, 30  # heights, and the room for the tick at the right
+
+    def __init__(self, box: QComboBox):
+        super().__init__(box)
+        self.box = box
+
+    def sizeHint(self, option, index) -> QSize:
+        if index.data(Qt.AccessibleDescriptionRole) == "separator":
+            return QSize(0, self.LINE)
+        icon = 24 if index.data(Qt.DecorationRole) is not None else 0
+        words = self.box.fontMetrics().horizontalAdvance(str(index.data(Qt.DisplayRole) or ""))
+        return QSize(words + icon + 12 + self.TICK, self.ROW)
+
+    def paint(self, p, option, index) -> None:
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(option.rect)
+        if index.data(Qt.AccessibleDescriptionRole) == "separator":
+            p.fillRect(QRectF(r.left() + 8, r.center().y(), r.width() - 16, 1), QColor(T.EDGE))
+            p.restore()
+            return
+        on = bool(option.state & QStyle.State_Enabled)
+        if on and option.state & (QStyle.State_Selected | QStyle.State_MouseOver):
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(T.PICKED))
+            p.drawRoundedRect(r, 5, 5)
+        x, icon = r.left() + 10, index.data(Qt.DecorationRole)
+        if isinstance(icon, QIcon) and not icon.isNull():
+            icon.paint(p, int(x), int(r.center().y() - 8), 16, 16)
+            x += 24
+        chosen = index.row() == self.box.currentIndex()
+        p.setFont(self.box.font())
+        color = index.data(Qt.ForegroundRole)
+        p.setPen(QColor(T.DISABLED) if not on else color.color() if color is not None else QColor(T.TEXT))
+        room = r.right() - self.TICK - x
+        words = p.fontMetrics().elidedText(str(index.data(Qt.DisplayRole) or ""), Qt.ElideRight, int(room) + 1)
+        p.drawText(QRectF(x, r.top(), room + 2, r.height()), Qt.AlignVCenter | Qt.AlignLeft, words)
+        if chosen:
+            pm = icons.pixmap("tick", T.ACCENT, 12, self.box.devicePixelRatioF())
+            p.drawPixmap(QPointF(r.right() - 22, r.center().y() - 6), pm)
+        p.restore()
+
+
+class Dropdown(QComboBox):
+    """A combo box whose list opens under it, in the look of the menus."""
+    GAP = 4
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._dressed = False
+        self.setMaxVisibleItems(12)
+
+    def showPopup(self) -> None:
+        view = self.view()
+        pop = view.window()
+        if not self._dressed:
+            self._dressed = True
+            self.setItemDelegate(_Rows(self))
+            view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+            view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            view.setTextElideMode(Qt.ElideRight)
+            _round(pop)
+        bar = 14 if self.count() > self.maxVisibleItems() else 0
+        view.setMinimumWidth(min(420, max(self.width(), view.sizeHintForColumn(0) + 10 + bar)))
+        super().showPopup()
+        under = self.mapToGlobal(QPoint(0, self.height())).y()
+        pop.move(pop.x(), pop.y() + (self.GAP if pop.y() >= under - 2 else -self.GAP))
 
 
 # =============================================================================== parts of a page

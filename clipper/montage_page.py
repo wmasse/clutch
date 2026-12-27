@@ -29,7 +29,7 @@ from . import icons
 from . import theme as T
 from .cards import ClipView
 from .common import retry
-from .controls import (Elided, EmptyState, Notice, PageHeader, Segmented, button, card, confirm, label, no_wheel)
+from .controls import (Dropdown, Elided, EmptyState, Menu, Notice, PageHeader, Segmented, button, card, confirm, label, no_wheel)
 from .detect import safe_name
 from .settings import FROZEN
 from .store import ClipItem
@@ -562,7 +562,7 @@ class MontagePage(QStackedWidget):
         cv.addLayout(head)
         row = QHBoxLayout()
         row.setSpacing(T.S3)
-        self.hero = QComboBox()
+        self.hero = Dropdown()
         self.hero.setAccessibleName("Hero")
         self.hero.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.hero.setMinimumContentsLength(16)
@@ -605,7 +605,7 @@ class MontagePage(QStackedWidget):
         self.name.setPlaceholderText("Name (the song's title)")
         self.name.textEdited.connect(self._name_typed)
         row.addWidget(self.name, 1)
-        self.length = QComboBox()
+        self.length = Dropdown()
         self.length.setAccessibleName("Length")
         for s in LENGTHS:
             self.length.addItem(f"Up to {s} s", s)
@@ -1157,7 +1157,7 @@ class MontagePage(QStackedWidget):
     def _clip_menu(self, row: int, at) -> None:
         item = self.clips.item(row)
         on = item.path in self._chosen
-        m = QMenu(self)
+        m = Menu(self)
         m.addAction("Watch it first", lambda: self.peek(row))
         m.addAction("Take out of montage" if on else "Add to montage", lambda: self._set_chosen(item.path, not on))
         m.exec(at)

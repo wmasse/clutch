@@ -25,7 +25,7 @@ from . import icons, widgets
 from . import theme as T
 from .cards import ClipView
 from .common import bin_clip, retry, run_with_progress
-from .controls import (Elided, EmptyState, PageHeader, Segmented, button, card, confirm, ghost, label,  # noqa: F401
+from .controls import (Dropdown, Elided, EmptyState, Menu, PageHeader, Segmented, button, card, confirm, ghost, label,  # noqa: F401
                        no_wheel, set_variant)
 from .detect import safe_name
 from .engine import teach_hero_from_screen
@@ -413,7 +413,7 @@ class ClipGrid(QWidget):
         self.search.setMinimumWidth(120)
         self.search.setClearButtonEnabled(False)
         self.search.addAction(icons.icon("search", T.MUTED), QLineEdit.LeadingPosition)
-        self.heroes, self.days, self.sort, self.used, self.tag = (QComboBox() for _ in range(5))
+        self.heroes, self.days, self.sort, self.used, self.tag = (Dropdown() for _ in range(5))
         self.tag.hide()  # until a clip has a tag
         self._sort_back = ""  # how the clips were sorted before Storage picked some out
         self.days.addItems(list(self.DAYS))
@@ -673,7 +673,7 @@ class ClipGrid(QWidget):
             self.page.open_clip(self.shown(), row)
 
     def _more_menu(self) -> None:
-        m = QMenu(self)
+        m = Menu(self)
         m.addAction(icons.icon("folder"), "Open folder", self._folder)
         m.addAction(icons.icon("info"), "Storage", self.page.show_storage)
         m.addAction(icons.icon("delete"), "Recently deleted", self.page.show_deleted)
@@ -700,7 +700,7 @@ class ClipGrid(QWidget):
     def tag_menu(self, items: list[ClipItem], parent: Optional[QWidget] = None) -> QMenu:
         """The tags in use, with a tick at those all these clips have. Picking one adds it to all of them, or
         takes it off all of them."""
-        m = QMenu("Tags", parent or self)
+        m = Menu("Tags", parent or self)
         m.addAction(icons.icon("add"), "New tag…", lambda: self._new_tag(items))
         has = Counter(t for c in items for t in tags_of(c))
         used = self.page.tags()
@@ -745,7 +745,7 @@ class ClipGrid(QWidget):
 
     def group_menu(self, items: list[ClipItem]) -> QMenu:
         """For several selected clips."""
-        m = QMenu(self)
+        m = Menu(self)
         m.addAction(self.fav_btn.text(), self.favorite_selected)
         used = all(c.montages for c in items)
         m.addAction("Mark as not used in a montage" if used else "Mark as used in a montage",
@@ -760,7 +760,7 @@ class ClipGrid(QWidget):
 
     def clip_menu(self, row: int) -> QMenu:
         it = self.list.item(row)
-        m = QMenu(self)
+        m = Menu(self)
         m.addAction("Watch and edit\tEnter", lambda: self.watch(row))
         m.addAction("Rename…\tF2", lambda: self._rename(it))
         m.addAction("Unfavorite" if it.meta.get("fav") else "Favorite", lambda: self._fav([it]))
@@ -1228,7 +1228,7 @@ class ClipPage(QWidget):
         low = QHBoxLayout()
         low.setSpacing(T.S2)
         low.addWidget(label("Hero", "body", T.TEXT_2))
-        self.hero = QComboBox()
+        self.hero = Dropdown()
         self.hero.setAccessibleName("Hero")
         self.hero.setToolTip("Which hero this clip belongs to (H)")
         self.hero.setMinimumWidth(150)
@@ -1609,7 +1609,7 @@ class DeletedPage(QWidget):
         self.restore_btn.setText(f"Restore {n}" if n > 1 else "Restore")
 
     def _menu(self, _row: int, pos: QPoint) -> None:
-        m = QMenu(self)
+        m = Menu(self)
         m.addAction(self.restore_btn.text(), self.restore)
         m.exec(pos)
         m.deleteLater()

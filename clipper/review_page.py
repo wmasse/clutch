@@ -142,7 +142,7 @@ class ReviewPage(QWidget):
 
         edit = QHBoxLayout()
         edit.setSpacing(T.S2)
-        self.hero = QComboBox()
+        self.hero = K.Dropdown()
         self.hero.setAccessibleName("Hero")
         self.hero.setToolTip("Who you were playing (H)")
         self.hero.setMinimumWidth(170)
@@ -338,7 +338,7 @@ class ReviewPage(QWidget):
         it = self.current()
         if not it:
             return
-        m = QMenu(self)
+        m = K.Menu(self)
         m.setAttribute(Qt.WA_DeleteOnClose)
         for words, key, fn in self._menu_rows(it):
             if not words:

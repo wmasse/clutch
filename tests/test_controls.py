@@ -7,6 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QWheelEvent  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QComboBox, QLabel, QPushButton, QSpinBox, QVBoxLayout,  # noqa: E402
                                QWidget)
 
@@ -291,3 +292,41 @@ def test_old_names_still_work(app):
     assert h.itemAt(1).widget().text() == "sub"
     T.HeroChip("Hanzo", T.DANGER).grab()
     T.HeroChip().grab()
+
+
+def test_dropdown_opens_under_the_box(app):
+    w = QWidget()
+    w.resize(500, 500)
+    box = K.Dropdown(w)
+    box.addItems(["Newest first", "Oldest first"])
+    box.insertSeparator(2)
+    box.addItem("A name that is a good deal longer than the box")
+    box.setGeometry(20, 20, 110, 36)
+    w.show()
+    for _ in range(2):  # the second time it's already dressed
+        box.showPopup()
+        app.processEvents()
+        view, pop = box.view(), box.view().window()
+        assert pop.y() >= box.mapToGlobal(box.rect().bottomLeft()).y()  # it doesn't cover the box
+        assert view.verticalScrollBar().maximum() == 0  # every row is there, none cut off
+        assert pop.width() > box.width() and pop.testAttribute(Qt.WA_TranslucentBackground)
+        view.setCurrentIndex(box.model().index(1, 0))
+        QTest.keyClick(view, Qt.Key_Return)
+        app.processEvents()
+        assert box.currentIndex() == 1 and not view.isVisible()
+    w.close()
+
+
+def test_menu_hints_are_only_split_off_while_drawing(app):
+    from PySide6.QtWidgets import QStyleOptionMenuItem
+    m = K.Menu()
+    a = m.addAction("Delete\tDel")
+    sub = m.addMenu("Tags")
+    assert isinstance(sub, K.Menu) and sub.testAttribute(Qt.WA_TranslucentBackground)
+    m.popup(m.pos())
+    app.processEvents()
+    m.grab()
+    o = QStyleOptionMenuItem()
+    m.initStyleOption(o, a)
+    assert o.text == "Delete\tDel" and a.text() == "Delete\tDel"  # or the menu would be too narrow for the hint
+    m.close()

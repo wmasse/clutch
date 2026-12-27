@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QChe
 from . import icons, store, youtube
 from . import settings as settings_mod
 from . import theme as T
-from .controls import Elided, EmptyState, button, label, no_wheel
+from .controls import Dropdown, Elided, EmptyState, button, label, no_wheel
 from .heroes import ROLE_COLORS, all_heroes, role_of
 from .recorder import write_sidecar
 from .store import ClipItem
@@ -606,14 +606,14 @@ class Player(QWidget):
         self.play_btn = button("", self.toggle, "quiet", "play", "Play (Space)")
         self.time = lbl("0:00 / 0:00", "muted")
         self.time.setMinimumWidth(self.time.fontMetrics().horizontalAdvance("00:00 / 00:00") + 4)
-        self.speed = QComboBox()
+        self.speed = Dropdown()
         self.speed.addItems(["0.25x", "0.5x", "1x", "1.5x"])
         self.speed.setCurrentText("1x")
         self.speed.setFixedWidth(80)
         self.speed.setToolTip("Playback speed")
         self.speed.setAccessibleName("Playback speed")
         self.speed.currentTextChanged.connect(lambda t: self.player.setPlaybackRate(float(t[:-1])))
-        self.sound = QComboBox()  # only for clips recorded with separate sounds
+        self.sound = Dropdown()  # only for clips recorded with separate sounds
         self.sound.setToolTip("Which sound to listen to. Export lets you save it that way.")
         self.sound.setAccessibleName("Sound to listen to")
         self.sound.currentIndexChanged.connect(self._pick_sound)
@@ -1104,7 +1104,7 @@ class UploadDialog(QDialog):
         form.addRow("Description", self.desc)
         self.tags = QLineEdit()
         form.addRow("Tags", self.tags)
-        self.privacy = QComboBox()
+        self.privacy = Dropdown()
         for p in ("private", "unlisted", "public"):
             self.privacy.addItem(p.capitalize(), p)
         form.addRow("Visibility", self.privacy)

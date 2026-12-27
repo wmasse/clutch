@@ -911,7 +911,7 @@ def test_closed_windows_and_menus_are_freed(clip, win):
     before = len(left(QMenu))
     QTimer.singleShot(200, close)
     grid._more_menu()
-    assert seen[-1] is QMenu and len(left(QMenu)) == before
+    assert issubclass(seen[-1], QMenu) and len(left(QMenu)) == before
 
 
 def test_only_clips_in_review_count_for_the_keep_rate(clip, win):
