@@ -1,6 +1,22 @@
 {
   "releases": [
     {
+      "version": "0.3.1",
+      "date": "2026-12-26",
+      "sub": "Tidier menus, and rank numbers where they belong.",
+      "note": "Only the look changed. Clips are found and saved as before.",
+      "highlights": [
+        {"icon": "rank", "title": "Centered rank numbers", "show": "rank",
+         "text": "The number now sits in the middle of its badge, at every size."}
+      ],
+      "changes": {
+        "Menus": [
+          "Dropdowns open below their box, with a tick at your choice and a scroll bar for long lists",
+          "Right-click menus show their keys in gray at the right"
+        ]
+      }
+    },
+    {
       "version": "0.3.0",
       "date": "2026-12-26",
       "sub": "A rank for your clips, updates with one button, and a quieter CLUTCH.",
