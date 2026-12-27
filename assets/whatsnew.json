@@ -1,6 +1,21 @@
 {
   "releases": [
     {
+      "version": "0.3.2",
+      "date": "2026-12-26",
+      "sub": "Play on more than one account? CLUTCH keeps up.",
+      "note": "Only one account? Then nothing changes for you.",
+      "highlights": [
+        {"icon": "matches", "title": "All your accounts",
+         "text": "CLUTCH remembers each name and sees which one you're playing under. Add one in Settings > Setup and test."}
+      ],
+      "changes": {
+        "Updating": [
+          "An update no longer gives up when a virus scanner is still looking at the new files"
+        ]
+      }
+    },
+    {
       "version": "0.3.1",
       "date": "2026-12-26",
       "sub": "Tidier menus, and rank numbers where they belong.",
