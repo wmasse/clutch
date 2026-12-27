@@ -148,3 +148,25 @@ def test_your_name_is_saved_only_when_you_say_so(wiz, tmp_path):
 def test_only_a_16_9_screen_has_the_ability_bar_in_place():
     assert all(Z.bar_fits(*s) for s in ((1280, 720), (1366, 768), (1920, 1080), (3840, 2160)))
     assert not any(Z.bar_fits(*s) for s in ((3440, 1440), (2560, 1080), (1920, 1200), (1280, 1024), (0, 0)))
+
+
+def test_every_name_you_have_is_shown(wiz, tmp_path):
+    from clipper import names
+    pics = [np.tile(np.roll(np.arange(60, 60 + w, dtype=np.uint8), w // 3), (15, 1)) for w in (56, 32, 90)]
+    assert wiz.names_box.isHidden()
+    for p in pics:
+        wiz._ask_name(p)
+        wiz.name_yes.click()
+    assert [b.text() for b in wiz.name_chips] == ["In use", "", ""] and not wiz.names_box.isHidden()
+    assert wiz.minimumSizeHint().height() <= 560 and wiz.minimumSizeHint().width() <= 760
+    second = names.known(tmp_path)[1]
+    was = second.read_bytes()
+    wiz._name_menu(wiz.name_chips[1], second, False)
+    menu = next(m for m in wiz.findChildren(Z.Menu) if m.isVisible())
+    assert [a.text() for a in menu.actions()] == ["I'm playing under this name", "Forget this name"]
+    menu.actions()[0].trigger()
+    assert (tmp_path / "player_name.png").read_bytes() == was and "3 names" in wiz.name_status.text()
+    menu.close()
+    for _ in pics:
+        wiz._change_names(names.forget, tmp_path / "player_name.png")
+    assert wiz.names_box.isHidden() and wiz.name_new.isHidden()

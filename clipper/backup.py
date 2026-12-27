@@ -29,7 +29,7 @@ PARTS = ("settings", "stats", "heroes", "clips")
 SECRET = re.compile(r"pass(word|wd|phrase)|secret|token|credential|oauth|api_?key|client_?id|private_?key|webhook|cookie",
                     re.I)
 NAME = re.compile(r"clutch-(before-restore-)?(\d{4}-\d\d-\d\d)_\d{6}( \d+)?\.zip")
-PICTURE = re.compile(r"(heroes|templates)/[^/\\:]+\.png|player_name\.png")
+PICTURE = re.compile(r"(heroes|templates|names)/[^/\\:]+\.png|player_name\.png")
 _NOT_FILLED = {"binned", "kept_at", "restored_at", "trimmed"}  # about where a clip was then, not what's in it
 _busy = threading.Lock()            # one backup or restore at a time
 
@@ -196,7 +196,7 @@ def _dump(v) -> bytes:
 def _pictures() -> Iterable[tuple[str, Path]]:
     d = Path(S.DATA_DIR)
     yield "player_name.png", d / "player_name.png"
-    for sub in ("templates", "heroes"):
+    for sub in ("templates", "heroes", "names"):
         for p in sorted((d / sub).glob("*.png")):
             yield f"{sub}/{p.name}", p
 

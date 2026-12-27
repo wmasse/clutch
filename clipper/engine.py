@@ -26,6 +26,7 @@ from .eat import EATERS, EatWatcher
 from .envkill import EnvKillWatcher
 from .hero_profiles import ProfileWatcher
 from .killfeed import KillFeed
+from .names import Accounts, use
 from .namefind import NameFinder
 from .recordcheck import RecordCheck
 from .sessions import SessionLog
@@ -71,6 +72,9 @@ def next_clip(combo: ComboTracker, extra: ProfileWatcher, hero: str, t: float) -
                        eats=extra.take_eats())
 
 
+UNSEEN, UNSEEN_FOR = 6, 300.0  # this many kill banners and seconds without your name: look for a new one
+
+
 class Engine:
     """Feed it {region_name: crop} + screen size + time; it emits events and clip requests.
 
@@ -91,6 +95,8 @@ class Engine:
         # your name as it looks in the kill feed: with it, only your final blows count
         self.feed = KillFeed(DATA_DIR / "player_name.png", self.regions["killfeed"])
         self.finder = None if self.feed.ready else NameFinder(self.regions["killfeed"])
+        self.accounts = Accounts(DATA_DIR, self.regions["killfeed"])  # your other names
+        self._new_account = False  # the finder runs because your name is nowhere to be seen
         hs_tpl = TEMPLATES_DIR / "headshot.png"
         self.hs = (TemplateWatcher("headshot", hs_tpl, self.regions["killfeed"], det["headshot_threshold"], base_h)
                    if hs_tpl.exists() else None)
@@ -137,8 +143,32 @@ class Engine:
         return self.manual_hero or self.auto_hero or "Unknown"
 
     def find_name(self) -> None:
-        """Look for your name again: you changed it."""
-        self.finder = NameFinder(self.regions["killfeed"])
+        """Look for a name: you changed it, or play on another account."""
+        self.finder, self._new_account = NameFinder(self.regions["killfeed"]), False
+
+    def _whose_game(self, feed: np.ndarray, gray: np.ndarray, w: int, h: int, banners: int, t: float) -> list[int]:
+        """Your lines in the kill feed, after checking whether you're on another of your accounts."""
+        slots = self.feed.slots(gray, w, h)
+        other = self.accounts.look(self.feed, gray, w, h, banners, t)
+        if other:
+            path, as_other = other
+            try:
+                there = use(DATA_DIR, path)
+            except OSError as e:
+                log.warning("another account's name couldn't be saved as the one in use: %s", e)
+                there = True  # it still counts until CLUTCH closes
+            if there:
+                self.feed.rename(as_other)
+                self.accounts.reload(DATA_DIR, self.regions["killfeed"], t)
+                log.info("you're playing on another account: using that name now")
+                self.emit("account", {})
+                slots = self.feed.slots(gray, w, h)
+        if self.feed.in_sight and self._new_account:  # you're not on a new account after all
+            self.finder, self._new_account = None, False
+            self.emit("name_seen", {})
+        elif self.finder is None and self.feed.unmatched >= UNSEEN and t - self.accounts.seen > UNSEEN_FOR:
+            self.finder, self._new_account = NameFinder(self.regions["killfeed"]), True
+        return slots
 
     def _hero_since(self, t: float) -> float:
         """Last time the current hero was seen at all (even a single frame)."""
@@ -182,12 +212,12 @@ class Engine:
             self.emit("name_guess", {"img": picture, "sure": sure})
         blows = []
         if self.feed.ready and gray is not None:
-            blows = self.feed.update(self.feed.slots(gray, screen_w, screen_h), new_kills, t, feed, screen_h)
+            blows = self.feed.update(self._whose_game(feed, gray, screen_w, screen_h, elims, t), new_kills, t, feed, screen_h)
             new_kills = len(blows)
             if self.feed.unmatched >= 12 and not self.stats["kills"] and not self._name_warned:
                 self._name_warned = True
                 self.emit("warn", {"msg": "CLUTCH hasn't seen your name in the kill feed yet, so no kills are "
-                                          "counted. Did you change your Overwatch name?"})
+                                          "counted. On another account? Add its name in Settings > Setup and test."})
         self._note_streak(t)
         alone = sum(1 for ln in blows if not ln.banner)
         self._owed = [o for o in self._owed if t - o <= self.feed.PAIR]

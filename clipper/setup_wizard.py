@@ -3,6 +3,7 @@ reached from the first step, are there to teach one again."""
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import cv2
@@ -10,12 +11,12 @@ import numpy as np
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import icons
+from . import icons, names
 from . import theme as T
-from .controls import Dropdown, button, card, label, no_wheel
-from .detect import imwrite
+from .controls import Dropdown, Menu, button, card, label, no_wheel
+from .detect import imread
 from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration, save_calibration
 from .widgets import fill_hero_combo
 
@@ -259,7 +260,7 @@ class SetupWizard(QDialog):
         row.addWidget(box)
         self.kill_preview = QLabel("The last kill CLUTCH saw shows up here,\nwith a green box around each banner.")
         self.kill_preview.setAlignment(Qt.AlignCenter)
-        self.kill_preview.setMinimumSize(320, 130)
+        self.kill_preview.setMinimumSize(320, 100)
         self.kill_preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)  # a picture never stretches the page
         self.kill_preview.setStyleSheet(f"background:{T.PANEL}; border:1px solid {T.LINE};"
                                         f"border-radius:{T.R_CARD}px; color:{T.MUTED};")
@@ -274,10 +275,18 @@ class SetupWizard(QDialog):
         name.addWidget(self.name_status, 1)
         self.name_yes = button("Yes, that's me", self._name_right)
         self.name_no = button("No", self._name_wrong, "quiet")
-        self.name_new = button("I changed my name", self._name_changed, "quiet")
+        self.name_new = button("Add another name", self._name_changed, "quiet",
+                               tip="For another account, or when you changed your name. The names you have are kept.")
         for b in (self.name_yes, self.name_no, self.name_new):
             name.addWidget(b)
         v.addLayout(name)
+        self.names_box = QScrollArea()  # one name is enough for most, and many still fit
+        self.names_box.setFrameShape(QScrollArea.NoFrame)
+        self.names_box.setWidgetResizable(True)
+        self.names_box.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.names_box.setFixedHeight(T.H_SMALL)
+        self.names_box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        v.addWidget(self.names_box)
         self.name_img: np.ndarray | None = None
         size = QGuiApplication.primaryScreen().size()
         fits = bar_fits(size.width(), size.height())
@@ -287,13 +296,11 @@ class SetupWizard(QDialog):
         links.addWidget(button("Teach a hero", lambda: self._open(self.HEROES), "quiet"))
         links.addWidget(button("Teach the headshot icon", lambda: self._open(self.HEADSHOTS), "quiet"))
         v.addLayout(links)
-        if (DATA_DIR / "player_name.png").exists():
-            self._show_name(None, "CLUTCH knows your name.", T.GOOD)
-            self.name_new.show()
-        elif self.win.name_guess is not None:
+        if self.win.name_guess is not None:
             self._ask_name(self.win.name_guess)
         else:
-            self._show_name(None, "Your name shows up here after a kill.")
+            self._known_names()
+        self._list_names()
         return w
 
     def _page_headshots(self) -> QWidget:
@@ -455,6 +462,8 @@ class SetupWizard(QDialog):
         elif kind == "name_guess":
             if self.name_new.isHidden():  # it isn't known yet, or you changed it
                 self._ask_name(d["img"])
+        elif kind == "account":
+            self._list_names()
         elif kind == "killfeed_snap":
             self.snaps.insert(0, (d["img"], d["screen_h"]))
             self.snaps = self.snaps[:8]
@@ -487,14 +496,66 @@ class SetupWizard(QDialog):
 
     def _name_right(self) -> None:
         try:
-            if not imwrite(DATA_DIR / "player_name.png", self.name_img):
-                raise OSError("the picture couldn't be made")
+            names.add(DATA_DIR, self.name_img)
         except OSError as e:
             _say(self.name_status, f"Not saved: {e}. Try again.", T.DANGER)
             return
         self.win.name_guess = None
         self._show_name(None, "Got it. Once you finish Setup, only your own final blows count.", T.GOOD)
         self.name_new.show()
+        self._list_names()
+
+    def _known_names(self) -> None:
+        n = len(names.known(DATA_DIR))
+        if not n:
+            self._show_name(None, "Your name shows up here after a kill.")
+            return
+        self._show_name(None, "CLUTCH knows your name." if n == 1 else
+                        f"CLUTCH knows {n} names and sees by itself which one you're playing under.", T.GOOD)
+        self.name_new.show()
+
+    def _list_names(self) -> None:
+        """The names as they look in the game, to drop one or choose one by hand."""
+        row, there = QWidget(), names.known(DATA_DIR)
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(T.S2)
+        self.name_chips = []
+        for i, path in enumerate(there):
+            img = imread(path)
+            if img is None:
+                continue
+            pm = to_pixmap(img).scaledToHeight(18, Qt.SmoothTransformation)
+            b = button("In use" if i == 0 else "", None, "small", tip="In use now" if i == 0 else "Another account")
+            b.setIcon(pm)
+            b.setIconSize(pm.size())
+            b.setFixedHeight(T.H_SMALL)
+            b.setStyleSheet("padding: 0 8px;")
+            b.setAccessibleName("Name in use" if i == 0 else f"Other name {i}")
+            b.clicked.connect(lambda _=False, b=b, p=path, now=i == 0: self._name_menu(b, p, now))
+            h.addWidget(b)
+            self.name_chips.append(b)
+        h.addStretch()
+        self.names_box.setWidget(row)
+        self.names_box.setVisible(bool(self.name_chips))
+
+    def _name_menu(self, at: QPushButton, path: Path, now: bool) -> None:
+        m = Menu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        if not now:
+            m.addAction("I'm playing under this name", lambda: self._change_names(names.use, path))
+        m.addAction("Forget this name", lambda: self._change_names(names.forget, path))
+        m.popup(at.mapToGlobal(QPoint(0, at.height() + 4)))
+
+    def _change_names(self, do, path: Path) -> None:
+        try:
+            do(DATA_DIR, path)
+        except OSError as e:
+            _say(self.name_status, f"Not saved: {e}. Try again.", T.DANGER)
+            return
+        if self.name_img is None:
+            self._known_names()
+        self._list_names()
 
     def _name_wrong(self) -> None:
         if self.win.runner:
@@ -505,7 +566,7 @@ class SetupWizard(QDialog):
     def _name_changed(self) -> None:
         if self.win.runner:
             self.win.runner.find_name()
-        self._show_name(None, "Get a kill in the Practice Range and your new name shows up here.")
+        self._show_name(None, "Get a kill in the Practice Range on that account, and its name shows up here.")
 
     # ------------------------------------------------------------------ headshots
     def _pick_snap(self, row: int) -> None:

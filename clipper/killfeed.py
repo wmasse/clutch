@@ -85,6 +85,17 @@ class KillFeed:
     def ready(self) -> bool:
         return self.name is not None
 
+    @property
+    def in_sight(self) -> bool:
+        """Was your name in the last frame, as the killer or the victim?"""
+        return bool(self._name_x) or self._died > 0
+
+    def rename(self, other: "KillFeed") -> None:
+        """You turn out to play under another name. Banners of the last moments are kept: they're for its lines."""
+        self.name, self._shifted = other.name, other._shifted
+        self.lines, self._cand, self._name_x, self._name_y = [], {}, {}, {}
+        self._died = self.unmatched = 0
+
     def slots(self, feed_gray: np.ndarray, screen_w: int, screen_h: int) -> list[int]:
         """Which feed lines (0 = newest, on top) have your name on the killer's side."""
         k = self.BASE_H / screen_h

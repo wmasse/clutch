@@ -62,7 +62,8 @@ yourself always comes first (Setup, or Library > Heroes). If you delete it from 
 **Until CLUTCH knows your name**, assists count as kills, and headshots, deaths, ultimate kills and environmental kills
 aren't counted, and eaten ultimates aren't clipped. If you skip that step, CLUTCH looks for your name while you play
 and asks you about it afterwards.
-If you change your name, press **I changed my name** in Setup.
+**More than one account?** Press **Add another name** in Setup and get a kill on that account. CLUTCH keeps every name
+and sees by itself which one you're playing under. Do the same if you change your name.
 
 **Heroes are only recognised on a 16:9 screen** (1280x720 up to 4K) with the game's normal HUD size. On other shapes,
 such as 21:9 or 16:10, clips are saved as Unknown: lock your hero in the Library, or pick it in Review.

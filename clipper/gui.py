@@ -40,6 +40,11 @@ log = logging.getLogger("clutch.gui")
 CLIP_NAMES = {"Double": "Double kill", "Triple": "Triple kill", "Quad": "Quad kill", "Penta": "Penta kill",
               "TeamWipe": "Team wipe", "Manual": "Clipped", "EnvKill": "Environmental kill",
               "UltEat": "Ate an ultimate"}
+NAME_FOUND = {  # does CLUTCH know a name already?
+    False: "CLUTCH may have found your name in the kill feed. Once you confirm it, only your own final blows count, "
+           "and deaths and headshots too.",
+    True: "Your name wasn't in the kill feed. On another account? CLUTCH may have found its name. Your other name is "
+          "kept."}
 NOT_SAVED = "Saving clip failed"  # how the message about a lost clip starts (engine.py)
 SAVE_WAIT = 25.0            # seconds to let a clip finish when you quit
 LOW_SPACE = 5 * 1024 ** 3   # warn when the clip drive has less than this free
@@ -1272,8 +1277,7 @@ class MainWindow(QMainWindow):
         if (self.name_guess is None or self._playing() or not self.banner.isHidden()
                 or (self.wizard and self.wizard.isVisible())):
             return
-        self.show_banner("CLUTCH may have found your name in the kill feed. Once you confirm it, only your own final "
-                         "blows count, and deaths and headshots too.", ("Is this me?", self._check_name), "info")
+        self.show_banner(NAME_FOUND[(DATA_DIR / "player_name.png").exists()], ("Is this me?", self._check_name), "info")
 
     def _check_name(self) -> None:
         self.banner.hide()
@@ -1440,6 +1444,10 @@ class MainWindow(QMainWindow):
             if d["sure"]:
                 self.name_guess = d["img"]
                 self._offer_name()
+        elif kind == "name_seen":  # the name CLUTCH knows is back, so the other one was somebody else's
+            self.name_guess = None
+            if self.banner.text() in NAME_FOUND.values():
+                self.banner.hide()
         elif kind == "space":
             self._show_space(d["drive"], d["free"])
         elif kind == "backup":
