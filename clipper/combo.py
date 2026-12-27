@@ -69,6 +69,7 @@ class ClipRequest:
             **({"env_kills": self.env_kills} if self.env_kills else {}),
             **({"ult_kills": self.ult_kills} if self.ult_kills else {}),
             **({"ult_eats": len(self.eats)} if self.eats else {}),
+            **({"bots": True} if self.bots else {}),  # then it does nothing for your rank
         }
 
 

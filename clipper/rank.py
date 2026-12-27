@@ -62,11 +62,11 @@ class Play:
 
 
 def play_of(meta: dict) -> Play | None:
-    """None for a clip that can't be ranked: a single kill, an eaten ultimate, or one you asked for yourself, until the
-    coach has found two kills in it."""
+    """None for a clip that can't be ranked: a single kill, an eaten ultimate, one against bots, or one you asked for
+    yourself, until the coach has found two kills in it."""
     try:
         at = meta.get("captured_at")
-        if not at or meta.get("label") == "UltEat":
+        if not at or meta.get("label") == "UltEat" or meta.get("bots"):
             return None
         kills, hero = int(meta.get("kills") or 0), str(meta.get("hero") or "Unknown")
         look = looks.shared().of(at)
@@ -140,6 +140,8 @@ def sift(plays) -> tuple[list[Play], list[tuple[Play, str]]]:
         kind = p.look["kind"] if p.look else ""
         if p.look and p.look.get("ghosts") and len(p.look["kills"]) < 2:
             out.append((p, "These were your killer's view of earlier kills"))
+        elif p.look and p.look.get("bots"):
+            out.append((p, "Against bots"))
         elif kind == looks.ELSEWHERE and tells:
             out.append((p, "Not in a match"))
         elif kind == looks.REPLAY and any(q.hero == p.hero and abs(q.kills - p.kills) <= 1 and 0 < _seconds_after(p, q) <= REPLAYED

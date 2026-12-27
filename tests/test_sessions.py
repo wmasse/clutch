@@ -146,6 +146,20 @@ def test_headshot_known_a_moment_after_the_kill(pc):
     assert r.meta["markers"][0]["hs"] and r.meta["ult_kills"] == 1
 
 
+def test_bots_in_a_recording_are_still_bots_in_its_clips(pc):
+    log = pc.log()
+    pc.obs.begin(), log.sync()
+    for t in (5, 7, 9):
+        shoot(pc, log, t, bot="BOT")
+    for t in (105, 107, 109):
+        shoot(pc, log, t)
+    at(pc, 160), log.sync(), pc.obs.end(), log.sync()
+    [r] = settled(pc)
+    a, b = sorted(sessions.best_moments(r, cfg()), key=lambda m: m.start)
+    assert a.req.to_dict()["bots"] and "bots" not in b.req.to_dict()
+    assert sessions.moment_between(r, 0, 20).req.bots and not sessions.moment_between(r, 100, 120).req.bots
+
+
 def test_started_in_obs_and_found_late(pc):
     log = pc.log()
     log.hero(T0, "Mei")

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import settings as paths  # DATA_DIR is looked up each time: tests move it
+from .bots import all_bots
 from .combo import ClipRequest, ComboTracker, Kill
 from .hero_profiles import ProfileWatcher, profile_for
 
@@ -207,7 +208,7 @@ class SessionLog:
 
     def _save(self) -> None:
         for mark, kill in self._kills:
-            mark.update(hs=bool(kill.headshot), env=bool(kill.env), ult=bool(kill.ult))
+            mark.update(hs=bool(kill.headshot), env=bool(kill.env), ult=bool(kill.ult), bot=kill.bot)
         self._kills = self._kills[-20:]
         _write(_dir() / "live.json", self.live)
 
@@ -330,7 +331,7 @@ def _details(d: dict, video: Path, begin: float, length: float) -> dict:
     eats = [round(t - begin, 2) for t in d.get("eats", []) if begin <= t <= begin + length + 0.5]
     marks = [{"t": round(k["t"] - begin, 2), "t_from_end": round(min(0.0, k["t"] - begin - length), 3),
               "hs": bool(k.get("hs")), "hero": k.get("hero") or "Unknown",
-              **{x: True for x in ("env", "ult") if k.get(x)}}
+              **{x: True for x in ("env", "ult") if k.get(x)}, **({"bot": k["bot"]} if k.get("bot") else {})}
              for k in d["kills"] if begin <= k["t"] <= begin + length + 0.5]
     heroes = [{"t": round(max(0.0, h["t"] - begin), 2), "hero": h["hero"]}
               for i, h in enumerate(d["heroes"])
@@ -440,7 +441,8 @@ class Moment:
 
 
 def _kills(rec) -> list[tuple[Kill, str]]:
-    return sorted(((Kill(float(m["t"]), bool(m.get("hs")), bool(m.get("env")), bool(m.get("ult"))),
+    return sorted(((Kill(float(m["t"]), bool(m.get("hs")), bool(m.get("env")), bool(m.get("ult")),
+                         str(m.get("bot") or "")),
                     m.get("hero") or "Unknown") for m in rec.meta.get("markers") or [] if "t" in m),
                   key=lambda k: k[0].t)
 
@@ -482,7 +484,7 @@ def best_moments(rec, settings: dict, limit: int = 10) -> list[Moment]:
             k, hero = kills[i]
             combo.add_elim(k.t)
             live = combo.add_kill(k.t)
-            live.headshot, live.env, live.ult = k.headshot, k.env, k.ult
+            live.headshot, live.env, live.ult, live.bot = k.headshot, k.env, k.ult, k.bot
             extra.add_kill(live)
             i += 1
         req = next_clip(combo, extra, hero, t)
@@ -523,7 +525,8 @@ def moment_between(rec, start: float, end: float) -> Moment:
     ks = [k for k, _ in inside]
     req = ClipRequest(start, end, len(ks), sum(k.headshot for k in ks), 0.0, manual=True,
                       marks=[(k.t, k.headshot) for k in ks], env_kills=sum(k.env for k in ks),
-                      ult_kills=sum(k.ult for k in ks), eats=[t for t in _eats(rec) if start <= t <= end])
+                      ult_kills=sum(k.ult for k in ks), eats=[t for t in _eats(rec) if start <= t <= end],
+                      bots=all_bots(ks))
     return Moment(start, end, who.most_common(1)[0][0] if who else rec.hero, req)
 
 

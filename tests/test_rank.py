@@ -90,6 +90,13 @@ def test_what_does_not_count_is_left_out_and_says_why():
     assert "match" in why[ps[1].at] and "Play of the Match" in why[again.at] and "killer" in why[ps[3].at]
 
 
+def test_bots_the_coach_found_in_a_clip_you_asked_for_do_not_count():
+    ps = [play(i) for i in range(6)]
+    saw(ps[2], bots=True)
+    r = R.rank(ps)
+    assert len(r.plays) == 5 and [(p.at, w) for p, w in r.left_out] == [(ps[2].at, "Against bots")]
+
+
 def test_a_replay_counts_when_the_play_itself_was_missed():
     p = saw(play(1), kind="replay", size=0)
     assert R.rank([p, play(5)]).left_out == () and len(R.rank([p, play(5)]).plays) == 2

@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import deque
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -123,6 +124,7 @@ class Engine:
         self.env = EnvKillWatcher(DATA_DIR / "env_kill_samples") if settings.get("profiles", {}).get("env") else None
         self.eat = EatWatcher(DATA_DIR / "ult_eat_samples") if settings.get("profiles", {}).get("eat") else None
         self.skip_bots = settings["combo"].get("skip_bots", True)
+        self.victims: deque = deque(maxlen=300)  # the latest, to tell afterwards whether they were bots
         self.extra = ProfileWatcher(settings)  # smaller plays that matter for some heroes
         self.hero_det = HeroDetector(DATA_DIR / "heroes", self.regions["hero"], det["hero_min_score"], TAUGHT_HEROES)
         self.manual_hero = settings["heroes"].get("manual_hero", "")
@@ -229,6 +231,7 @@ class Engine:
             self.combo.add_elim(t, elims - late + alone)
         for i in range(new_kills):
             kill = self.combo.add_kill(t)
+            self.victims.append(kill)
             self.extra.add_kill(kill)
             if self.session:
                 self.session.kill(t, kill, self.hero)
@@ -298,7 +301,7 @@ class Engine:
                     self.session.death(t)
                 self.life_kills = 0
 
-        if self.skip_bots and feed is not None and self.feed.ready:
+        if feed is not None and self.feed.ready:  # also when bots are clipped: those clips don't count for your rank
             for ln in self.feed.lines:
                 if (ln.kill and not ln.kill.bot and ln.seen == t and ln.x is not None and ln.bot_looks < bots.LOOKS
                         and (whole := self.feed.whole_line(ln, feed, screen_h)) is not None):
@@ -491,7 +494,10 @@ class LiveRunner:
 
     def clip_now(self) -> None:
         now = time.monotonic()
-        self._saves.put(ClipRequest(start=now, end=now, kills=0, headshots=0, score=0.0, manual=True))
+        length = self.s["recorder"].get("replay_buffer_seconds", 30)
+        kills = [k for k in list(self.engine.victims if self.engine else ()) if now - k.t <= length]
+        self._saves.put(ClipRequest(start=now, end=now, kills=0, headshots=0, score=0.0, manual=True,
+                                    bots=bots.all_bots(kills)))
 
     def toggle_record(self) -> None:
         def work():

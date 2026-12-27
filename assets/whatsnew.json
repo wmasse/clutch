@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "0.5.2",
+      "date": "2026-12-27",
+      "sub": "Bots don't count for your rank.",
+      "note": "",
+      "highlights": [
+        {"icon": "rank", "title": "Your rank is about players", "show": "rank",
+         "text": "Clips of training bots and AI heroes no longer count, also if you saved them with Clip now."}
+      ],
+      "changes": {}
+    },
+    {
       "version": "0.5.1",
       "date": "2026-12-27",
       "sub": "The coach is more careful after one match.",

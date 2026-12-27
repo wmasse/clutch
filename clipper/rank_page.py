@@ -21,7 +21,7 @@ HOW = ("Kills count most, and each one more than the last. Being outnumbered, he
        "health and big flicks add to it. Kills with your ultimate, and tidying up when your team is already ahead, count "
        "for less.",
        "The number of kills, headshots and the speed are known at once. The rest is there once the coach has watched the "
-       "clip. It also leaves out the Practice Range, a Play of the Match that repeats a clip, and kills from a kill cam.",
+       "clip. It also leaves out bots, the Practice Range, a Play of the Match that repeats a clip, and kills from a kill cam.",
        f"Your rank is the best third of your last {R.LAST} kept clips, so an ordinary clip hardly hurts and keeping more "
        "of them doesn't raise it. A clip you delete later still counts.",
        "Your rank in Overwatch isn't used. The plays you're compared with are modelled on an average player, not other "

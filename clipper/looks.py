@@ -109,4 +109,6 @@ def value(meta: dict, known: Looks | None = None) -> float:
         if look and look.get("ghosts"):  # none of its kills was yours
             return .1
     v = score.value(f, known.weights)
+    if meta.get("bots") or (look or {}).get("bots"):
+        return v * .1
     return v * {ELSEWHERE: .1, REPLAY: .5}.get((look or {}).get("kind"), 1.0)

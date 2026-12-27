@@ -1,6 +1,7 @@
 """Plays against bots aren't clipped by themselves, and a player's name never passes for a bot's."""
 import copy
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -98,6 +99,29 @@ def test_bots_are_counted_but_not_clipped(play):
     assert g.count("kill") == 3 and [c.kills for c in clips] == [3] and not g.count("bots")
     g, clips = play("BOT", skip=False)
     assert [c.kills for c in clips] == [3] and not g.count("bots")
+
+
+def test_a_clip_of_bots_says_so_and_never_counts_for_the_rank(play):
+    from clipper import looks, rank as R
+    _, (bot,) = play("BOT", skip=False)
+    _, (real,) = play("")
+    bot, real = ({**c.to_dict(), "captured_at": "2026-12-01T20:00:00", "hero": "Ashe"} for c in (bot, real))
+    assert bot["bots"] and "bots" not in real
+    assert R.play_of(bot) is None and R.play_of(real).kills == 3
+    assert looks.value(bot) < .2 * looks.value(real)
+
+
+def test_clip_now_remembers_that_it_was_bots(monkeypatch):
+    now = E.time.monotonic()
+    r = E.LiveRunner.__new__(E.LiveRunner)
+    r.s, r._saves, r.engine = {"recorder": {"replay_buffer_seconds": 30}}, E.queue.Queue(), None
+    r.clip_now()
+    assert not r._saves.get().bots                                        # not watching yet
+    for kills, expect in (([Kill(now - 5, bot="BOT")], True), ([Kill(now - 90, bot="BOT")], False),
+                          ([Kill(now - 90, bot="BOT"), Kill(now - 5)], False), ([], False)):
+        r.engine = SimpleNamespace(victims=kills)
+        r.clip_now()
+        assert r._saves.get().to_dict().get("bots", False) == expect
 
 
 def test_the_switch_reaches_the_engine(pc):  # noqa: F811

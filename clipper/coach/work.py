@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import advice, aim, match, play, reports, scan
+from ..bots import all_bots
 from ..settings import load_settings
 
 log = logging.getLogger("clutch.coach")
@@ -78,6 +79,7 @@ def review(video: Path, settings: dict, tell: Callable[[str, float], None] = lam
         raise scan.CantRead("No Overwatch display was found in this video. The review needs your health and ultimate "
                             "on screen, at the usual size.")
     tell("Working out the fights", .63)
+    against = all_bots(notes.e.victims) if notes else bool(meta.get("bots"))
     m = match.build(tr, seconds, kills, deaths).to_dict()
     fov = float((settings.get("coach") or {}).get("fov") or 103)
     chosen = aim.chosen(m["shots"], kills)
@@ -90,7 +92,8 @@ def review(video: Path, settings: dict, tell: Callable[[str, float], None] = lam
             "captured_at": meta.get("captured_at") or datetime.fromtimestamp(given.stat().st_mtime).isoformat(timespec="seconds"),
             "made_at": datetime.now().isoformat(timespec="seconds"), "seconds": round(seconds, 1), "hero": main,
             "heroes": heroes, "label": meta.get("label", ""), "practice": m["size"] == 0, "match": m,
-            "look": play.look(tr, kills, heads, shots, m["size"], [d["t"] for d in m["deaths"]]) if kind == "clip" else None,
+            "look": {**play.look(tr, kills, heads, shots, m["size"], [d["t"] for d in m["deaths"]]),
+                     **({"bots": True} if against else {})} if kind == "clip" else None,
             "aim": shots, "figures": advice.figures(m),
             "work": [f.to_dict() for f in work], "good": [f.to_dict() for f in good],
             "calls": advice.calls(m, hero_at),

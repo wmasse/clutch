@@ -41,7 +41,7 @@ FIELDS = [
          "Works once CLUTCH knows your name: see Setup. 0 turns this off."),
         ("combo", "skip_bots", "Don't clip bots", "bool", None,
          "No clips by themselves in the Practice Range or against AI heroes. Kills are still counted, and Clip now "
-         "still works. Needs your name (see Setup) and the game in English."),
+         "still works, but clips of bots never count for your rank. Needs your name (see Setup) and the game in English."),
         ("combo", "post_roll_seconds", "Keep recording after the last kill", "float", (0, 15, " s", ""),
          "The clip is saved this long after your last kill."),
         ("", "", "Extra clips by hero", "head", None, "Smaller plays that are saved as well, on top of the rule above."),
