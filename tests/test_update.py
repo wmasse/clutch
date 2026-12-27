@@ -119,6 +119,32 @@ def test_the_swap(tmp_path, monkeypatch, locked):
     assert ("still in place" in why) == locked and bool(why) == locked and U.last_result() == ""
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows")
+def test_the_swap_waits_for_a_virus_scanner(tmp_path):
+    """It opens new files the moment they arrive. That made an install fail on Dec 26."""
+    app, new = tmp_path / "CLUTCH", tmp_path / "new" / "CLUTCH"
+    for d, says in ((app, "old"), (new, "new")):
+        (d / "_internal").mkdir(parents=True)
+        (d / "_internal" / "x.dll").write_text(says)
+        (d / "CLUTCH.exe").write_text(says)
+    script = Path(os.environ.get("CLUTCH_SWAP") or S.APP_DIR / "tools" / "swap.ps1")
+    run = subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-New",
+                            str(new), "-App", str(app), "-Previous", str(tmp_path / "before")],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    held, end = None, time.monotonic() + 30
+    while held is None and run.poll() is None and time.monotonic() < end:
+        try:
+            held = open(app / "_new" / "_internal" / "x.dll", "rb")
+        except OSError:
+            time.sleep(.001)
+    assert held
+    time.sleep(1.5)
+    held.close()
+    said = run.communicate(timeout=40)[0]
+    assert run.returncode == 0, said
+    assert (app / "_internal" / "x.dll").read_text() == (app / "CLUTCH.exe").read_text() == "new"
+
+
 def two(tmp_path, had="0.2.0"):
     """The CLUTCH you use, and a newer one you just unpacked."""
     exe = Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe"

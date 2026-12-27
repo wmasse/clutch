@@ -16,8 +16,17 @@ $aside = "$Previous-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
 if (Test-Path -LiteralPath $aside) { throw "Not installed: $aside already exists. The version you had is still in place." }
 if (Test-Path -LiteralPath $in) { Remove-Item -LiteralPath $in -Recurse -Force }  # from an install that was cut off
 $moves = New-Object System.Collections.ArrayList
+function Move-Part($from, $to) {
+    foreach ($try in 1..12) {  # a virus scanner holds files for a moment, above all new ones: about 6 s in all
+        try {
+            if (Test-Path -LiteralPath $from -PathType Container) { [IO.Directory]::Move($from, $to) } else { [IO.File]::Move($from, $to) }
+            return
+        } catch { $last = $_; Start-Sleep -Milliseconds 500 }
+    }
+    throw "$(Split-Path $from -Leaf) could not be moved, probably because another program is using it ($($last.Exception.Message))"
+}
 function Move-Noted($from, $to) {
-    if (Test-Path -LiteralPath $from -PathType Container) { [IO.Directory]::Move($from, $to) } else { [IO.File]::Move($from, $to) }
+    Move-Part $from $to
     [void]$moves.Add(@($from, $to))
 }
 
@@ -28,11 +37,7 @@ try {
     foreach ($part in '_internal', 'CLUTCH.exe') {
         $from = "$App\$part"
         if (Test-Path -LiteralPath $from) {
-            $done = $false
-            foreach ($try in 1..5) {  # a virus scanner may hold a file for a moment
-                try { Move-Noted $from "$aside\$part"; $done = $true; break } catch { $last = $_; Start-Sleep -Milliseconds 400 }
-            }
-            if (-not $done) { throw "$part could not be moved, probably because another program is using it ($($last.Exception.Message))" }
+            Move-Noted $from "$aside\$part"
         }
         Move-Noted "$in\$part" $from
     }
@@ -40,7 +45,7 @@ try {
     $why = "$($_.Exception.Message)"
     for ($i = $moves.Count - 1; $i -ge 0; $i--) {
         $from, $to = $moves[$i]
-        if (Test-Path -LiteralPath $to -PathType Container) { [IO.Directory]::Move($to, $from) } else { [IO.File]::Move($to, $from) }
+        Move-Part $to $from
     }
     Remove-Item -LiteralPath $in -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $aside) { try { [IO.Directory]::Delete($aside, $false) } catch { } }  # only when it's empty
