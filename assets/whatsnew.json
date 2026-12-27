@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "0.3.3",
+      "date": "2026-12-26",
+      "sub": "Look for a new version whenever you like.",
+      "note": "Nothing else changed. Clips are found and saved as before.",
+      "highlights": [
+        {"icon": "refresh", "title": "Check for updates", "show": "settings:App",
+         "text": "A button in Settings > App. It always tells you: up to date, a new version, or no connection."}
+      ],
+      "changes": {}
+    },
+    {
       "version": "0.3.2",
       "date": "2026-12-26",
       "sub": "Play on more than one account? CLUTCH keeps up.",
