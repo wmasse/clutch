@@ -98,6 +98,10 @@ show ultimate and environmental kills, and ultimates you ate.
 it from your line in the kill feed. This is new and hasn't seen one in a live game yet: `data\ult_eat_samples` keeps
 pictures of what it found and what came close. Ordinary shots you eat aren't clipped, because the feed doesn't show them.
 
+**Bots aren't clipped:** nothing is saved by itself in the Practice Range or against AI heroes. Their kills are still seen
+and counted, so you can test there, and `Alt+C` still saves a clip. CLUTCH reads the victims' names in the kill feed, so it
+needs to know yours, and the game has to be in English. To clip bots too, untick *Don't clip bots* in Settings > Clips.
+
 **Sounds**, at the top of **Settings > App**, turns off every noise CLUTCH makes. The "clip saved" pop-up has its own
 switch there.
 

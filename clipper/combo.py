@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
+from .bots import all_bots
+
 STREAK_GAP = 5.0  # in recordings the game carried a streak over 4.4 s and dropped it after 5.9 s
 
 ENV_REASON = "Environmental kill"
@@ -18,6 +20,7 @@ class Kill:
     headshot: bool = False
     env: bool = False            # environmental: knocked off the map
     ult: bool = False            # made with your ultimate
+    bot: str = ""                # the training bot or AI hero it was, see bots.py
 
 
 @dataclass
@@ -42,6 +45,7 @@ class ClipRequest:
     ult_kills: int = 0
     reason: str = ""  # set when a hero profile asked for this clip, not the main rule
     eats: list = field(default_factory=list)  # when you ate an ultimate. Not kills: they change no count
+    bots: bool = False  # it was against bots
 
     @property
     def label(self) -> str:
@@ -166,7 +170,7 @@ class ComboTracker:
                 bonuses=[b.name for b in a["bonuses"]],
                 marks=[(k.t, k.headshot) for k in a["kills"]],
                 env_kills=sum(k.env for k in a["kills"]), ult_kills=sum(k.ult for k in a["kills"]),
-                reason="" if len(a["kills"]) >= c["min_kills"] else a["reason"],
+                reason="" if len(a["kills"]) >= c["min_kills"] else a["reason"], bots=all_bots(a["kills"]),
             )
             self.active = None
             self.recent.clear()

@@ -1,6 +1,17 @@
 {
   "releases": [
     {
+      "version": "0.3.4",
+      "date": "2026-12-27",
+      "sub": "Only real games end up in Review.",
+      "note": "Clips against real players are found and saved as before.",
+      "highlights": [
+        {"icon": "tick", "title": "Bots aren't clipped", "show": "settings:Clips",
+         "text": "Not in the Practice Range, not against AI heroes. Kills still count, and Clip now still works."}
+      ],
+      "changes": {}
+    },
+    {
       "version": "0.3.3",
       "date": "2026-12-26",
       "sub": "Look for a new version whenever you like.",

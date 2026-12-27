@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from clipper import engine as E, settings as S  # noqa: E402
+from clipper import bots, engine as E, settings as S  # noqa: E402
 from clipper.detect import (ASSETS, TAUGHT_HEADSHOT, TAUGHT_HEROES, HeroDetector, ascii_name, default_heroes,  # noqa: E402
                             imread, imwrite)
 from clipper.heroes import all_heroes  # noqa: E402
@@ -92,6 +92,7 @@ def test_headshots_wait_for_your_name(pc):
 def test_nothing_personal_comes_with_clutch():
     """Only the known files: no name, no kill feed, no settings, and no notes inside a picture."""
     want = {"clutch.ico", "clutch.png", "kill_skull.png", "whatsnew.json", "rank_scale.json", "taught/headshot.png",
+            "taught/feed_letters.png",
             *(f"taught/heroes/{ascii_name(n)}.png" for n in ROSTER)}
     assert {p.relative_to(ASSETS).as_posix() for p in ASSETS.rglob("*") if p.is_file()} == want
     for p in (ASSETS / "taught").rglob("*.png"):
@@ -102,6 +103,9 @@ def test_nothing_personal_comes_with_clutch():
             at += 12 + n
         assert kinds <= {b"IHDR", b"IDAT", b"IEND"}, p.name
         h, w = imread(p, 0).shape
+        if p.name == "feed_letters.png":  # the alphabet, one letter to a tile and no name
+            assert (h, w) == (bots.TALL + 1, bots.TILE * len(bots.LETTERS))
+            continue
         assert (h, w) == (130, 518) if p.parent.name == "heroes" else h <= 32 and w <= 32  # too small for a name
 
 

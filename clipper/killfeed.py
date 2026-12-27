@@ -42,6 +42,8 @@ class Line:
     eat_hits: int = 0             # frames it looked like an eaten ultimate's line
     eat_looks: int = 0
     eaten: bool = False
+    bot_looks: int = 0            # frames the victim's name was read in, and the bots it was read as
+    bot_reads: list = field(default_factory=list)
 
 
 class KillFeed:

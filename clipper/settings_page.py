@@ -39,6 +39,9 @@ FIELDS = [
          "An assist can fill in for a kill, as long as 2 of the kills are yours."),
         ("combo", "min_headshots", "Headshot kills needed", "int", (0, 6, "", ""),
          "Works once CLUTCH knows your name: see Setup. 0 turns this off."),
+        ("combo", "skip_bots", "Don't clip bots", "bool", None,
+         "No clips by themselves in the Practice Range or against AI heroes. Kills are still counted, and Clip now "
+         "still works. Needs your name (see Setup) and the game in English."),
         ("combo", "post_roll_seconds", "Keep recording after the last kill", "float", (0, 15, " s", ""),
          "The clip is saved this long after your last kill."),
         ("", "", "Extra clips by hero", "head", None, "Smaller plays that are saved as well, on top of the rule above."),

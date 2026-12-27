@@ -18,7 +18,7 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
-from . import ultkill
+from . import bots, ultkill
 from .combo import STREAK_GAP, ClipRequest, ComboTracker
 from .detect import (TAUGHT_HEADSHOT, TAUGHT_HEADSHOT_H, TAUGHT_HEROES, HeroDetector, Interrupted, KillBarCounter,
                      KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px)
@@ -69,7 +69,7 @@ def next_clip(combo: ComboTracker, extra: ProfileWatcher, hero: str, t: float) -
                        headshots=sum(k.headshot for k in hit.kills), score=combo._score(hit.kills, []),
                        marks=[(k.t, k.headshot) for k in hit.kills], reason=hit.reason,
                        env_kills=sum(k.env for k in hit.kills), ult_kills=sum(k.ult for k in hit.kills),
-                       eats=extra.take_eats())
+                       eats=extra.take_eats(), bots=bots.all_bots(hit.kills))
 
 
 UNSEEN, UNSEEN_FOR = 6, 300.0  # this many kill banners and seconds without your name: look for a new one
@@ -122,6 +122,7 @@ class Engine:
                                    "max_combo_seconds": longest_play(settings)})
         self.env = EnvKillWatcher(DATA_DIR / "env_kill_samples") if settings.get("profiles", {}).get("env") else None
         self.eat = EatWatcher(DATA_DIR / "ult_eat_samples") if settings.get("profiles", {}).get("eat") else None
+        self.skip_bots = settings["combo"].get("skip_bots", True)
         self.extra = ProfileWatcher(settings)  # smaller plays that matter for some heroes
         self.hero_det = HeroDetector(DATA_DIR / "heroes", self.regions["hero"], det["hero_min_score"], TAUGHT_HEROES)
         self.manual_hero = settings["heroes"].get("manual_hero", "")
@@ -297,6 +298,12 @@ class Engine:
                     self.session.death(t)
                 self.life_kills = 0
 
+        if self.skip_bots and feed is not None and self.feed.ready:
+            for ln in self.feed.lines:
+                if (ln.kill and not ln.kill.bot and ln.seen == t and ln.x is not None and ln.bot_looks < bots.LOOKS
+                        and (whole := self.feed.whole_line(ln, feed, screen_h)) is not None):
+                    ln.kill.bot = bots.check(ln, whole, self.s["heroes"].get("extra"))
+
         for w, b, key in self.bonus:
             if key in crops and self.rises[w.name].update(len(w.find(crops[key], screen_h))):
                 self.combo.add_bonus(t, b["name"], b.get("points", 0.0), b.get("force_clip", False))
@@ -356,7 +363,12 @@ class Engine:
         return self.process(crops, bgr.shape[1], bgr.shape[0], t)
 
     def _tick(self, t: float) -> Optional[ClipRequest]:
-        return next_clip(self.combo, self.extra, self.hero, t)
+        req = next_clip(self.combo, self.extra, self.hero, t)
+        if req and req.bots and self.skip_bots:
+            log.info("no clip: %s with %d kills, against bots", req.label, req.kills)
+            self.emit("bots", {"req": req})
+            return None
+        return req
 
     def tick_idle(self, t: float) -> Optional[ClipRequest]:
         """Advance timers when not grabbing frames (paused / game not focused)."""

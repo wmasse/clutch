@@ -283,6 +283,7 @@ class MainWindow(QMainWindow):
         self._update: update.Release | None = None
         self._update_closed = ""    # the version you don't want to hear about until CLUTCH starts again
         self._update_at = -1e9
+        self._bots_told = False
         self._update_timer = QTimer(self, interval=1800_000, timeout=self.look_for_update)
         self._update_timer.start()
         QTimer.singleShot(8000, self.look_for_update)
@@ -1401,6 +1402,11 @@ class MainWindow(QMainWindow):
                 self.stats.add("ult_kills", hero, t=d.get("t"))
         elif kind == "combo":
             self._show_state("combo")
+        elif kind == "bots":  # it saw the play and leaves it: say so once, or testing on bots looks broken
+            self._show_state(self._state)
+            if not self._bots_told and self.s["general"]["toast_on_clip"]:
+                self._bots_told = True
+                self.toast.pop("Not clipped: bots", "CLUTCH sees your kills. Clip now still saves one.", T.MUTED, 4000)
         elif kind == "hero":
             hero = d["hero"]
             self.hero_chip.set(hero.upper(), hero_color(hero, self.s))
