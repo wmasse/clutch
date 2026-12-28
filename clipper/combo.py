@@ -80,6 +80,7 @@ class ComboTracker:
         self.bonuses: list[Bonus] = []
         self.active: Optional[dict] = None
         self.cooldown_until = float("-inf")
+        self.over = False  # a replay is on screen: nothing more to wait for
         # the game's own multi-kill streak: it goes on while eliminations (assists too) keep coming
         self.streak_start = self.streak_last = float("-inf")
         self.streak_elims = 0
@@ -123,6 +124,11 @@ class ComboTracker:
             self.active["bonuses"].append(b)
             self.active["last"] = t
 
+    def forget(self, since: float) -> None:
+        """Kills from then on turn out not to be yours: a replay had begun. A clip that's under way keeps its own."""
+        if self.active is None:
+            self.recent = [k for k in self.recent if k.t < since]
+
     # ---- evaluation ---------------------------------------------------
     def _score(self, kills: list[Kill], bonuses: list[Bonus]) -> float:
         c = self.cfg
@@ -163,7 +169,7 @@ class ComboTracker:
             return None
 
         a = self.active
-        if now - a["last"] >= c["post_roll_seconds"] or now - a["start"] >= c["max_combo_seconds"]:
+        if self.over or now - a["last"] >= c["post_roll_seconds"] or now - a["start"] >= c["max_combo_seconds"]:
             req = ClipRequest(
                 start=a["start"], end=a["last"], kills=len(a["kills"]),
                 headshots=sum(k.headshot for k in a["kills"]),

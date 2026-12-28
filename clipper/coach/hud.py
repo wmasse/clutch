@@ -1,6 +1,7 @@
 """Reads your own display from a recorded frame: health, ultimate, abilities, and how many are alive on each team.
 
-Only used on recordings, never on the running game: none of this is shown to you while you play.
+Only used on recordings, never on the running game: none of this is shown to you while you play. The one exception is
+the title of a replay (replayed.py), so the clipper doesn't take it for new kills.
 Places are 1080p pixels, measured on the owner's recordings of December 2026. Other sizes of the same shape (16:9)
 are scaled to that first. A value that can't be read is None, never a guess.
 """
@@ -175,9 +176,13 @@ def ammo_in(part: np.ndarray) -> Optional[int]:
 
 def deathcam(img: np.ndarray) -> tuple[bool, Optional[np.ndarray]]:
     """(you're dead and watching someone else, the strip that says who eliminated you if it shows)"""
-    if np.percentile(_cut(img, BAR).max(axis=2), 90) > 60:  # the black bar on top is missing
+    return titled(_cut(img, KILLER), _cut(img, BAR))
+
+
+def titled(strip: np.ndarray, bar: np.ndarray) -> tuple[bool, Optional[np.ndarray]]:
+    """The same from the pictures of KILLER and BAR."""
+    if np.percentile(bar.max(axis=2), 90) > 60:  # the black bar on top is missing
         return False, None
-    strip = _cut(img, KILLER)
     b, g, r = (strip[..., i].astype(np.int16) for i in range(3))
     orange = (r >= 170) & (r - b >= 110) & (g >= 60) & (g <= 175) & (r - g >= 60)
     white = strip.min(axis=2) >= 200
@@ -193,7 +198,10 @@ def deathcam(img: np.ndarray) -> tuple[bool, Optional[np.ndarray]]:
 
 def replay(img: np.ndarray) -> bool:
     """Is this the Play of the Game? Its title is white with a hero in orange; the kill cam has it the other way."""
-    strip = _cut(img, KILLER)
+    return play_title(_cut(img, KILLER))
+
+
+def play_title(strip: np.ndarray) -> bool:
     b, g, r = (strip[..., i].astype(np.int16) for i in range(3))
     orange = (r >= 170) & (r - b >= 110) & (g >= 60) & (g <= 175) & (r - g >= 60)
     return bool(orange[:, :182].mean() < .02 and (strip.min(axis=2) >= 200)[:, :175].mean() >= .05

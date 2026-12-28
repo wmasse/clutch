@@ -177,6 +177,7 @@ APP_CAPTURES = {  # track -> (OBS source name, "title:class:program" it listens 
 }
 APP_KIND = "wasapi_process_output_capture"
 
+OWN_SCENE, OWN_CAPTURE = "CLUTCH", "CLUTCH Overwatch"
 HD_HEIGHT, HD_FPS = 1080, 60
 HD_BUFFER_MB = 1024  # upper limit on OBS's replay memory; 30 s of 1080p60 normally needs far less
 
@@ -250,22 +251,89 @@ class OBSRecorder:
             "'Start Replay Buffer' in OBS's Controls panel: if it fails, OBS shows the reason "
             "(often the encoder: try Settings > Output > Encoder 'x264' or 'NVENC').")
 
-    def ensure_game_capture(self) -> str:
-        """Add an Overwatch Game Capture source to the current OBS scene unless one exists.
-        Returns a short description of what happened."""
-        scene = self._req("get_current_program_scene").current_program_scene_name
-        for inp in self._req("get_input_list").inputs:
-            kind = inp.get("unversionedInputKind") or inp.get("inputKind", "")
-            if kind in ("game_capture", "monitor_capture"):
-                return f"OBS already has a capture source ('{inp['inputName']}'), nothing added."
-        settings = {
-            "capture_mode": "window",
-            "window": "Overwatch:TankWindowClass:Overwatch.exe",
-            "priority": 2,            # match by executable, so it finds Overwatch whatever the window title
-            "capture_cursor": False,
-        }
-        self._req("create_input", scene, "Overwatch", "game_capture", settings, True)
-        return f"Added an 'Overwatch' Game Capture source to OBS scene '{scene}'."
+    # ---- first-time setup (obs_setup.py) ---------------------------------
+    def scene(self) -> str:
+        return self._req("get_current_program_scene").current_program_scene_name
+
+    def busy(self) -> bool:
+        return bool(self._req("get_record_status").output_active or self._req("get_stream_status").output_active)
+
+    def own_scene(self) -> bool:
+        """A scene of CLUTCH's own with Overwatch in it, and OBS showing it. Your scenes aren't touched. Returns True if
+        something had to be made."""
+        def there() -> bool:
+            return OWN_SCENE in {s["sceneName"] for s in self._req("get_scene_list").scenes}
+
+        def item() -> Optional[int]:
+            return next((i["sceneItemId"] for i in self._req("get_scene_item_list", OWN_SCENE).scene_items
+                         if i["sourceName"] == OWN_CAPTURE), None)
+
+        def make(done, *request) -> None:
+            """An OBS that has just opened is busy: it can do it and answer too late, and the second try then fails."""
+            try:
+                self._req(*request)
+            except RecorderError:
+                until = time.monotonic() + 10
+                while not done():
+                    if time.monotonic() > until:
+                        raise
+                    time.sleep(.3)
+
+        made = False
+        if not there():
+            make(there, "create_scene", OWN_SCENE)
+            made = True
+        if item() is None:
+            if OWN_CAPTURE in {i["inputName"] for i in self._req("get_input_list").inputs}:
+                make(item, "create_scene_item", OWN_SCENE, OWN_CAPTURE, True)
+            else:
+                make(item, "create_input", OWN_SCENE, OWN_CAPTURE, "game_capture", {
+                    "capture_mode": "window", "window": "Overwatch:TankWindowClass:Overwatch.exe",
+                    "priority": 2,  # match by program, so it finds Overwatch whatever the window's title
+                    "capture_cursor": False}, True)
+            v = self._req("get_video_settings")
+            self._req("set_scene_item_transform", OWN_SCENE, item(), {  # fills the picture at any resolution
+                "boundsType": "OBS_BOUNDS_SCALE_INNER", "boundsAlignment": 0, "positionX": 0.0, "positionY": 0.0,
+                "alignment": 5, "boundsWidth": float(v.base_width), "boundsHeight": float(v.base_height)})
+            made = True
+        if self.scene() != OWN_SCENE:
+            self._req("set_current_program_scene", OWN_SCENE)
+        return made
+
+    def replay_ready(self, encoder: str = "", seconds: int = 30) -> int:
+        """Switch the replay buffer on in OBS's settings and start it. encoder: record with the graphics card, if OBS
+        still uses the processor and the card can do it. Returns how many seconds it keeps."""
+        def of(key: str) -> str:
+            return self._req("get_profile_parameter", section, key).parameter_value or ""
+
+        simple = self._req("get_profile_parameter", "Output", "Mode").parameter_value != "Advanced"
+        section = "SimpleOutput" if simple else "AdvOut"
+        was_on = of("RecRB").lower() in ("true", "1")
+        changed = not was_on and self._profile(section, "RecRB", "true")
+        kept = int(of("RecRBTime")) if of("RecRBTime").isdigit() else 0
+        if kept < seconds:
+            kept, changed = seconds, self._profile(section, "RecRBTime", str(seconds)) or changed
+        before = ""
+        if simple and encoder and of("RecEncoder") in ("", "x264"):
+            before = of("RecEncoder") or "x264"
+            changed |= self._profile(section, "RecEncoder", encoder)
+        if simple and of("RecQuality") in ("", "Stream"):  # the stream's quality is too low, and only one sound track
+            changed |= self._profile(section, "RecQuality", "Small")
+        if changed:
+            if was_on:  # OBS won't even say if it runs while it's off in its settings
+                self._stop_buffer()
+            self._reload_profile()
+        for left in (3, 2, 1, 0):
+            try:
+                self.ensure_buffer()
+                break
+            except RecorderError:
+                if not left:
+                    raise
+                if left == 1 and before:
+                    self._profile(section, "RecEncoder", before)  # the card can't after all
+                self._reload_profile()
+        return kept
 
     # ---- separate sound tracks ------------------------------------------
     def _set_tracks(self, name: str, wanted: set[int]) -> bool:

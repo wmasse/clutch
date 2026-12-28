@@ -3,12 +3,12 @@
 CLUTCH works on your own PC. It has no account, no ads and no usage statistics, and nobody is told what you do with it.
 It goes online for two things only: looking for a newer version, and uploading a clip to YouTube when you ask it to.
 
-This page describes version 0.6.0. The code is open, so all of it can be checked.
+This page describes version 0.7.0. The code is open, so all of it can be checked.
 
 ## What it looks at
 
-- **Your screen, while Overwatch is in front.** About 15 times a second it looks at three small parts: the middle, the
-  kill feed and the ability bar. These pictures are looked at in memory and thrown away, apart from the few listed
+- **Your screen, while Overwatch is in front.** About 15 times a second it looks at a few small parts: the middle, the
+  kill feed, the ability bar, and the title at the top left that says a replay is on. These pictures are looked at in memory and thrown away, apart from the few listed
   below. When another program is in front it doesn't look, unless you turn off *Only watch while Overwatch is in front*
   in Settings > Advanced.
 - **Which program is in front, and whether Overwatch and OBS are running**, to know when you're playing.
@@ -16,6 +16,8 @@ This page describes version 0.6.0. The code is open, so all of it can be checked
   press. CLUTCH only reacts to its shortcuts, and never keeps or sends what you type.
 - **OBS**, on this PC, unless you fill in another address. While you play it asks OBS every 15 seconds for a tiny
   picture of what's being recorded, to check that it isn't black or frozen. That isn't kept.
+- **OBS's own settings, when you press Set up OBS:** it switches on OBS's connection for other programs, and reads the
+  password for it from OBS's settings on this PC, so you don't have to copy it. It stays on your PC.
 - **Your microphone, only if you turn it on:** saying "Clutch, clip that" can then save a clip. This is off
   unless you switch it on. The microphone is open only while Overwatch is in front and CLUTCH isn't paused. Windows' own
   speech recognition does the listening, on your PC and without the internet, for this command only. Nothing you say is

@@ -72,7 +72,7 @@ def click(p, i, button=False):
 
 def item(key, **more):
     return {"key": key, "title": f"Pattern {key}", "seen": "Seen in 3 of 4 matches.", "why": "It costs fights.", "do": "Wait for your team.",
-            "drill": "Count to two.", "source": "", "good": False, "count": 3, "of": 4, "position": False, "change": "", "trend": [],
+            "drill": "Count to two.", "good": False, "count": 3, "of": 4, "position": False, "change": "", "trend": [],
             "moments": [], **more}
 
 
@@ -103,7 +103,7 @@ def test_videos_are_listed_and_a_review_opens(page):
     click(page, 0)
     assert page.views.currentIndex() == C.REVIEW and page.head.isHidden()
     said = texts(page.view.side)
-    assert "You stay in fights that are gone" in said and "Counterwatch" in said and "It can't tell where people stood" in said
+    assert "You stay in fights that are gone" in said and "Learned from" not in said and "Counterwatch" not in said and "It can't tell where people stood" in said
     assert "None" not in said
     page.show_games()
     assert page.views.currentIndex() == C.GAMES and not page.head.isHidden()
@@ -287,7 +287,7 @@ def test_with_no_match_it_says_how_to_record_one(page):
     page.entries = []
     page._fill()
     said = texts(page.start)
-    assert page.start.isVisible() and "Press Alt+R in a match to record it" in said and "clip" not in said.lower()
+    assert page.start.isVisible() and "Press Alt+O in a match to record it" in said and "clip" not in said.lower()
     page.win.s["general"]["record_hotkey"] = ""
     page._fill()
     assert "Choose a key" in texts(page.start)
@@ -374,7 +374,7 @@ def test_an_error_in_the_patterns_does_not_take_the_page_down(page, habits):
 
 # ---------------------------------------------------------------- the review
 def finding(**more):
-    return {"key": "x", "title": "Hold closer angles", "seen": "Seen.", "why": "Why.", "do": "Do.", "drill": "Drill.", "source": "",
+    return {"key": "x", "title": "Hold closer angles", "seen": "Seen.", "why": "Why.", "do": "Do.", "drill": "Drill.",
             "moments": [[100.0, "First to fall"]], "killer": -1, "good": False, **more}
 
 

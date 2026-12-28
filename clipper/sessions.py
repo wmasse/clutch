@@ -1,4 +1,4 @@
-"""Full recordings (Alt+R) with your plays marked on them.
+"""Full recordings (Alt+O) with your plays marked on them.
 
 While OBS records, SessionLog notes your kills, deaths and heroes with their place in the recording. That place
 comes from OBS's own clock, so pauses don't shift it. When the recording ends, a details file is written beside

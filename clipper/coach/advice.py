@@ -2,8 +2,8 @@
 note on every death that goes back to the decision before it. The situations come from reads.py; here is what to say.
 
 A habit needs the same thing more than once. If nothing repeated, the costliest single moment is shown as just that.
-What can't be seen (where people stood, what your team said) is never claimed. Advice taken from someone names them:
-all of it was read in December 2026 from public reviews, in our own words. Numbers about other players:
+What can't be seen (where people stood, what your team said) is never claimed. Where advice comes from is
+noted here for us, and not shown: it was read in December 2026 from public reviews, and is in our own words. Numbers about other players:
   COUNTERWATCH  ranked matches of its users, 5v5. counterwatch.gg, "Teams that get picked first more often still win
                 55%" (22 Dec 2026, 66,206 matches) and "Is it really a tank diff" (14 Oct 2026, 258,440 matches)
 These are averages of others, seen together, not proof that one causes the other.
@@ -16,7 +16,6 @@ from dataclasses import asdict, dataclass, field
 from . import reads
 from .match import ULT_WINDOW
 
-COUNTERWATCH = "Counterwatch, ranked 5v5 matches"
 MOST = 3                       # things to work on in one game
 ENOUGH = 150.0                 # seconds alive before a game can be judged
 
@@ -30,7 +29,6 @@ class Say:
     do: str
     drill: str
     lead: str                   # the end of the sentence at the top of the review
-    source: str = ""
     position: bool = False      # it's about where you stood
 
 
@@ -43,7 +41,7 @@ SAY = {
         "about 20 seconds after the first of them fell. If you're hurt, heal first. The fight doesn't need you at "
         "40 health.",
         "Two up and hurt: heal first, then hunt.",
-        "Most of the damage was done after the fights were won.", "WizardHyeong, reviewing his own games, 2024", True),
+        "Most of the damage was done after the fights were won.", True),  # WizardHyeong, reviewing his own games, 2024
     "unused": Say(
         "You decide to leave too late", "The way out was still there",
         "It's rarely the last shot that kills you. It's the seconds before it, when you still hoped to win the duel. "
@@ -51,21 +49,21 @@ SAY = {
         "Treat the first hit from someone close as the signal: unscope, leave with your way out, and look for a new "
         "angle from there. One more shot is only right if it kills.",
         "First hit from someone close: leave now, shoot from the next spot.",
-        "You had time to leave more often than you used it.", "nVesko, Widowmaker review, 2026", True),
+        "You had time to leave more often than you used it.", True),  # nVesko, Widowmaker review, 2026
     "spent": Say(
         "Your way out is gone before you need it", "The way out was already used",
         "Used to get somewhere, it isn't there for the seconds in which they come for you.",
         "Walk to your angle and keep it for leaving. If you had to use it to get there, play the first ten seconds "
         "as if you had no escape: next to cover, one shot, back.",
         "Walk in, grapple out.",
-        "Your way out was gone when you needed it.", "Spilo, Widowmaker coaching, 2022", True),
+        "Your way out was gone when you needed it.", True),  # Spilo, Widowmaker coaching, 2022
     "line": Say(
         "You stay on the same line too long", "Same line for too long",
         "After a shot or two they know where you are, and the next one to look down that line shoots first.",
         "One or two shots, then show up somewhere else, even if it's only the other side of the same wall. Stay only "
         "while they avoid the line and nobody hits you: then you're holding space without shooting.",
         "Two shots from a spot, then a new one.",
-        "You kept looking down lines they already knew.", "ioStux and WizardHyeong, sniper reviews, 2020 and 2024", True),
+        "You kept looking down lines they already knew.", True),  # ioStux and WizardHyeong, sniper reviews, 2020 and 2024
     "side": Say(
         "You get hit from where you aren't looking", "Hit from the side",
         "The first shots come for free when you don't see who fires them. It usually means your spot is open to more "
@@ -73,14 +71,14 @@ SAY = {
         "Pick spots where one line is open and the others are closed by a wall. Between two shots, unscope and look "
         "at the way someone would come for you.",
         "Every time you unscope, look at the way in behind you.",
-        "Too many first hits came from where you weren't looking.", "", True),
+        "Too many first hits came from where you weren't looking.", True),
     "cross": Say(
         "You stand where several of them can see you", "Hit from several sides",
         "With hits from three sides no cover works, and no healer keeps you up.",
         "You want to see one or two of them, not all five. Take the angle from further back or further to the side, "
         "where a wall cuts off the rest of their team.",
         "If you can see their whole team, step back behind a corner.",
-        "You were open to too many of them at once.", "", True),
+        "You were open to too many of them at once.", True),
     "low": Say(
         "You fight on when you're nearly dead", "Fought on under half health",
         "Under half health any hit can end you, so you're the one who can't take a duel.",
@@ -96,7 +94,7 @@ SAY = {
         "reach you, and then meet your team. If you can't get away, take someone with you instead of running across "
         "the open.",
         "Second death on our side: distance first, then shoot.",
-        "The late deaths cost more than the fights did.", COUNTERWATCH),
+        "The late deaths cost more than the fights did."),  # COUNTERWATCH
     "alone": Say(
         "You show up before your team does", "First to fall, alone",
         "With both teams complete, everyone on their side is free to look at you, and nobody on yours is close enough "
@@ -104,7 +102,7 @@ SAY = {
         "Be at your spot early, but show yourself when your tank or someone else takes their attention. The same "
         "peek is then twice as safe.",
         "First peek only after someone else has their attention.",
-        "You were open before your team was in the fight.", "ioStux, Widowmaker review, 2020", True),
+        "You were open before your team was in the fight.", True),  # ioStux, Widowmaker review, 2020
     "trickle": Say(
         "You come back into fights that are over", "Back in too early",
         "One at a time you're always outnumbered, and each of these deaths moves your team's next real fight further "
@@ -112,7 +110,7 @@ SAY = {
         "Look at the counter when you respawn. Two or more down means that fight is over: take your time, and set up "
         "the angle for the next one.",
         "Before the last corner: count your team.",
-        "You came back into fights that were already over.", COUNTERWATCH),
+        "You came back into fights that were already over."),  # COUNTERWATCH
     "idle": Say(
         "You don't use the pick you just got", "No shot after your pick",
         "A first pick is worth most for about 20 seconds. In that time the team that's up gets about two of three "
@@ -120,7 +118,7 @@ SAY = {
         "Move the moment it drops: to a wider angle that would have been too dangerous a second ago. You can afford "
         "the risk now, even a trade keeps you level.",
         "Pick, then move, then the next shot within five seconds.",
-        "Your picks weren't turned into won fights.", "ioStux, Widowmaker review, 2020, and Counterwatch, 5v5", True),
+        "Your picks weren't turned into won fights.", True),  # ioStux, Widowmaker review, 2020, and Counterwatch, 5v5
     "quiet": Say(
         "Long gaps without a shot", "A long gap without a shot",
         "A coach counts tries, not accuracy: a second to aim and shoot, two to move, so one try every three or four "
@@ -128,19 +126,19 @@ SAY = {
         "If nothing shows up on your line within about four seconds, change the line. Take the body shot when there's "
         "no head.",
         "Four seconds without a target: move.",
-        "You had fewer tries than the fights allowed.", "Spilo Coaching, Grandmaster Widowmaker, 2026", True),
+        "You had fewer tries than the fights allowed.", True),  # Spilo Coaching, Grandmaster Widowmaker, 2026
     "over": Say(
         "Your ultimates go into fights you've already won", "Ultimate in a won fight",
         "Two up you win most of these anyway, so it buys a few seconds and costs you the next fight.",
         "Keep it, clean up with your normal shots, which charge it further, and open the next fight with it.",
         "Two up: keep it.",
-        "Your ultimates went into fights you'd already won.", "Spilo, Winston review, 2025"),
+        "Your ultimates went into fights you'd already won."),  # Spilo, Winston review, 2025
     "late": Say(
         "Your ultimates come too late", "Ultimate from behind",
         "An ultimate changes an even fight most. Two or more down, there's nobody left to use the room it makes.",
         "Go back to the last moment the fight was even: that was the time. Once you're two down, keeping it is right.",
         "Even fight and it's ready: decide now, not later.",
-        "Your ultimates came after the fight was decided.", "ioStux, ultimate economy, 2023"),
+        "Your ultimates came after the fight was decided."),  # ioStux, ultimate economy, 2023
     "kept": Say(
         "Lost fights with your ultimate ready", "A lost fight with it ready",
         "Holding it isn't wrong in itself. But this was a fight your team lost from an even start, and by its end the "
@@ -148,13 +146,13 @@ SAY = {
         "When it's ready, choose the fight for it before that fight starts, and use it early in it, while both teams "
         "are still complete.",
         "Ready: name the fight you'll open with it.",
-        "Your ultimate missed the fights that needed it.", "ioStux, ultimate economy, 2023"),
+        "Your ultimate missed the fights that needed it."),  # ioStux, ultimate economy, 2023
     "sight": Say(
         "Infra-Sight runs before you're set up", "Infra-Sight without shots",
         "It lasts 15 seconds. Every second you spend getting to your angle is one in which they're visible and safe.",
         "Get to the angle first, use it as they commit, and open wider than usual: you know where everyone is.",
         "Angle first, then Infra-Sight.",
-        "Infra-Sight ran without enough shots.", "ioStux and starisfilth, Widowmaker reviews, 2020 and 2021", True),
+        "Infra-Sight ran without enough shots.", True),  # ioStux and starisfilth, Widowmaker reviews, 2020 and 2021
 }
 
 
@@ -166,7 +164,6 @@ class Finding:
     why: str = ""               # why it matters
     do: str = ""                # what to do instead
     drill: str = ""             # one rule for the next games
-    source: str = ""
     weight: float = 0.0
     good: bool = False
     moments: list = field(default_factory=list)  # [(seconds, words[, seconds of the decision before it])]
@@ -211,13 +208,13 @@ def _habit(k: str, rs: list, deaths: int) -> Finding:
     s, worst = SAY[k], max(rs, key=lambda r: r.cost)
     count = f"{len(rs)} of {many(deaths, 'death')}." if k in ABOUT_DEATHS else f"{times(len(rs)).capitalize()} in this game."
     return Finding(k, s.title, f"{count} The clearest one: {worst.seen[0].lower() + worst.seen[1:] if worst.seen.startswith(('You', 'This', 'The ', 'At ')) else worst.seen}",
-                   s.why, s.do, s.drill, s.source, weight=sum(r.cost for r in rs) + .1 * len(rs),
+                   s.why, s.do, s.drill, weight=sum(r.cost for r in rs) + .1 * len(rs),
                    moments=[(r.t, r.words, round(r.fix_at, 1)) for r in sorted(rs, key=lambda r: r.t)])
 
 
 def _single(r) -> Finding:
     s = SAY[r.key]
-    return Finding(r.key, s.once, r.seen + " It happened once, so it isn't a habit yet.", s.why, s.do, s.drill, s.source,
+    return Finding(r.key, s.once, r.seen + " It happened once, so it isn't a habit yet.", s.why, s.do, s.drill,
                    weight=r.cost, moments=[(r.t, r.words, round(r.fix_at, 1))])
 
 
@@ -285,7 +282,7 @@ def _again(m, _h):
         "turns: right after a try they have nothing left, and that's your time.",
         "Play far from your last spot while their jump is ready, and take your risks right after they've used it. "
         "Before each fight, find out where they are first.",
-        "Know where they are before the first shot.", "Spilo Coaching, 2025, and Spilo, 2023",
+        "Know where they are before the first shot.",  # Spilo Coaching, 2025, and Spilo, 2023
         weight=1.5 * n, moments=[(d["t"], "Killed by them") for d in bad], killer=k)
 
 
@@ -335,7 +332,7 @@ def _good_life(m, _h):
         return None
     return Finding("g_alive", "You stayed alive",
                    f"{many(len(m['deaths']), 'death')} in {m['alive'] / 60:.0f} minutes alive. In ranked games the team "
-                   "with fewer deaths wins 89% of matches.", source=COUNTERWATCH, good=True, weight=1.4)
+                   "with fewer deaths wins 89% of matches.", good=True, weight=1.4)  # COUNTERWATCH
 
 
 # ---- a clip ---------------------------------------------------------------
@@ -346,7 +343,7 @@ def clip_notes(m: dict, aim: list[dict], hero_at=lambda t: "") -> list[Finding]:
         rs = reads.of_death(d, hero_at(d["t"]))
         for n, r in enumerate(rs[:2]):
             say = SAY[r.key]
-            out.append(Finding("c_" + r.key, say.once, r.seen, say.why, say.do, say.drill, say.source, weight=5 - n,
+            out.append(Finding("c_" + r.key, say.once, r.seen, say.why, say.do, say.drill, weight=5 - n,
                                moments=[(r.t, r.words, round(r.fix_at, 1))]))
         if reads.good_trade(d):
             out.append(Finding("c_trade", "A fair trade", "Your death came with a kill for your side.", good=True,

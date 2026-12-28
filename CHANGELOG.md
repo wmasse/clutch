@@ -3,6 +3,20 @@
 What changed in each version, newest first. CLUTCH shows the same list under **What's new**.
 The downloads are on the [Releases page](https://github.com/wmasse/clutch/releases).
 
+## [0.7.0] - 2026-12-28
+
+CLUTCH sets up OBS for you.
+
+- **One button for OBS:** Setup opens OBS, makes a CLUTCH scene with Overwatch in it and switches on what it needs. Your own scenes stay as they are.
+- **No more replays:** Kills in a Play of the Game no longer make a clip, and a clip ends when a kill cam starts.
+
+### Changes
+
+- Alt+O now starts and stops a full recording. It was Alt+R, which also shows NVIDIA's statistics (FPS, GPU, CPU) over your game. A key you chose yourself stays.
+- The coach's advice no longer lists who it was learned from.
+
+Do you still see those numbers in the corner? Press Alt+R once to hide them.
+
 ## [0.6.0] - 2026-12-27
 
 Clip a moment by saying so.
@@ -255,6 +269,7 @@ A new look on every page, and CLUTCH takes better care of your clips.
 
 Checked with tests, pictures and your saved clips. Not yet in a live match.
 
+[0.7.0]: https://github.com/wmasse/clutch/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/wmasse/clutch/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/wmasse/clutch/compare/v0.5.0...v0.5.2
 [0.5.0]: https://github.com/wmasse/clutch/compare/v0.3.4...v0.5.0

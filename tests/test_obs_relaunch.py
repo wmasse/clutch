@@ -15,6 +15,7 @@ def _runner(monkeypatch, obs_running, connect_ok_after=0):
     events, state = [], {"running": obs_running, "launches": 0, "tries": 0}
     s = copy.deepcopy(DEFAULTS)
     s["recorder"].update(backend="obs", obs_host="localhost", launch_obs=True)
+    s["general"]["setup_done"] = True
 
     def launch():
         state["launches"] += 1
@@ -60,3 +61,15 @@ def test_no_relaunch_when_option_off(monkeypatch):
     assert "Can't reach OBS" in msg and state["launches"] == 0
     assert lr._obs_health(msg) == msg  # same problem isn't reported twice
     assert sum(k == "recorder" for k, _ in events) == 1
+
+
+def test_setup_gets_to_open_obs_the_first_time(monkeypatch):
+    """Its connection can only be switched on while it's closed."""
+    lr, events, state = _runner(monkeypatch, obs_running=False)
+    lr.s["general"]["setup_done"] = False
+    lr.recorder = None
+    lr._obs_health("")
+    assert state["launches"] == 0
+    lr.s["recorder"]["obs_password"] = "made-up"  # set up before there was a Setup
+    lr._obs_health("")
+    assert state["launches"] == 1

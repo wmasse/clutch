@@ -57,14 +57,15 @@ Fan-made. Not affiliated with, approved or endorsed by Blizzard Entertainment.
 ## Setup (once)
 
 1. **OBS Studio**: https://obsproject.com
-   - Settings > Output > **Replay Buffer**: enable it and set ~30 s. Lower bitrate and a shorter buffer use less RAM.
-   - Tools > **WebSocket Server Settings**: enable it and note the port/password.
+   Just install it. You don't have to set anything up in it.
 2. **Overwatch**: use **Borderless Windowed** (screen capture can't see exclusive fullscreen).
 3. Open **CLUTCH.exe**.
 4. The **Setup** window opens on first launch (later: Settings > Setup and test). Two steps, and both can be skipped:
    1. **Your kills**: kill 2 or 3 bots in the Practice Range. The counter goes up, and CLUTCH shows the name it found
       in the kill feed. Press **Yes, that's me**.
-   2. **OBS**: paste the WebSocket password and press Test.
+   2. **OBS**: press **Set up OBS**, with OBS closed. CLUTCH opens it, makes a scene of its own called CLUTCH with
+      Overwatch in it, and switches on the replay buffer (30 seconds) and the connection. Scenes you already have aren't
+      changed. Want to do it yourself? Press **Do it myself** for the steps.
 
 Heroes and the headshot icon need no teaching: CLUTCH comes with pictures of all 55 heroes. A picture you teach
 yourself always comes first (Setup, or Library > Heroes). If you delete it from `data\heroes`, CLUTCH's own is used again.
@@ -80,12 +81,12 @@ such as 21:9 or 16:10, clips are saved as Unknown: lock your hero in the Library
 
 ## Using it
 
-In-game shortcuts: Alt + the first letter of the action. Change them in Settings > Shortcuts.
+In-game shortcuts. Change them in Settings > Shortcuts.
 
 | In the game | |
 |---|---|
 | `Alt+C` | **C**lip the last ~30 s right now |
-| `Alt+R` | start/stop a full OBS **R**ecording |
+| `Alt+O` | start/stop a full **O**BS recording (it was `Alt+R` before 0.7.0, which also shows NVIDIA's statistics) |
 | `Alt+K` | **K**eep the newest clip without leaving the game |
 | `Alt+X` | delete the newest clip |
 | `Alt+P` | **P**ause / resume auto-clipping |
@@ -116,6 +117,12 @@ pictures of what it found and what came close. Ordinary shots you eat aren't cli
 **Bots aren't clipped:** nothing is saved by itself in the Practice Range or against AI heroes. Their kills are still seen
 and counted, so you can test there, and `Alt+C` still saves a clip. CLUTCH reads the victims' names in the kill feed, so it
 needs to know yours, and the game has to be in English. To clip bots too, untick *Don't clip bots* in Settings > Clips.
+
+**Replays aren't clipped:** nothing in a Play of the Game counts, and a clip ends when a kill cam starts. `Alt+C` still
+saves whatever is on screen.
+
+**FPS and GPU numbers in the corner of your game?** Those are NVIDIA's statistics, not CLUTCH's. `Alt+R` shows and hides
+them.
 
 **Sounds**, at the top of **Settings > App**, turns off every noise CLUTCH makes. The "clip saved" pop-up has its own
 switch there.
@@ -165,14 +172,14 @@ resolution in OBS (Settings > Video).
 
 ## The coach
 
-`Alt+R` starts and stops a full recording. After the match, press **Coach** on it in Matches: a review takes about half
+`Alt+O` starts and stops a full recording. After the match, press **Coach** on it in Matches: a review takes about half
 as long as the match did, and waits while you play. You get one habit to fix first and at most two more, and a note on
 every death that goes back to the decision before it. New clips are looked at by themselves (Settings > Coach).
 
 **Patterns** counts the same things over all your matches: what keeps coming back, whether it's getting better, and
 whether the common thread is where you stand. It takes three matches before it's sure of anything.
 
-The advice comes from public reviews by coaches and top players, and names them. It is worked out from what your screen
+The advice is worked out from what your screen
 showed: health, abilities, where hits came from, how long you watched one line. It can't see the map or your
 teammates' plans, so a note about your position says what gave it away. Widowmaker is covered best.
 

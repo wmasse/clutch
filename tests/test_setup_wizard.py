@@ -71,7 +71,50 @@ def test_ticks_are_for_steps_you_did(wiz):
     wiz.back.click()
     assert wiz.steps.at == 0
     wiz.skip.click()
+    assert wiz.next.text() == "Set up OBS" and wiz.next.isDefault() and wiz.skip.text() == "Do this later"
+    assert wiz.hand.isHidden() and wiz.auto.isHidden()
+    wiz.by_hand.click()
     assert wiz.next.text() == "Finish" and wiz.skip.isHidden() and wiz.test.isDefault() and not wiz.next.isDefault()
+
+
+def settle(wiz, done):
+    for _ in range(300):
+        if done():
+            return
+        QTest.qWait(10)
+    raise AssertionError("still waiting")
+
+
+def test_one_button_sets_obs_up(wiz, monkeypatch):
+    new = {"backend": "obs", "obs_host": "localhost", "obs_port": 4460, "obs_password": "made-up", "replay_buffer_seconds": 30}
+    tries = []
+
+    def set_up(cfg, say):
+        tries.append(cfg)
+        say("Opening OBS…")
+        if len(tries) == 1:
+            raise Z.obs_setup.NoOBS("OBS Studio isn't on this PC yet.")
+        return new
+    monkeypatch.setattr(Z.obs_setup, "set_up", set_up)
+    wiz._go(1)
+    wiz.next.click()
+    assert not wiz.next.isEnabled() and wiz.skip.isHidden()
+    settle(wiz, lambda: not wiz.obs_busy)
+    assert "isn't on this PC" in wiz.obs_status.text() and not wiz.get_obs.isHidden() and wiz.next.text() == "Set up OBS"
+    wiz.next.click()
+    settle(wiz, lambda: not wiz.obs_busy)
+    assert "ready" in wiz.obs_status.text() and wiz.next.text() == "Finish" and wiz.get_obs.isHidden() and not wiz.saved
+    wiz.next.click()
+    want = copy.deepcopy(wiz.win.s)
+    want["general"]["setup_done"] = True
+    want["recorder"].update(new)
+    assert wiz.saved == [want] and not wiz.isVisible()
+
+
+def test_obs_can_wait(wiz):
+    wiz._go(1)
+    wiz.skip.click()
+    assert not wiz.isVisible() and wiz.saved[-1]["general"]["setup_done"] and wiz.saved[-1]["recorder"] == wiz.win.s["recorder"]
 
 
 def test_kills_show_as_they_happen(wiz):
@@ -101,6 +144,7 @@ def test_a_failure_is_not_shown_in_green(wiz):
 
 def test_finish_saves_the_password_and_nothing_else_changes(wiz):
     wiz._go(1)
+    wiz.by_hand.click()
     wiz.obs_pw.setText("not-a-real-one")
     wiz.win.locked = True
     wiz.next.click()

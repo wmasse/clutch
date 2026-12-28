@@ -1,6 +1,24 @@
 {
   "releases": [
     {
+      "version": "0.7.0",
+      "date": "2026-12-28",
+      "sub": "CLUTCH sets up OBS for you.",
+      "note": "Do you see FPS and GPU numbers over your game? Press Alt+R once to hide them: they're NVIDIA's.",
+      "highlights": [
+        {"icon": "video", "title": "One button for OBS", "show": "settings",
+         "text": "Setup opens OBS, makes a CLUTCH scene with Overwatch in it and switches on what it needs. Your own scenes stay."},
+        {"icon": "video", "title": "No more replays", "show": "library",
+         "text": "Kills in a Play of the Game no longer make a clip, and a clip ends when a kill cam starts."}
+      ],
+      "changes": {
+        "Changes": [
+          "Alt+O now starts and stops a full recording. It was Alt+R, which also shows NVIDIA's statistics over your game",
+          "The coach's advice no longer lists who it was learned from"
+        ]
+      }
+    },
+    {
       "version": "0.6.0",
       "date": "2026-12-27",
       "sub": "Clip a moment by saying so.",

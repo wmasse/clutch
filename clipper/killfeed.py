@@ -97,6 +97,11 @@ class KillFeed:
         return self.name is not None
 
     @property
+    def death_at(self) -> float:
+        """When the feed last showed that you died."""
+        return self._death_at
+
+    @property
     def in_sight(self) -> bool:
         """Was your name in the last frame, as the killer or the victim?"""
         return bool(self._name_x) or self._died > 0

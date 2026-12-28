@@ -31,7 +31,7 @@ DEFAULTS: dict = {
         "toast_on_clip": True,
         # Global keybinds (work in game). Alt + first letter of what it does.
         "manual_clip_hotkey": "alt+c",   # Clip: save the last ~30 s right now
-        "record_hotkey": "alt+r",        # Record: start/stop a full OBS recording
+        "record_hotkey": "alt+o",        # OBS: start/stop a full recording. Not alt+r: NVIDIA shows its statistics then
         "keep_last_hotkey": "alt+k",     # Keep: keep the newest clip without leaving the game
         "delete_last_hotkey": "alt+x",   # X: bin the newest clip
         "toggle_hotkey": "alt+p",        # Pause / resume auto clipping
@@ -207,7 +207,13 @@ def _read_patiently(path: Path) -> dict:
 def read_raw() -> dict:
     """What's in settings.json, without the defaults. OSError if it can't be read now: don't save then, or
     everything you ever set would go back to its default."""
-    return _read_patiently(SETTINGS_PATH)
+    data = _read_patiently(SETTINGS_PATH)
+    g = data.get("general")
+    if isinstance(g, dict) and not g.get("alt_r_checked"):
+        g["alt_r_checked"] = True  # once: if you choose alt+r yourself after this, it stays
+        if str(g.get("record_hotkey", "")).replace(" ", "").lower() == "alt+r":
+            g["record_hotkey"] = DEFAULTS["general"]["record_hotkey"]
+    return data
 
 
 def load_settings() -> dict:

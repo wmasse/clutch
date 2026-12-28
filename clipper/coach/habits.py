@@ -115,7 +115,7 @@ def _item(k: str, use: list[_Game], matches: list[_Game]) -> Optional[dict]:
     s = SAY[k]
     seen = f"{n} of your {many(of, 'death')}, in {_in(where, use)}." if about else \
         f"{len(hit)} times, in {n} of {of} match{'' if of == 1 else 'es'}."
-    return _made(k, s.title, seen, s.why, s.do, s.drill, s.source, s.position, n, of, hit, matches,
+    return _made(k, s.title, seen, s.why, s.do, s.drill, s.position, n, of, hit, matches,
                  sum(x.cost for _, x in hit) / max(1, len(use)), unit="deaths" if about else "matches")
 
 
@@ -133,11 +133,11 @@ def _share(g: _Game, keys: tuple) -> float:
     return len({x.t for k in keys for x in g.reads.get(k, [])}) / len(g.deaths) if g.deaths else 0.0
 
 
-def _made(k, title, seen, why, do, drill, source, position, n, of, hit, matches, weight, keys=(), good=False, unit="deaths") -> dict:
+def _made(k, title, seen, why, do, drill, position, n, of, hit, matches, weight, keys=(), good=False, unit="deaths") -> dict:
     keys = keys or (k,)
     trend = [[_label(g.when), round(_share(g, keys), 2)] for g in reversed(matches[:SHOWN])] if len(matches) >= 2 else []
     hit = sorted(hit, key=lambda p: (p[0].when, p[1].cost), reverse=True)
-    return {"key": k, "title": title, "seen": seen, "why": why, "do": do, "drill": drill, "source": source, "good": good,
+    return {"key": k, "title": title, "seen": seen, "why": why, "do": do, "drill": drill, "good": good,
             "count": n, "of": of, "unit": unit, "position": position, "change": _change(matches, keys) if not good else "", "trend": trend,
             "moments": [[g.key, round(x.fix_at or x.t, 1), x.words] for g, x in hit[:MOMENTS]], "weight": weight}
 
@@ -202,7 +202,7 @@ def _stood(use: list[_Game], matches: list[_Game], hero: str = "", early: bool =
         "Before you take a spot, ask three things: who can see me here, what will I hide behind, and how do I leave? If one "
         "has no answer, it's the wrong spot.",
         "Three questions at every new spot: who sees me, what covers me, how do I leave?",
-        "", True, n, of, list(first.values()), matches, 1.15 * sum(x.cost for _, x in first.values()) / max(1, len(use)), keys)
+        True, n, of, list(first.values()), matches, 1.15 * sum(x.cost for _, x in first.values()) / max(1, len(use)), keys)
 
 
 def _again(use: list[_Game], picture: Callable) -> Optional[dict]:
@@ -232,7 +232,7 @@ def _again(use: list[_Game], picture: Callable) -> Optional[dict]:
                  "to the hero shown here.", "It's the way they reach you that works against you, whoever plays them.",
                  "Look back at how they got to you: from above, from the side, or straight on? When you see them in the "
                  "first seconds of a match, choose spots that close that way, and take your risks right after their jump "
-                 "or dash.", "See them on the scoreboard: play the first fight for them.", "", False, n, known, hit, [],
+                 "or dash.", "See them on the scoreboard: play the first fight for them.", False, n, known, hit, [],
                  1.4 * n / max(1, len(use)))
     return {**made, "picture": best[1]}
 
@@ -244,7 +244,7 @@ def _trades(matches: list[_Game]) -> Optional[dict]:
     if len(matches) < GAMES or len(hit) < 4 or len(hit) < .3 * of:
         return None
     return _made("g_trade", "You rarely die for nothing", f"{len(hit)} of your {many(of, 'death')} came with a kill for your side.",
-                 "", "", "", "", False, len(hit), of, hit, [], len(hit) / of, good=True)
+                 "", "", "", False, len(hit), of, hit, [], len(hit) / of, good=True)
 
 
 def _openings(matches: list[_Game]) -> Optional[dict]:
@@ -252,4 +252,4 @@ def _openings(matches: list[_Game]) -> Optional[dict]:
     if len(matches) < GAMES or fights < 12 or n < .25 * fights:
         return None
     return _made("g_first", "You open fights for your team", f"You got the first kill in {n} of {fights} fights.", "", "", "",
-                 "", False, n, fights, [], [], n / fights, good=True, unit="fights")
+                 False, n, fights, [], [], n / fights, good=True, unit="fights")

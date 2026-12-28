@@ -56,6 +56,7 @@ def env(tmp_path, monkeypatch):
     def start(**change):
         """A settings file with these changes ({"general": {...}}), and the page showing it."""
         s = copy.deepcopy(S.DEFAULTS)
+        s["general"]["alt_r_checked"] = True  # not the first start of a version that gave up alt+r
         for name in ("review_dir", "save_dir", "export_dir"):
             s["recorder"][name] = str(tmp_path / name)
         for sec, values in change.items():

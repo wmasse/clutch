@@ -194,12 +194,6 @@ class Bars(QWidget):
         QToolTip.showText(e.globalPosition().toPoint(), f"{self.trend[i][0]}: {100 * self.trend[i][1]:.0f}%" if i >= 0 else "", self)
 
 
-def after(source: str) -> str:
-    """Where advice comes from: a coach whose public reviews teach it, or figures over many matches."""
-    figures = " Figures are averages of other players, not a promise." if "Counterwatch" in source else ""
-    return f"Learned from: {source}. They have nothing to do with CLUTCH.{figures}"
-
-
 class NextTime(QFrame):
     """The part to remember: what to do instead."""
 
@@ -473,8 +467,6 @@ class PatternCard(QFrame):
         if x.get("moments"):
             v.addSpacing(T.S1)
             v.addLayout(moment_buttons(page, x, 8))
-        if x.get("source"):
-            v.addWidget(K.label(after(x["source"]), "caption", T.MUTED, wrap=True))
         v.addStretch()
         h.addLayout(v, 1)
         side = QWidget()
@@ -704,12 +696,10 @@ class FindingCard(QFrame):
             mv.addWidget(K.label(f["why"], "body", T.TEXT_2, wrap=True))
         if drill:
             mv.addWidget(NextTime(drill, "Practise", T.ACCENT_2))
-        if f.get("source"):
-            mv.addWidget(K.label(after(f["source"]), "caption", T.MUTED, wrap=True))
         self.more, self.toggle = more, None
         more.hide()
         if mv.count():
-            words = " and ".join(w for w, on in (("why it matters", f.get("why")), ("how to practise", drill)) if on) or "source"
+            words = " and ".join(w for w, on in (("why it matters", f.get("why")), ("how to practise", drill)) if on)
             self._words = words[0].upper() + words[1:]
             self.toggle = K.button(self._words, self._turn, "quiet")
             self.toggle.setStyleSheet("text-align:left; padding:4px 8px 4px 0;")

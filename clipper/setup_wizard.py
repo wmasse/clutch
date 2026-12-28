@@ -2,18 +2,19 @@
 reached from the first step, are there to teach one again."""
 from __future__ import annotations
 
+import logging
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import icons, names
+from . import icons, names, obs_setup
 from . import theme as T
 from .controls import Dropdown, Menu, button, card, label, no_wheel
 from .detect import imread
@@ -22,6 +23,8 @@ from .widgets import fill_hero_combo
 
 if TYPE_CHECKING:
     from .gui import MainWindow
+
+log = logging.getLogger("clutch.setup")
 
 
 def to_pixmap(bgr: np.ndarray) -> QPixmap:
@@ -177,6 +180,8 @@ class SetupWizard(QDialog):
     HEADSHOTS, HEROES = 2, 3  # pages after the steps
     taught = Signal(str, str)
     obs_result = Signal(bool, str)
+    obs_step = Signal(str)
+    obs_ready = Signal(dict, str, bool)  # what to change in the settings, or why it didn't work, and if OBS is missing
 
     def __init__(self, win: "MainWindow"):
         super().__init__(win)
@@ -218,6 +223,8 @@ class SetupWizard(QDialog):
         self.win.bridge.event.connect(self._on_event)
         self.taught.connect(self._taught)
         self.obs_result.connect(self._obs_done)
+        self.obs_step.connect(lambda text: _say(self.obs_status, text))
+        self.obs_ready.connect(self._obs_set_up)
         if self.win.runner:
             self.win.runner.set_snapshots(True)
         self._go(0)
@@ -370,15 +377,34 @@ class SetupWizard(QDialog):
 
     def _page_obs(self) -> QWidget:
         w, v = self._page(self.TITLES[1],
-                          "OBS Studio does the actual recording. CLUTCH tells it to save the last 30 seconds or so "
-                          "when something good happens. In OBS:")
-        v.addWidget(steps_list([
+                          "OBS Studio does the actual recording. CLUTCH can set it up for you: it opens OBS, makes a "
+                          "<b>CLUTCH</b> scene with Overwatch in it, and switches on what it needs. Scenes you already "
+                          "have stay as they are.")
+        v.addSpacing(T.S2)
+        row = QHBoxLayout()
+        row.setSpacing(T.S2)
+        self.auto = button("Set up OBS", self._set_up_obs)
+        self.auto.setMinimumWidth(160)
+        self.get_obs = button("Get OBS", lambda: QDesktopServices.openUrl(QUrl(obs_setup.DOWNLOAD)),
+                              tip="Opens OBS's own download page in your browser")
+        self.get_obs.hide()
+        self.by_hand = button("Do it myself", self._by_hand, "quiet")
+        for b in (self.auto, self.get_obs, self.by_hand):
+            row.addWidget(b)
+        row.addStretch()
+        v.addLayout(row)
+        self.obs_status = label("", "body", T.TEXT_2, wrap=True)
+        v.addWidget(self.obs_status)
+        self.hand = QWidget()
+        h = QVBoxLayout(self.hand)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(T.S2)
+        h.addWidget(steps_list([
             "<b>Settings, Output, Replay Buffer</b>: tick <b>Enable Replay Buffer</b> and set it to 30 seconds.",
             "<b>Tools, WebSocket Server Settings</b>: tick <b>Enable WebSocket server</b>. "
             "Press <b>Show Connect Info</b> and copy the password.",
             "Paste the password here and press <b>Test</b>.",
         ]))
-        v.addSpacing(T.S2)
         row = QHBoxLayout()
         row.setSpacing(T.S2)
         self.obs_pw = QLineEdit(self.win.s["recorder"]["obs_password"])
@@ -389,16 +415,23 @@ class SetupWizard(QDialog):
         self.test = button("Test", self._test_obs)
         self.test.setMinimumWidth(110)
         row.addWidget(self.test)
-        v.addLayout(row)
-        self.obs_status = label("", "body", T.TEXT_2, wrap=True)
-        v.addWidget(self.obs_status)
+        h.addLayout(row)
+        self.hand.hide()
+        v.addWidget(self.hand)
         v.addStretch()
+        self.obs_new: dict = {}   # what setting OBS up changed in CLUTCH's own settings
+        self.obs_busy = False
+        # the first time, the big button does it; after that Setup is only for a look
+        self.obs_todo = not self.win.s["general"].get("setup_done")
         return w
 
     # ------------------------------------------------------------------ navigation
     def _next(self) -> None:
         if self.pages.currentIndex() >= len(self.TITLES):  # done teaching
             self._go(-1)
+            return
+        if self.pages.currentIndex() == len(self.TITLES) - 1 and self.obs_todo:
+            self._set_up_obs()
             return
         self.passed.add(self.pages.currentIndex())
         self._go(1)
@@ -422,15 +455,24 @@ class SetupWizard(QDialog):
         self.pages.setCurrentIndex(i)
         self.steps.show_step(i, self.passed)
         self.back.setEnabled(i > 0)
-        last = i == len(self.TITLES) - 1
-        self.next.setText("Finish" if last else "Next")
-        self.skip.setVisible(not last)
-        (self.test if last else self.next).setDefault(True)  # Enter after pasting the password tests it
-        (self.obs_pw if last else self.next).setFocus()
+        self._name_buttons()
+        self.next.setDefault(True)
+        self.next.setFocus()
+
+    def _name_buttons(self) -> None:
+        last = self.pages.currentIndex() == len(self.TITLES) - 1
+        todo = last and self.obs_todo
+        self.next.setText("Set up OBS" if todo else "Finish" if last else "Next")
+        self.next.setEnabled(not (last and self.obs_busy))
+        self.auto.setVisible(not self.obs_todo)  # else the big button does the same
+        self.auto.setEnabled(not self.obs_busy)
+        self.skip.setText("Do this later" if todo else "Skip this step")
+        self.skip.setVisible(not last or todo and not self.obs_busy)
 
     def _finish(self) -> None:
         def change(raw: dict) -> None:
             raw["general"]["setup_done"] = True
+            raw["recorder"].update(self.obs_new)
             raw["recorder"]["obs_password"] = self.obs_pw.text()
 
         if not self.win.save_raw(change):  # it has said why
@@ -654,6 +696,55 @@ class SetupWizard(QDialog):
         _say(self.teach_status, f"Learned {hero}. Pick another hero, or press Done.", T.GOOD)
 
     # ------------------------------------------------------------------ OBS
+    def _by_hand(self) -> None:
+        self.obs_todo = False
+        self.by_hand.hide()
+        self.hand.show()
+        self._name_buttons()
+        self.test.setDefault(True)  # Enter after pasting the password tests it
+        self.obs_pw.setFocus()
+
+    def _set_up_obs(self) -> None:
+        if self.obs_busy:
+            return
+        self.obs_busy = True
+        self._name_buttons()
+        self.get_obs.hide()
+        _say(self.obs_status, "Looking for OBS…")
+        cfg = dict(self.win.s["recorder"])
+
+        def tell(signal, *args) -> None:
+            try:
+                signal.emit(*args)
+            except RuntimeError:  # Setup was closed meanwhile
+                pass
+
+        def work():
+            try:
+                new = obs_setup.set_up(cfg, lambda text: tell(self.obs_step, text))
+                tell(self.obs_ready, new, "", False)
+            except obs_setup.CantSetUp as e:
+                tell(self.obs_ready, {}, str(e), isinstance(e, obs_setup.NoOBS))
+            except Exception as e:  # noqa: BLE001
+                log.exception("setting up OBS")
+                tell(self.obs_ready, {}, f"That didn't work: {e}. You can also press Do it myself.", False)
+        threading.Thread(target=work, name="clutch-obs-setup", daemon=True).start()
+
+    def _obs_set_up(self, new: dict, why: str, missing: bool) -> None:
+        self.obs_busy = False
+        self.get_obs.setVisible(missing)
+        if why:
+            _say(self.obs_status, why, T.WARN)
+        else:
+            self.obs_todo, self.obs_new = False, new
+            self.by_hand.hide()
+            self.obs_pw.setText(new["obs_password"])
+            _say(self.obs_status, f"OBS is ready. It shows its new CLUTCH scene and remembers the last "
+                                  f"{new['replay_buffer_seconds']} seconds. You don't need to open it again: CLUTCH starts "
+                                  "it by itself.", T.GOOD)
+        self._name_buttons()
+        self.next.setFocus()
+
     def _test_obs(self) -> None:
         self.test.setEnabled(False)
         _say(self.obs_status, "Connecting…")

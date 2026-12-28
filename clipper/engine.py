@@ -19,7 +19,7 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
-from . import bots, ultkill
+from . import bots, replayed, ultkill
 from .combo import STREAK_GAP, ClipRequest, ComboTracker
 from .detect import (TAUGHT_HEADSHOT, TAUGHT_HEADSHOT_H, TAUGHT_HEROES, HeroDetector, Interrupted, KillBarCounter,
                      KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px, imread)
@@ -125,6 +125,8 @@ class Engine:
         self.eat = EatWatcher(DATA_DIR / "ult_eat_samples") if settings.get("profiles", {}).get("eat") else None
         self.skip_bots = settings["combo"].get("skip_bots", True)
         self.victims: deque = deque(maxlen=300)  # the latest, to tell afterwards whether they were bots
+        self.replays = replayed.ReplayWatcher()
+        self.replay = ""  # the game is showing one: what happens in it happened before
         self.extra = ProfileWatcher(settings)  # smaller plays that matter for some heroes
         self.hero_det = HeroDetector(DATA_DIR / "heroes", self.regions["hero"], det["hero_min_score"], TAUGHT_HEROES)
         self.manual_hero = settings["heroes"].get("manual_hero", "")
@@ -207,14 +209,25 @@ class Engine:
             want[key] = self.regions[key]
         if not self.manual_hero and self.hero_det.prints and t >= self._next_hero_check:
             want["hero"] = self.regions["hero"]
+        if self.replays.due(t, self.feed.death_at):
+            want.update(replayed.REGIONS)
         return want
 
     @staticmethod
     def color_regions() -> set[str]:
-        return {"elim", "killfeed"}
+        return {"elim", "killfeed", *replayed.REGIONS}
 
     def process(self, crops: dict[str, np.ndarray], screen_w: int, screen_h: int, t: float
                 ) -> Optional[ClipRequest]:
+        was, self.replay = self.replay, self.replays.update(crops, t)
+        if self.replay and not was:
+            log.info("%s on screen", self.replay)
+            if self.replay == replayed.PLAY:  # its title was up a moment before it counted
+                self.combo.forget(self.replays.since)
+                self.extra.kills = [k for k in self.extra.kills if k.t < self.replays.since]
+        self.combo.over = bool(self.replay)  # a clip that's under way ends here
+        if self.replay == replayed.PLAY:  # all of it happened before, so nothing in it counts
+            return self._ended(t)
         elim = crops["elim"]
         new_kills = elims = self.kills.update(self.bars.count(elim, screen_w, screen_h), t)
         was_combo = self.combo.in_combo
@@ -225,6 +238,9 @@ class Engine:
         blows = []
         if self.feed.ready and gray is not None:
             blows = self.feed.update(self._whose_game(feed, gray, screen_w, screen_h, elims, t), new_kills, t, feed, screen_h)
+            if self.replay:  # a kill cam: only what's surely yours, like a bomb that lands after you died
+                blows = [ln for ln in blows if ln.theirs < 0]
+                elims = sum(ln.banner for ln in blows)
             new_kills = len(blows)
             if self.feed.unmatched >= 12 and not self.stats["kills"] and not self._name_warned:
                 self._name_warned = True
@@ -286,7 +302,7 @@ class Engine:
                     ln.kill.env = True
                     log.info("environmental kill (%s)", self.hero)
 
-        if self.eat and feed is not None and self.feed.ready and self.hero in EATERS:
+        if self.eat and not self.replay and feed is not None and self.feed.ready and self.hero in EATERS:
             for ln in self.feed.lines:
                 if (not ln.kill and ln.seen == t and ln.x is not None and t - ln.born < 2
                         and (whole := self.feed.whole_line(ln, feed, screen_h)) is not None
@@ -339,6 +355,10 @@ class Engine:
         if self.session:
             self.session.hero(t, self.hero)
 
+        return self._ended(t, was_combo)
+
+    def _ended(self, t: float, was_combo: bool = True) -> Optional[ClipRequest]:
+        """The clip that's finished now, if there is one."""
         req = self._tick(t)
         if req:
             self._streak_clipped = True
@@ -683,6 +703,8 @@ class LiveRunner:
 
     def _obs_autolaunch(self) -> bool:
         rc = self.s["recorder"]
+        if not self.s["general"].get("setup_done") and not rc.get("obs_password"):
+            return False  # Setup opens it, after switching its connection on: that only works while OBS is closed
         return (rc["backend"] == "obs" and rc.get("launch_obs", True)
                 and rc.get("obs_host") in ("localhost", "127.0.0.1"))
 

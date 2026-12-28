@@ -143,8 +143,9 @@ def process_running(name: str) -> bool:
     return name.lower() in out.lower()
 
 
-def launch_obs_hidden() -> str:
-    """Start OBS minimised to the tray with its replay buffer on. Returns '' if started (or already
+def launch_obs_hidden(buffer: bool = True) -> str:
+    """Start OBS minimised to the tray with its replay buffer on. buffer=False: the buffer isn't switched on in OBS's
+    settings yet, and OBS would stop at a message about that. Returns '' if started (or already
     running), else a reason it couldn't be."""
     if process_running("obs64.exe"):
         return ""
@@ -163,7 +164,7 @@ def launch_obs_hidden() -> str:
         ctypes.windll.kernel32.SetDllDirectoryW(None)
     try:
         # OBS must be started from its own folder or it can't find its files.
-        subprocess.Popen([exe, "--minimize-to-tray", "--startreplaybuffer", "--disable-shutdown-check"],
+        subprocess.Popen([exe, "--minimize-to-tray", *(["--startreplaybuffer"] if buffer else []), "--disable-shutdown-check"],
                          cwd=os.path.dirname(exe), env=env, close_fds=True,
                          creationflags=0x00000008)  # DETACHED_PROCESS: outlives CLUTCH
     finally:
