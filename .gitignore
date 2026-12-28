@@ -20,3 +20,6 @@ dist/
 
 # the montage maker's optional AI tools (see README)
 vendor/
+
+# made by tools/voice/make.ps1
+assets/CLUTCH-voice.exe

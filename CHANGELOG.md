@@ -3,6 +3,18 @@
 What changed in each version, newest first. CLUTCH shows the same list under **What's new**.
 The downloads are on the [Releases page](https://github.com/wmasse/clutch/releases).
 
+## [0.6.0] - 2026-12-27
+
+Clip a moment by saying so.
+
+- **"Clutch, clip that":** Does the same as Alt+C. Your PC does the listening, only while you play, and nothing you say is saved or sent.
+
+### Fixes
+
+- Add another name keeps looking after you close Setup. It used to stop without saying so.
+
+The voice command is off until you turn it on in Settings > Shortcuts.
+
 ## [0.5.2] - 2026-12-27
 
 Bots don't count for your rank.
@@ -243,6 +255,7 @@ A new look on every page, and CLUTCH takes better care of your clips.
 
 Checked with tests, pictures and your saved clips. Not yet in a live match.
 
+[0.6.0]: https://github.com/wmasse/clutch/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/wmasse/clutch/compare/v0.5.0...v0.5.2
 [0.5.0]: https://github.com/wmasse/clutch/compare/v0.3.4...v0.5.0
 [0.3.4]: https://github.com/wmasse/clutch/compare/v0.3.3...v0.3.4

@@ -52,6 +52,12 @@ def _check(out: Path, problems: list[str]) -> None:
     if not get_static_doc("youtube", "v3"):
         problems.append("YouTube uploads don't work: Google's description of YouTube is missing")
     _check_montage(out, problems)
+    from .voice import PROGRAM
+    # it says hello before it's told to listen: the microphone stays closed
+    said = subprocess.run([str(PROGRAM)], input="", capture_output=True, text=True, creationflags=0x08000000,
+                          timeout=30).stdout.split() if PROGRAM.exists() else ["it is missing"]
+    if said not in (["ready"], ["no-language"]):
+        problems.append(f"Voice clips don't work: {' '.join(said) or 'no answer'}")
 
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QFontInfo
@@ -95,6 +101,9 @@ def _check(out: Path, problems: list[str]) -> None:
         return False
 
     w = gui.MainWindow()
+    from PySide6.QtMultimedia import QMediaPlayer
+    for player in w.findChildren(QMediaPlayer):  # someone may be wearing headphones
+        player.audioOutput().setMuted(True)
     w.setAttribute(Qt.WA_DontShowOnScreen)  # laid out and drawn as usual, but never seen
     w.resize(1280, 800)
     w.show()
@@ -123,7 +132,8 @@ def _check(out: Path, problems: list[str]) -> None:
         problems.append(f"Video doesn't play: {p.player.errorString() or 'no picture'}")
     p.player.stop()
     from PySide6.QtWidgets import QMessageBox
-    box, dark = QMessageBox(QMessageBox.Warning, "Check", "Check", parent=w), ctypes.c_int()
+    # no icon: with one, Windows chimes
+    box, dark = QMessageBox(QMessageBox.NoIcon, "Check", "Check", parent=w), ctypes.c_int()
     box.setAttribute(Qt.WA_DontShowOnScreen)
     box.show()
     ctypes.windll.dwmapi.DwmGetWindowAttribute(int(box.winId()), 20, ctypes.byref(dark), 4)

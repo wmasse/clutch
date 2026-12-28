@@ -35,6 +35,7 @@ DEFAULTS: dict = {
         "keep_last_hotkey": "alt+k",     # Keep: keep the newest clip without leaving the game
         "delete_last_hotkey": "alt+x",   # X: bin the newest clip
         "toggle_hotkey": "alt+p",        # Pause / resume auto clipping
+        "voice_clip": False,             # "Clutch, clip that" does what manual_clip_hotkey does. Opens the microphone
         "start_watching_on_launch": True,
         "check_updates": True,           # ask GitHub once a day if there's a newer CLUTCH
         "setup_done": False,             # first launch opens the Setup wizard

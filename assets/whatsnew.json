@@ -1,6 +1,21 @@
 {
   "releases": [
     {
+      "version": "0.6.0",
+      "date": "2026-12-27",
+      "sub": "Clip a moment by saying so.",
+      "note": "It's off until you turn it on in Settings > Shortcuts.",
+      "highlights": [
+        {"icon": "video", "title": "\"Clutch, clip that\"", "show": "settings",
+         "text": "Does the same as Alt+C. Your PC does the listening, only while you play, and nothing you say is saved or sent."}
+      ],
+      "changes": {
+        "Fixes": [
+          "Add another name keeps looking after you close Setup. It used to stop without saying so"
+        ]
+      }
+    },
+    {
       "version": "0.5.2",
       "date": "2026-12-27",
       "sub": "Bots don't count for your rank.",

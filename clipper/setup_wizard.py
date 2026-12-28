@@ -277,7 +277,8 @@ class SetupWizard(QDialog):
         self.name_no = button("No", self._name_wrong, "quiet")
         self.name_new = button("Add another name", self._name_changed, "quiet",
                                tip="For another account, or when you changed your name. The names you have are kept.")
-        for b in (self.name_yes, self.name_no, self.name_new):
+        self.name_stop = button("Stop looking", self._stop_looking, "quiet")
+        for b in (self.name_yes, self.name_no, self.name_new, self.name_stop):
             name.addWidget(b)
         v.addLayout(name)
         self.names_box = QScrollArea()  # one name is enough for most, and many still fit
@@ -490,6 +491,7 @@ class SetupWizard(QDialog):
         self.name_yes.setVisible(img is not None)
         self.name_no.setVisible(img is not None)
         self.name_new.hide()
+        self.name_stop.hide()
 
     def _ask_name(self, img: np.ndarray) -> None:
         self._show_name(img, "Is this your name?", T.TEXT)
@@ -500,12 +502,26 @@ class SetupWizard(QDialog):
         except OSError as e:
             _say(self.name_status, f"Not saved: {e}. Try again.", T.DANGER)
             return
+        if self.win.runner:
+            self.win.runner.stop_finding()
         self.win.name_guess = None
         self._show_name(None, "Got it. Once you finish Setup, only your own final blows count.", T.GOOD)
         self.name_new.show()
         self._list_names()
 
+    def _looking(self, words: str = "") -> None:
+        self._show_name(None, words + "Get a kill on that account, in the Practice Range or a match. You can close this "
+                                      "window: CLUTCH asks about the name when you're out of the game.")
+        self.name_stop.show()
+
+    def _stop_looking(self) -> None:
+        self.win.runner.stop_finding()
+        self._known_names()
+
     def _known_names(self) -> None:
+        if self.win.runner and self.win.runner.search:
+            self._looking()
+            return
         n = len(names.known(DATA_DIR))
         if not n:
             self._show_name(None, "Your name shows up here after a kill.")
@@ -558,15 +574,19 @@ class SetupWizard(QDialog):
         self._list_names()
 
     def _name_wrong(self) -> None:
-        if self.win.runner:
-            self.win.runner.not_my_name(self.name_img)
-        self.win.name_guess = None
-        self._show_name(None, "OK. Get another kill and CLUTCH looks again.")
+        r = self.win.runner
+        self.win.name_guess = r.not_my_name(self.name_img) if r else None
+        if self.win.name_guess is not None:
+            self._ask_name(self.win.name_guess)
+        elif r and r.search:
+            self._looking("OK. ")
+        else:
+            self._show_name(None, "OK. Get another kill and CLUTCH looks again.")
 
     def _name_changed(self) -> None:
         if self.win.runner:
             self.win.runner.find_name()
-        self._show_name(None, "Get a kill in the Practice Range on that account, and its name shows up here.")
+            self._looking()
 
     # ------------------------------------------------------------------ headshots
     def _pick_snap(self, row: int) -> None:

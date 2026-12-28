@@ -34,6 +34,7 @@ from .review_page import ReviewPage
 from .settings import (APP_DIR, DATA_DIR, DEFAULTS, FROZEN, _merge, load_settings, read_raw, save_settings)
 from .settings_page import FIELDS, SettingsPage, file_state
 from .store import ClipItem, ClipStore, details, fmt_size
+from .voice import Voice
 from .widgets import ThumbHub, hero_color
 
 log = logging.getLogger("clutch.gui")
@@ -199,6 +200,8 @@ class MainWindow(QMainWindow):
         self.thumbs = ThumbHub()
         self.toast = T.Toast()
         self.runner: LiveRunner | None = None
+        self.voice = Voice(self._may_listen, lambda: self._emit("hotkey", {"a": "clip"}),
+                           lambda msg: self._emit("voice_trouble", {"msg": msg}))
         self._paused: bool | None = None  # outlives the runner: each save in Settings starts a new one
         self.gaming = False
         self.name_guess = None      # picture of a name that is probably yours; you're asked after the game
@@ -816,7 +819,9 @@ class MainWindow(QMainWindow):
             pass
 
     def start_runner(self) -> None:
+        search = self.runner.search if self.runner else None
         self.runner = LiveRunner(self.s, self._emit)
+        self.runner.search = search  # closing Setup starts a new runner, and you do that to go and get the kill
         self.runner.file_clip = self.file_clip
         self._screen_msg = ""  # a new start may say again that it can't see the game
         launch = not self.s["general"]["start_watching_on_launch"]
@@ -827,6 +832,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "wizard", None) and self.wizard.isVisible():
             self.runner.set_snapshots(True)  # Setup shows your kills; a setting was saved meanwhile
         self.runner.start()
+        self.voice.start()
 
     def _show_paused(self) -> None:
         words = "Resume" if self.runner and self.runner.paused else "Pause"
@@ -857,6 +863,7 @@ class MainWindow(QMainWindow):
         self.settings_page.load()
         self.start_runner()
         self.register_hotkeys()
+        self.voice.retry()
         if self._lost == "locked":
             self._say_locked()
         self.review.refresh()
@@ -1244,6 +1251,11 @@ class MainWindow(QMainWindow):
         if self.runner:
             self.runner.clip_now()
 
+    def _may_listen(self) -> bool:
+        """For voice clips, asked every second from their own thread: may the microphone be open right now?"""
+        r = self.runner
+        return bool(self.s["general"].get("voice_clip") and r and not r.paused and not self._ending and r._playing())
+
     def reset_counters(self) -> None:
         """Zero the sidebar's kills and headshots. All-time stats aren't touched."""
         for key in ("kills", "headshots"):
@@ -1492,7 +1504,7 @@ class MainWindow(QMainWindow):
             elif was and self.banner.text() == was:
                 self.banner.hide()
         elif kind == "name_guess":
-            if d["sure"]:
+            if d["sure"] or (self.runner and self.runner.search):  # you asked, so one kill is enough
                 self.name_guess = d["img"]
                 self._offer_name()
         elif kind == "name_seen":  # the name CLUTCH knows is back, so the other one was somebody else's
@@ -1539,6 +1551,8 @@ class MainWindow(QMainWindow):
                 self.toast.pop("● Recording", "Full OBS recording started. Same key stops it.", T.DANGER, 2500)
             else:
                 self.toast.pop("Recording saved", d.get("path") or "Saved to your OBS recordings folder.", T.GOOD)
+        elif kind == "voice_trouble":
+            self.show_banner(d["msg"], ("Open Shortcuts", lambda: self.open_settings("Shortcuts")))
         elif kind == "hotkey":
             {"clip": self.clip_now, "toggle": self.toggle_pause, "record": self.toggle_record,
              "keep": self.keep_last, "delete": self.delete_last}[d["a"]]()
@@ -1632,7 +1646,7 @@ class MainWindow(QMainWindow):
         hurry = time.monotonic() - self._session_end < 60
         clip = self.library.clip  # a name or tag you're still typing. Not in a hurry: a problem would wait for a click
         typed = () if hurry else (clip._save_name, clip.details.finish)
-        for step in (self.stats.flush, *typed, self._unhook_hotkeys, self.matches.shutdown,
+        for step in (self.stats.flush, *typed, self._unhook_hotkeys, self.voice.stop, self.matches.shutdown,
                      self.coach.shutdown,
                      lambda: self._finish_saves(2.5 if hurry else SAVE_WAIT, quiet=hurry),
                      self.stats.flush,  # that clip counts too

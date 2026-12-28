@@ -94,7 +94,7 @@ def test_nothing_personal_comes_with_clutch():
     want = {"clutch.ico", "clutch.png", "kill_skull.png", "whatsnew.json", "taught/headshot.png",
             "taught/feed_letters.png", "taught/digits.png", "taught/scope_lines.png", "taught/overtime.png",
             *(f"taught/heroes/{ascii_name(n)}.png" for n in ROSTER)}
-    assert {p.relative_to(ASSETS).as_posix() for p in ASSETS.rglob("*") if p.is_file()} == want
+    assert {p.relative_to(ASSETS).as_posix() for p in ASSETS.rglob("*") if p.is_file()} - {"CLUTCH-voice.exe"} == want
     for p in (ASSETS / "taught").rglob("*.png"):
         data, at, kinds = p.read_bytes(), 8, set()
         while at < len(data):

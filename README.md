@@ -101,6 +101,11 @@ In-game shortcuts: Alt + the first letter of the action. Change them in Settings
 | `Ctrl+Z` | bring back what you deleted last |
 | `Ctrl+1` to `Ctrl+8`, `Ctrl+F` | change page, search |
 
+**Hands full?** Turn on *Say "Clutch, clip that"* in Settings > Shortcuts, and saying it does the same as `Alt+C`. "Metal, clip
+that" works too. It needs English speech recognition in Windows. Windows does the listening, on your PC and without the
+internet, and CLUTCH only knows these words: nothing you say is saved, written down or sent. The microphone is open only
+while Overwatch is in front and CLUTCH isn't paused. Loud speakers can drown you out, so it works best with a headset.
+
 **Review:** new clips wait here. ◆ marks your kills on the timeline (red = lethal headshot). Words beside the hero
 show ultimate and environmental kills, and ultimates you ate.
 

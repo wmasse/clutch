@@ -22,13 +22,13 @@ import numpy as np
 from . import bots, ultkill
 from .combo import STREAK_GAP, ClipRequest, ComboTracker
 from .detect import (TAUGHT_HEADSHOT, TAUGHT_HEADSHOT_H, TAUGHT_HEROES, HeroDetector, Interrupted, KillBarCounter,
-                     KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px)
+                     KillTracker, RiseDetector, TemplateWatcher, crop, frac_to_px, imread)
 from .eat import EATERS, EatWatcher
 from .envkill import EnvKillWatcher
 from .hero_profiles import ProfileWatcher
 from .killfeed import KillFeed
-from .names import Accounts, use
-from .namefind import NameFinder
+from .names import Accounts, known, use
+from .namefind import SAME, NameFinder, alike
 from .recordcheck import RecordCheck
 from .sessions import SessionLog
 from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration
@@ -145,9 +145,19 @@ class Engine:
     def hero(self) -> str:
         return self.manual_hero or self.auto_hero or "Unknown"
 
-    def find_name(self) -> None:
+    def find_name(self, finder: NameFinder) -> None:
         """Look for a name: you changed it, or play on another account."""
-        self.finder, self._new_account = NameFinder(self.regions["killfeed"]), False
+        self.finder, self._new_account = finder, False
+
+    def _guess_name(self) -> None:
+        """Tell the window which name is probably yours. Those you've confirmed before aren't news."""
+        have = [img for p in known(DATA_DIR) if (img := imread(p, cv2.IMREAD_GRAYSCALE)) is not None]
+        finder = self.finder
+        while finder and (guess := finder.guess()):
+            if not any(alike(guess[0], img) >= SAME for img in have):
+                self.emit("name_guess", {"img": guess[0], "sure": guess[1]})
+                return
+            finder.refuse(guess[0])
 
     def _whose_game(self, feed: np.ndarray, gray: np.ndarray, w: int, h: int, banners: int, t: float) -> list[int]:
         """Your lines in the kill feed, after checking whether you're on another of your accounts."""
@@ -211,8 +221,7 @@ class Engine:
         feed = crops.get("killfeed")
         gray = cv2.cvtColor(feed, cv2.COLOR_BGR2GRAY) if feed is not None and (self.hs or self.feed.ready) else None
         if self.finder and feed is not None and self.finder.update(feed, screen_w, screen_h, elims, t):
-            picture, sure = self.finder.guess()
-            self.emit("name_guess", {"img": picture, "sure": sure})
+            self._guess_name()
         blows = []
         if self.feed.ready and gray is not None:
             blows = self.feed.update(self._whose_game(feed, gray, screen_w, screen_h, elims, t), new_kills, t, feed, screen_h)
@@ -451,6 +460,7 @@ class LiveRunner:
         self.file_clip: Optional[Callable[[Path, str], Optional[Path]]] = None
         self._saves: "queue.Queue[Optional[ClipRequest]]" = queue.Queue()
         self.engine: Optional[Engine] = None
+        self.search: Optional[NameFinder] = None  # you asked for another name, and it isn't found yet
         self.recorder = None
         self._reload_heroes = threading.Event()
         self._watching = False       # Overwatch is in front right now
@@ -530,12 +540,25 @@ class LiveRunner:
         self._reload_heroes.set()
 
     def find_name(self) -> None:
+        """You asked for it. It goes on until you confirm a name or stop it, also when a setting is saved meanwhile:
+        the window hands `search` to the next runner."""
+        self.search = NameFinder(self.s["detection"]["regions"]["killfeed"])
         if self.engine:
-            self.engine.find_name()
+            self.engine.find_name(self.search)
 
-    def not_my_name(self, picture: np.ndarray) -> None:
-        if self.engine and self.engine.finder:
-            self.engine.finder.refuse(picture)
+    def stop_finding(self) -> None:
+        self.search = None
+        if self.engine:
+            self.engine.finder = None
+
+    def not_my_name(self, picture: np.ndarray) -> Optional[np.ndarray]:
+        """The next best guess, if there is one."""
+        finder = self.search or (self.engine and self.engine.finder)
+        if not finder:
+            return None
+        finder.refuse(picture)
+        guess = finder.guess()
+        return guess[0] if guess else None
 
     # ---- threads --------------------------------------------------------
     def _save_all(self) -> None:
@@ -787,6 +810,8 @@ class LiveRunner:
             self.engine = Engine(self.s, self.emit)
             self.engine.snapshots = getattr(self, "_snapshots", False)
             self.engine.session = self.session
+            if self.search:
+                self.engine.find_name(self.search)
         except Exception as e:  # noqa: BLE001
             self.emit("error", {"msg": str(e), "fatal": True})
             return

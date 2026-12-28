@@ -48,6 +48,8 @@ Get-ChildItem "$new\_internal\googleapiclient\discovery_cache\documents" -Filter
 # the montage maker's AI tools; without them it still works, a little less sharp
 if (Test-Path "$root\vendor") { Copy-Item -Recurse -Force "$root\vendor" "$new\_internal\vendor" }
 else { Write-Host 'No vendor folder: montages will be made without the AI tools.' }
+# hears "Clutch, clip that"
+& "$PSScriptRoot\voice\make.ps1" -Out "$new\_internal\assets\CLUTCH-voice.exe"
 # everyone else's work that is in here, and its licenses
 & $py tools\licenses.py "$new\_internal"
 if ($LASTEXITCODE -ne 0) { throw 'The licenses could not be collected. The installed app was not changed.' }

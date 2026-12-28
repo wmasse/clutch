@@ -93,6 +93,10 @@ FIELDS = [
     ]),
     ("Shortcuts", "They work inside the game too. Write them like alt+c, or leave one empty to turn it off.", [
         ("general", "manual_clip_hotkey", "Clip now", "str", None, "Saves what just happened, without waiting for kills."),
+        ("general", "voice_clip", "Say \"Clutch, clip that\"", "bool", None,
+         "Does the same as Clip now. \"Metal, clip that\" works too. Your microphone is only open while Overwatch is in "
+         "front and CLUTCH isn't paused. Windows does the listening on this PC, for these words only: nothing you say is "
+         "saved or sent. Needs English speech recognition in Windows."),
         ("general", "keep_last_hotkey", "Keep newest clip", "str", None, "Moves the newest clip in Review to your Library."),
         ("general", "delete_last_hotkey", "Delete newest clip", "str", None,
          "Moves the newest clip in Review to Recently deleted."),
@@ -160,7 +164,7 @@ ONLY_FOR = {  # rows that do nothing unless this recorder is chosen
                                         "auto_start_replay_buffer", "obs_password", "obs_host", "obs_port")},
     ("recorder", "hotkey"): "hotkey", ("recorder", "import_dir"): "hotkey",
 }
-SHORTCUTS = [f[1] for title, _, rows in FIELDS if title == "Shortcuts" for f in rows]
+SHORTCUTS = [f[1] for title, _, rows in FIELDS if title == "Shortcuts" for f in rows if f[3] == "str"]
 BACKEND = ("recorder", "backend")
 
 

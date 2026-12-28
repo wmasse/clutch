@@ -68,7 +68,7 @@ def test_images_are_written_once(app):
     a = icons.qss_images()
     if not icons.family():
         pytest.skip("no symbol font here")
-    assert set(a) == {"tick", "down", "up", "spin"}
+    assert set(a) == {"tick", "down", "up", "spin", "check", "more"}
     f = Path(a["tick"])
     assert f.parent == Path(settings.DATA_DIR) / "ui" and f.with_name(f.stem + "@2x.png").is_file()
     os.utime(f, (1, 1))

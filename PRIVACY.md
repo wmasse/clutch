@@ -3,8 +3,7 @@
 CLUTCH works on your own PC. It has no account, no ads and no usage statistics, and nobody is told what you do with it.
 It goes online for two things only: looking for a newer version, and uploading a clip to YouTube when you ask it to.
 
-This page describes version 0.5.2, and the voice command that comes with 0.6.0. The code is open, so all of it can be
-checked.
+This page describes version 0.6.0. The code is open, so all of it can be checked.
 
 ## What it looks at
 
@@ -17,7 +16,7 @@ checked.
   press. CLUTCH only reacts to its shortcuts, and never keeps or sends what you type.
 - **OBS**, on this PC, unless you fill in another address. While you play it asks OBS every 15 seconds for a tiny
   picture of what's being recorded, to check that it isn't black or frozen. That isn't kept.
-- **Your microphone, from 0.6.0 and only if you turn it on:** saying "Clutch, clip that" can then save a clip. This is off
+- **Your microphone, only if you turn it on:** saying "Clutch, clip that" can then save a clip. This is off
   unless you switch it on. The microphone is open only while Overwatch is in front and CLUTCH isn't paused. Windows' own
   speech recognition does the listening, on your PC and without the internet, for this command only. Nothing you say is
   saved or sent; the log only notes that a clip was asked for. (What OBS records is separate: see below.)

@@ -127,6 +127,7 @@ def test_your_name_is_saved_only_when_you_say_so(wiz, tmp_path):
     from clipper.detect import imread
     calls, png = [], tmp_path / "player_name.png"
     wiz.win.runner = type("R", (), {"not_my_name": lambda _, p: calls.append(p), "find_name": lambda _: calls.append("find"),
+                                    "search": None, "stop_finding": lambda _: None,
                                     "set_snapshots": lambda _, on: None})()
     other, mine = np.full((15, 40), 90, np.uint8), np.tile(np.arange(60, 116, dtype=np.uint8), (15, 1))
     assert wiz.name_yes.isHidden() and wiz.name_new.isHidden()
@@ -148,6 +149,48 @@ def test_your_name_is_saved_only_when_you_say_so(wiz, tmp_path):
 def test_only_a_16_9_screen_has_the_ability_bar_in_place():
     assert all(Z.bar_fits(*s) for s in ((1280, 720), (1366, 768), (1920, 1080), (3840, 2160)))
     assert not any(Z.bar_fits(*s) for s in ((3440, 1440), (2560, 1080), (1920, 1200), (1280, 1024), (0, 0)))
+
+
+def test_another_account_is_found_after_you_closed_setup(wiz, tmp_path, monkeypatch):
+    """Closing Setup to go and get the kill used to end the search, without a word (Dec 27)."""
+    from clipper import engine as E, names
+    from clipper.namefind import SAME, alike
+    from test_names import MAIN, Game, picture
+    monkeypatch.setattr(E, "DATA_DIR", tmp_path)
+    names.add(tmp_path, MAIN)
+
+    def play(*killers):  # what a new runner does, without a screen
+        g = Game(monkeypatch)
+        g.eng.emit = lambda kind, d: (g.said.append((kind, d)), wiz.win.bridge.event.emit(kind, d))
+        r = E.LiveRunner(wiz.win.s, g.eng.emit)
+        r.engine, r.search = g.eng, wiz.win.runner and wiz.win.runner.search
+        if r.search:
+            g.eng.find_name(r.search)
+        wiz.win.runner = r
+        for who in killers:
+            g.show((who, "BOT"))
+            g.wait(10)
+        return [d["img"] for k, d in g.said if k == "name_guess"]
+
+    assert play("SMURF77") == []                                 # nobody asked, and one kill proves nothing
+    wiz.name_new.click()
+    assert "close this window" in wiz.name_status.text() and not wiz.name_stop.isHidden()
+    wiz._change_names(names.use, tmp_path / names.CURRENT)      # touching the list doesn't end it either
+    assert wiz.name_new.isHidden() and not wiz.name_stop.isHidden()
+    (found,) = play("MAINONE", "MATE", "MATE")[-1:]             # your known name isn't offered; you helped a friend twice
+    assert alike(found, picture("MATE")) >= SAME
+    wiz.name_no.click()
+    assert wiz.name_yes.isHidden() and not wiz.name_stop.isHidden()
+    (found,) = play("SMURF77")
+    assert alike(found, picture("SMURF77")) >= SAME and not wiz.name_yes.isHidden()
+    wiz.name_yes.click()
+    assert wiz.win.runner.search is None and len(names.known(tmp_path)) == 2
+    g = Game(monkeypatch)
+    g.show(("SMURF77", "BOT"))
+    assert g.count() == 1                                       # and your kills count
+    wiz.name_new.click()
+    wiz.name_stop.click()
+    assert wiz.win.runner.search is None and not wiz.name_new.isHidden()
 
 
 def test_every_name_you_have_is_shown(wiz, tmp_path):

@@ -166,7 +166,7 @@ def runners(win, monkeypatch):
     made = []
 
     class Runner:
-        engine = None
+        engine = search = None
 
         def __init__(self, s, emit):
             self.paused, self.running = False, False
@@ -824,6 +824,19 @@ def test_your_name_is_asked_about_after_the_game(win, monkeypatch):
     assert not win.banner.isHidden() and "your name" in win.banner.text()
     win.banner.action.click()
     assert opened == [img] and win.banner.isHidden()
+
+
+def test_the_name_you_asked_for_is_still_looked_for_after_a_setting_is_saved(win, runners):
+    import numpy as np
+    img, hunt = np.zeros((15, 50), np.uint8), object()
+    win.start_runner()
+    win.on_event("name_guess", {"img": img, "sure": False})
+    assert win.name_guess is None
+    win.runner.search = hunt
+    win.apply_settings()  # closing Setup does this too
+    assert len(runners) == 2 and win.runner is runners[1] and win.runner.search is hunt
+    win.on_event("name_guess", {"img": img, "sure": False})  # you asked: one kill is enough to ask you about it
+    assert win.name_guess is img and not win.banner.isHidden()
 
 
 def test_keeping_a_clip_says_when_your_rank_goes_up(win, tmp_path):
