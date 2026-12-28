@@ -1,0 +1,12 @@
+# https://editorconfig.org
+# No end_of_line and no trim_trailing_whitespace on purpose: the files don't all use the same line endings, and an
+# editor that "fixes" them would turn a one-line change into a whole-file one.
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 4
+
+[*.{json,yml,yaml}]
+indent_size = 2

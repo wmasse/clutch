@@ -1,0 +1,5 @@
+# To run the tests and build CLUTCH.exe. For the same versions as the release:
+#   pip install -r requirements-dev.txt -c constraints.txt
+-r requirements.txt
+pytest>=8
+pyinstaller>=6

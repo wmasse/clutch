@@ -1,0 +1,61 @@
+name: Something doesn't work
+description: A kill that was missed, a clip that shouldn't be there, an error, or anything else that went wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for telling me. Issues are public: please leave out passwords, and cover other players' names in pictures.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      placeholder: I got three kills on Ashe in a few seconds and no clip was saved.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Does it happen again? What do you do just before it?
+  - type: dropdown
+    id: area
+    attributes:
+      label: What is it about?
+      options:
+        - Kills missed, or clips of things that aren't kills
+        - Wrong or unknown hero
+        - OBS or the recording
+        - Sound
+        - Review, Library or the player
+        - Montage
+        - Coach or Rank
+        - Installing or updating
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CLUTCH version
+      description: Settings > App shows it, next to Check for updates.
+      placeholder: 0.5.2
+    validations:
+      required: true
+  - type: input
+    id: screen
+    attributes:
+      label: Windows version, and the size you play at
+      placeholder: Windows 11, 1920x1080, borderless windowed
+  - type: input
+    id: game
+    attributes:
+      label: Game language, and any colorblind mode or changed enemy color
+      placeholder: English, enemies are yellow
+  - type: textarea
+    id: log
+    attributes:
+      label: The last lines of the log
+      description: >-
+        Open data\clutch.log, next to CLUTCH.exe, in Notepad. Read them before you paste: they can hold folder names
+        with your Windows user name in them, and names of clips.
+      render: text

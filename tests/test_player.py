@@ -706,6 +706,19 @@ def test_start_at_the_action_leaves_trim_loop_and_pause_alone(plays, ten):
     assert p.player.position() == at
 
 
+def test_the_tests_themselves_are_silent(app):
+    """Someone may be wearing headphones (conftest.py)."""
+    from PySide6.QtMultimedia import QAudioOutput
+
+    from clipper import montage_page, widgets
+    for made in (widgets.Player().audio, montage_page.audio_output()):
+        made.setMuted(False)
+        assert QAudioOutput.isMuted(made) and not made.isMuted()
+    root = Path(widgets.__file__).parent
+    users = {f.name for f in root.rglob("*.py") if "audio_output()" in f.read_text(encoding="utf-8")}
+    assert users == {"audioout.py", "widgets.py", "montage_page.py"}  # a new one has to be silenced as well
+
+
 def test_a_stopping_video_never_waits_for_python(app):
     """Else it can freeze the app (audioout.py)."""
     import gc

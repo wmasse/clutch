@@ -88,7 +88,7 @@ def test_a_copy_to_another_drive_lets_the_game_go_first(tmp_path, monkeypatch):
         n = ctypes.c_ulong(99)
         nt.NtQueryInformationThread(ctypes.c_void_p(k.GetCurrentThread()), 22, ctypes.byref(n), 4, None)
         return n.value
-    seen, rename, copy = [], os.rename, store.shutil.copy2
+    seen, before, rename, copy = [], [], os.rename, store.shutil.copy2
 
     def other_drive(a, b):
         if not str(a).endswith(".moving"):
@@ -100,13 +100,14 @@ def test_a_copy_to_another_drive_lets_the_game_go_first(tmp_path, monkeypatch):
     (tmp_path / "a.mp4").write_bytes(b"clip")
 
     def work():
+        before.append(disk_priority())  # 2, unless the tests themselves run in the background
         recorder._move_with_retry(tmp_path / "a.mp4", tmp_path / "to" / "b.mp4")
         seen.append(disk_priority())
     t = threading.Thread(target=work)
     t.start()
     t.join()
     assert (tmp_path / "to" / "b.mp4").read_bytes() == b"clip" and not (tmp_path / "a.mp4").exists()
-    assert seen == [0, 2]  # and back to normal afterwards
+    assert seen == [0, *before] and before[0] > 0  # and back to normal afterwards
 
 
 def test_reading_a_new_clip_runs_below_the_game(tmp_path, monkeypatch):

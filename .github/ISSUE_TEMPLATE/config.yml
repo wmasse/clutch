@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/wmasse/clutch/security/policy
+    about: Please don't describe it in a public issue. This page says what to do.
+  - name: How to set it up and use it
+    url: https://github.com/wmasse/clutch#readme
+    about: The README covers Setup, OBS, shortcuts and tuning.

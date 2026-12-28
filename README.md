@@ -2,6 +2,14 @@
 
 **Saves your best Overwatch moments by itself, and cuts them into a montage.**
 
+[![Newest version](https://img.shields.io/github/v/release/wmasse/clutch?label=version)](https://github.com/wmasse/clutch/releases/latest)
+[![Tests](https://github.com/wmasse/clutch/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/wmasse/clutch/actions/workflows/tests.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+
+### [⬇ Download CLUTCH for Windows](https://github.com/wmasse/clutch/releases/latest)
+
+Get **CLUTCH-setup.exe** there. Windows 10 or 11, free and open source. [How to install it](#download)
+
 https://github.com/user-attachments/assets/3088154c-1360-4dcd-8e43-6ba3ac4f30fa
 
 - **You never press a button.** Chain a few kills (3 within 8 seconds, unless you change it) and the last 30 seconds
@@ -13,9 +21,15 @@ https://github.com/user-attachments/assets/3088154c-1360-4dcd-8e43-6ba3ac4f30fa
   flicks go too far. Made from your videos after the game, on your PC.
 - **Montages on the beat.** Pick a song, press one button.
 - **Light.** 0.92% of the processor while watching, measured on a Ryzen 7 3700X.
-- **Yours.** No account, no ads, no watermark. Clips stay on your PC unless you upload them.
+- **Yours.** No account, no ads, no watermark. Clips stay on your PC unless you upload them. [Privacy](PRIVACY.md)
 
 For Windows 10 and 11, with [OBS Studio](https://obsproject.com).
+
+**On this page:** [Download](#download) · [Setup](#setup-once) · [Using it](#using-it) · [The coach](#the-coach) ·
+[YouTube](#youtube-optional) · [Notes](#notes) · [For developers](#for-developers) · [License](#license)
+
+**Also here:** [What changed in each version](CHANGELOG.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) ·
+[Report a problem or an idea](https://github.com/wmasse/clutch/issues/new/choose)
 
 ## Download
 
@@ -37,13 +51,6 @@ It's new to other PCs: so far it's been used every day by one player, the person
 [tell me here](https://github.com/wmasse/clutch/issues).
 
 Montages are sharpest with a graphics card that supports Vulkan (most do). Without one they still work.
-
-To run it from source instead, with Python 3.12:
-
-```
-pip install -r requirements.txt
-python app.py
-```
 
 Fan-made. Not affiliated with, approved or endorsed by Blizzard Entertainment.
 
@@ -187,7 +194,33 @@ only in the CLUTCH window. Blizzard hasn't approved this or any tool like it.
   the color, the first few banners may be missed. White can't work. With a full-strength filter some turrets may count as
   kills. This was tested on recolored recordings, not yet in a live game, so tell us if kills are missed.
 
-## Building the download
+## For developers
+
+To run it from source, with Python 3.12 on Windows:
+
+```
+pip install -r requirements.txt
+python app.py
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the rest: the tests, the exact library versions, and what fits CLUTCH and what
+doesn't.
+
+| Where | What |
+|---|---|
+| `app.py` | starts CLUTCH, and its montage and coach programs |
+| `clipper/engine.py` | the loop that watches the screen; `detect.py`, `killfeed.py` and others read the picture |
+| `clipper/combo.py`, `hero_profiles.py` | the rules for what becomes a clip |
+| `clipper/recorder.py` | talks to OBS |
+| `clipper/gui.py`, `*_page.py` | the window and its pages |
+| `clipper/coach/` | the coach's reviews |
+| `clipper/maker/` | the montage maker |
+| `assets/` | icons, the list for What's new, and the pictures CLUTCH recognises heroes with |
+| `tests/` | the tests |
+| `tools/` | build, install, update and the setup program |
+| `tune.py`, `calibrate.py`, `make_montage.py` | tools for the command line |
+
+### Building the download
 
 `tools\build.ps1 -NoInstall` builds the app and tries it out; `tools\package.ps1` makes the zip and
 CLUTCH-setup.exe. It expects a Python environment

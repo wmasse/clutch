@@ -1,0 +1,65 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (part ${{ matrix.part }} of 4)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements*.txt
+            constraints.txt
+
+      - name: Install the libraries
+        run: python -m pip install -r requirements-dev.txt -c constraints.txt
+
+      # Every test file goes to one of the four parts by itself, new ones too. -ra prints each skipped test with its
+      # reason: a few need a graphics card that can encode, or a real recording, and say so.
+      # A test that hangs for 4 minutes is shown with where it hangs, and ends the run.
+      # The two tests left out here need real Windows fonts and widgets. They run in the next step.
+      - name: Tests without a screen
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $files = @(Get-ChildItem tests -Filter 'test_*.py' | Sort-Object Name)
+          $mine = @(for ($i = ${{ matrix.part }} - 1; $i -lt $files.Count; $i += 4) { "tests/$($files[$i].Name)" })
+          python -m pytest -p no:cacheprovider -ra -v $mine `
+            -o faulthandler_timeout=240 -o faulthandler_exit_on_timeout=true `
+            --deselect tests/test_cards.py::test_captions_drop_whole_words_and_keep_what_matters `
+            --deselect tests/test_player.py::test_player_shows_picture_then_video_or_says_it_is_broken
+
+      - name: The two tests that need real windows
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        env:
+          QT_QPA_PLATFORM: windows
+        run: >
+          python -m pytest -p no:cacheprovider -ra
+          tests/test_cards.py::test_captions_drop_whole_words_and_keep_what_matters
+          tests/test_player.py::test_player_shows_picture_then_video_or_says_it_is_broken

@@ -29,5 +29,20 @@ def no_sound(monkeypatch):
         monkeypatch.setattr(winsound, "Beep", lambda *a: None)
     from clipper import montage_page, widgets
     for m in (montage_page, widgets):
-        if hasattr(m, "QAudioOutput"):
-            monkeypatch.setattr(m, "QAudioOutput", Silent)
+        monkeypatch.setattr(m, "audio_output", Silent)  # if a module gets another name for it, this fails: good
+
+
+@pytest.fixture(autouse=True)
+def no_old_windows():
+    """A window that a test is done with is deleted. Left alive, it's restyled along with every later one, and a long
+    run gets slower with each test."""
+    yield
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+    if QApplication.instance() is None:
+        return
+    old = [w for w in QApplication.topLevelWidgets() if type(w).__name__ == "MainWindow" and not w.isVisible()]
+    for w in old:
+        w.deleteLater()
+    if old:
+        QApplication.sendPostedEvents(None, QEvent.DeferredDelete)

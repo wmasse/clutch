@@ -1,0 +1,3 @@
+# Files keep the line endings they were committed with. Some of the older ones are CRLF, most are LF, and a few
+# scripts and tests compare bytes, so Git must not convert anything here, whatever core.autocrlf says.
+* -text

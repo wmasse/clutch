@@ -447,8 +447,8 @@ def test_closing_clutch_stops_it(page, out, tmp_path):
 
 
 def test_a_song_that_vanished(page, tmp_path):
+    page.load_current = lambda: None  # the player would keep the file open
     drop(page, tone(tmp_path / "in" / "a.mp3"))
-    page.unload()
     page.song.unlink()
     page.make()
     assert not page.running and "isn't there any more" in page.note.text()

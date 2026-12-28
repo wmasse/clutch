@@ -1,0 +1,17 @@
+name: An idea
+description: Something CLUTCH could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do that you can't do now?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+      description: >-
+        CLUTCH only looks at the screen, and shows nothing about the match while you play. Ideas that need the game's
+        memory or files, or that help during a match, won't be added.
