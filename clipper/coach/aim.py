@@ -172,6 +172,7 @@ def measure(video: Path, shots: list[tuple[float, bool]], fps: float, kills: lis
     out: list[Shot] = []
 
     def one(run):
+        S.GO.wait()
         if stop():
             raise S.Stopped
         return _follow(video, run[0], run[1] - run[0], fps, fov, max(1, S.THREADS // 2))
@@ -231,6 +232,7 @@ def _follow(video: Path, start: float, seconds: float, fps: float, fov: float, t
             for i in range(len(lens))]
     follow, steps = motion.Follower(fov), []
     for i, gray in enumerate(grays):
+        S.GO.wait()
         t = start + i / fps
         if lost[i] or i == 0 or lost[i - 1]:
             follow.reset(motion.SCOPED_FOV if lens[i] else fov, lens[i])

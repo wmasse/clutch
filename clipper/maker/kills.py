@@ -5,6 +5,7 @@ Players can choose another colour for enemies: a clip without a red skull is sea
 import glob, json, os
 import cv2, numpy as np
 from .. import looks
+from ..editing import shown_frames
 
 SAVED = os.path.expanduser(r"~\Videos\OW Clipper\Saved")
 LAG = .40                                                     # Clutch's usual delay, used when the skull is hidden
@@ -12,7 +13,7 @@ SHAPE = np.array([5, 42, 66, 72, 38, 17, 14, 12]) / 100       # red share of the
 
 def info(path):
     cap = cv2.VideoCapture(path)
-    d = dict(path=path, fps=cap.get(5), n=int(cap.get(7)), w=int(cap.get(3)), h=int(cap.get(4))); cap.release()
+    d = dict(path=path, fps=cap.get(5), n=shown_frames(path, int(cap.get(7)), cap.get(5)), w=int(cap.get(3)), h=int(cap.get(4))); cap.release()
     side = os.path.splitext(path)[0] + ".json"
     m = json.load(open(side, encoding="utf-8")) if os.path.exists(side) else {}
     d["fps"] = 60 if d["fps"] > 45 else 30

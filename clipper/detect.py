@@ -521,10 +521,11 @@ class HeroDetector:
         return np.frombuffer(out[:len(out) // (w * h) * w * h], np.uint8).reshape(-1, h, w)
 
     def _search_clip(self, video, samples: int, stop=None) -> Optional[str]:
+        from .editing import shown_frames
         cap = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, 1])
         votes = []
         try:
-            n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            n = shown_frames(video, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0), cap.get(cv2.CAP_PROP_FPS) or 0)
             for f in np.linspace(0.97, 0.05, samples) if n > 0 else ():  # the play is near the end
                 _check(stop)
                 cap.set(cv2.CAP_PROP_POS_FRAMES, int(n * f))

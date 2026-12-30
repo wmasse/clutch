@@ -70,9 +70,15 @@ def pick_drop(x, beats, low, want, DROP, END):
     near = low[bi:bi + 4]                          # snap to the first full-strength kick
     return bi + int(np.argmax(near >= .85 * near.max()))
 
-def grid(x, want, DROP, END):
-    """Steady beat times for the montage, starting DROP beats before the drop."""
-    beats, bpm, low = track(x); d = pick_drop(x, beats, low, want, DROP, END)
+def room(beats, start):
+    """Beats left in the song after the one nearest to start."""
+    return len(beats) - 1 - int(np.abs(beats - start).argmin())
+
+def grid(x, want, DROP, END, start=None):
+    """Steady beat times for the montage, starting DROP beats before the drop, or on the beat nearest to start."""
+    beats, bpm, low = track(x)
+    if start is not None and END > room(beats, start): sys.exit("There isn't enough of the song left after your start point. Start earlier, or choose fewer clips.")
+    d = pick_drop(x, beats, low, want, DROP, END) if start is None else len(beats) - 1 - room(beats, start) + DROP
     if d < DROP or d - DROP + END + 1 > len(beats): sys.exit("The drop is too close to the start or end of the song for this length. Try --drop or a shorter --length.")
     sel = beats[d - DROP:d - DROP + END + 1]; k = np.arange(len(sel)); w = np.ones(len(sel), bool)
     for _ in range(4):

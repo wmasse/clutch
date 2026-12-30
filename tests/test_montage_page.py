@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 FAKE = r'''
 import argparse, ctypes, json, os, subprocess, sys, time
 ap = argparse.ArgumentParser()
-for a in ("--song", "--name", "--length", "--energy", "--drop"): ap.add_argument(a)
+for a in ("--song", "--name", "--length", "--energy", "--start"): ap.add_argument(a)
 ap.add_argument("--clips", nargs="*"); ap.add_argument("--events", action="store_true")
 o = ap.parse_args(); song = os.path.basename(o.song)
 ev = lambda **d: print("@@" + json.dumps(d), flush=True)
@@ -165,13 +165,18 @@ def test_picking_playing_and_removing_a_song(page, out, tmp_path):
     assert page.name.text() == "Mine"  # a name you typed stays
     page.songs.setCurrentRow(1)
 
-    assert wait(lambda: page.slider.max > 5000) and not page.here.isEnabled()
+    assert wait(lambda: page.slider.max > 5000) and page.here.isEnabled() and page.hear.isHidden()
     page.slider.setValue(2500)
     page._seek(2500)
-    page.set_drop()
-    assert page.drops[page.song] == 2.5 and "0:02.5" in page.drop_lbl.text() and page.slider.markers
-    page.clear_drop()
-    assert not page.drops and "by itself" in page.drop_lbl.text()
+    page.here.click()
+    assert page.starts[page.song] == 2.5 and "0:02.5" in page.start_lbl.text() and page.slider.markers
+    page._seek(0)
+    page.hear.click()
+    assert wait(lambda: page.player.position() > 2400)
+    page.player.pause()
+    page.auto.click()
+    assert not page.starts and "CLUTCH picks" in page.start_lbl.text() and page.hear.isHidden()
+    page._seek(2500)
 
     row = page.songs.itemWidget(page.songs.item(1))
     row.play.click()
@@ -182,6 +187,19 @@ def test_picking_playing_and_removing_a_song(page, out, tmp_path):
     page.remove_song(page.song)
     assert wait(lambda: names(page) == ["two.mp3"]) and page.song is None and not page.make_btn.isEnabled()
     assert (tmp_path / "in" / "one.wav").exists() and not (out / "Music" / "one.wav").exists()
+
+
+def test_deleting_songs(page, out, tmp_path):
+    from PySide6.QtTest import QTest
+    for n in ("one.mp3", "two.mp3"):
+        drop(page, tone(tmp_path / "in" / n))
+    page.starts[page.song] = 1.0
+    QTest.keyClick(page.songs, Qt.Key_Delete)  # the chosen one
+    assert wait(lambda: names(page) == ["one.mp3"]) and page.song is None and not page.starts
+    row = page.songs.itemWidget(page.songs.item(0))
+    next(b for b in row.findChildren(M.QPushButton) if b.accessibleName() == "Delete one").click()
+    assert wait(lambda: not names(page)) and not list((out / "Music").iterdir())
+    assert (tmp_path / "in" / "one.mp3").exists()  # your own file stays
 
 
 def test_choosing_clips(page, tmp_path):
@@ -227,7 +245,7 @@ def test_making_one(page, out, tmp_path, monkeypatch):
     opened = []
     monkeypatch.setattr(M.os, "startfile", lambda p: opened.append(Path(p).name), raising=False)
     drop(page, tone(tmp_path / "in" / "Bad “quotes” & café.mp3"))
-    page.drops[page.song] = 2.5
+    page.starts[page.song] = 2.5
     page.effects.group.button(0).click()
     page.length.setCurrentIndex(0)
     clips = page.chosen()
@@ -238,7 +256,7 @@ def test_making_one(page, out, tmp_path, monkeypatch):
     assert wait(lambda: not page.running)
     sent = json.loads((out / "args.json").read_text())
     assert sent["song"] == str(page.song) and sent["clips"] == [str(c) for c in clips] and sent["events"]
-    assert (sent["length"], sent["energy"], sent["drop"], sent["utf8"]) == ("30", "0.6", "2.5", "1")
+    assert (sent["length"], sent["energy"], sent["start"], sent["utf8"]) == ("30", "0.6", "2.5", "1")
     assert sent["priority"] == 0x4000 and "windows" in sent["path"].lower()
     assert not Path(sent["tmp"]).exists() and nav.text() == "MONTAGE"
     page.win._go(2)

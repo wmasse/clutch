@@ -1,5 +1,5 @@
 """The videos waiting for a review. One at a time, in a program of its own at the lowest priority, and never while
-Overwatch is in front: going back to the game stops the one being made, and it starts again afterwards."""
+Overwatch is in front: going back to the game pauses the one being made, and it goes on from there afterwards."""
 from __future__ import annotations
 
 import json
@@ -35,6 +35,7 @@ class Line(QObject):
         self.stage, self.pct = "", 0.0
         self.held = False        # waiting for you to leave the game
         self._gaming = False     # the window said so: until it says otherwise there's nothing to look at
+        self.paused = False      # the one being made waits where it is
         self._proc: Optional[QProcess] = None
         self._buf, self._said, self._err = b"", {}, deque(maxlen=30)
         self._tmp = ""
@@ -94,15 +95,17 @@ class Line(QObject):
         return foreground_process_name().lower() in {p.lower() for p in self._settings()["general"]["process_names"]}
 
     def _hold(self) -> None:
-        """You're playing: stop, and start over later."""
-        was = self.held, self.now
+        """You're playing: the one being made waits where it is, and no other is begun."""
+        if self.held and self.paused == bool(self.now):
+            return
         self.held = True
-        if self.now:
-            again = self.now
-            self._stop()
-            self.jobs.appendleft((again, 0.0))
-        if was != (True, ""):
-            self.changed.emit()
+        self._pause(bool(self.now))
+        self.changed.emit()
+
+    def _pause(self, on: bool) -> None:
+        if self._proc and on != self.paused:
+            self._proc.write(b"w" if on else b"g")  # see work.listen
+        self.paused = on
 
     def _look(self) -> None:
         if not self.left or self._gaming:
@@ -113,6 +116,7 @@ class Line(QObject):
             return
         if self.held:
             self.held = False
+            self._pause(False)
             self.changed.emit()
         if self.now:
             return
@@ -193,7 +197,7 @@ class Line(QObject):
     def _clear(self) -> None:
         if self._proc:
             self._proc.deleteLater()
-        self._proc, self.now, self.stage, self.pct = None, "", "", 0.0
+        self._proc, self.now, self.stage, self.pct, self.paused = None, "", "", 0.0, False
         if self._tmp:
             shutil.rmtree(self._tmp, ignore_errors=True)
             self._tmp = ""

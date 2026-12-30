@@ -5,7 +5,9 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 import sys
+import threading
 import time
 from collections import Counter
 from datetime import datetime
@@ -128,6 +130,26 @@ def _keep_killers(k: str, tr: scan.Track) -> None:
         if ok:
             reports.folder().mkdir(parents=True, exist_ok=True)
             (reports.folder() / f"{k}-{n}.png").write_bytes(png.tobytes())
+
+
+def listen(fd: int = 0) -> None:
+    """CLUTCH writes w when you go into the game and g when you're back (coach/line.py). When CLUTCH itself is gone,
+    nobody is left to say g: a review that waits then ends."""
+    def hear() -> None:
+        while True:
+            try:
+                got = os.read(fd, 1)
+            except OSError:
+                got = b""
+            if got == b"w":
+                scan.GO.clear()
+            elif got == b"g":
+                scan.GO.set()
+            elif not got:
+                if not scan.GO.is_set():
+                    os._exit(1)
+                return
+    threading.Thread(target=hear, name="listen", daemon=True).start()
 
 
 def main(args: list[str]) -> int:

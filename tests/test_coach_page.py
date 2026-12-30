@@ -1,6 +1,7 @@
 """The Coach page and the line of videos behind it."""
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -464,21 +465,45 @@ def test_one_after_the_other_also_when_one_fails(line, tmp_path):
     assert line.out == [("bad1.mp4", "no"), ("good.mp4", "k")] and not line.left
 
 
-def test_going_back_to_the_game_stops_it_and_it_starts_again_later(line, tmp_path):
+def test_going_back_to_the_game_pauses_it_and_it_goes_on_from_there(line, tmp_path):
+    """The stand-in counts with the real scan.GO, and hears CLUTCH the way the real one does."""
+    L.APP.write_text("import sys, time, json, os\n"
+                     f"sys.path.insert(0, {str(Path(L.__file__).parents[2])!r})\n"
+                     "from clipper.coach import scan, work\nwork.listen()\n"
+                     "for i in range(1, 100000):\n    scan.GO.wait()\n"
+                     "    print('@@' + json.dumps({'stage': str(os.getpid()), 'pct': i}), flush=True)\n    time.sleep(.02)\n")
     line.add(tmp_path / "slow.mp4")
-    until(lambda: line.stage == "S", 20000)
-    proc, tmp = line._proc, line._tmp
-    line.game[0] = True
-    line._look()
-    assert not line.now and line.held and line.left == 1 and not os.path.exists(tmp)
-    assert proc.state() == proc.ProcessState.NotRunning
-    line._look()
-    assert not line.now  # still playing
-    line.game[0] = False
-    line._look()
-    until(lambda: line.stage == "S", 20000)
-    line.drop()
-    assert not line.left and not line.out
+    until(lambda: line.pct > 5, 20000)
+    who, proc = line.stage, line._proc
+    for _ in range(2):
+        line.game[0] = True
+        line._look()
+        assert line.now and line.held and line.paused and line.left == 1
+        QTest.qWait(300)
+        at = line.pct
+        line._look()  # still playing
+        QTest.qWait(400)
+        assert line.pct == at and proc.state() == proc.ProcessState.Running
+        line.game[0] = False
+        line._look()
+        assert not line.held and not line.paused
+        until(lambda: line.pct > at + 5, 20000)
+        assert line.stage == who  # the same one, not a new one
+    line.set_gaming(True)
+    assert line.paused
+    line.drop()  # you can still take it out while it waits
+    assert not line.left and not line.out and not line.paused and proc.state() == proc.ProcessState.NotRunning
+
+
+def test_a_paused_review_ends_when_clutch_is_gone():
+    code = "from clipper.coach import scan, work\nimport time\nwork.listen()\nprint('up', flush=True)\ntime.sleep(30)"
+    p = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         cwd=Path(L.__file__).parents[2])
+    assert p.stdout.readline().strip() == b"up"
+    p.stdin.write(b"w")
+    p.stdin.close()
+    assert p.wait(10) == 1
+    p.stdout.close()
 
 
 def test_nothing_ticks_while_you_play(line, tmp_path):

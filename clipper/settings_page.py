@@ -5,11 +5,12 @@ with two decimals, a recorder it doesn't know) is never rounded or lost just bec
 from __future__ import annotations
 
 import copy
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
@@ -19,7 +20,7 @@ from .backup_ui import BackupPanel
 from .combo import ClipRequest
 from .controls import Dropdown, EmptyState, PageHeader, button, card, label, no_wheel
 from .recorder import format_name
-from .settings import FROZEN, save_settings
+from .settings import FROZEN, MANUAL_MAX, MANUAL_MIN, manual_seconds, save_settings
 from .store import folder_problem
 
 if TYPE_CHECKING:
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 Key = tuple[str, str]  # (section of the settings file, name in it)
 
 # (page section, one line about it, rows). A row is (file section, name, label, kind, extra, caption), where extra is
-# for numbers (lowest, highest, unit, word shown for 0) and for a choice its (word, stored value) pairs.
+# for numbers (lowest, highest, unit, word shown for 0) and for a choice or a length its (word, stored value) pairs.
 # kind "head" is only a heading between rows.
 FIELDS = [
     ("Clips", "What counts as a play worth saving.", [
@@ -44,6 +45,11 @@ FIELDS = [
          "still works, but clips of bots never count for your rank. Needs your name (see Setup) and the game in English."),
         ("combo", "post_roll_seconds", "Keep recording after the last kill", "float", (0, 15, " s", ""),
          "The clip is saved this long after your last kill."),
+        ("", "", "Clips you save yourself", "head", None, "With the Clip now key, or by saying \"Clutch, clip that\"."),
+        ("recorder", "manual_clip_seconds", "Manual clip length", "length",
+         (("Whole replay", 0), ("15 seconds", 15), ("30 seconds", 30), ("1 minute", 60)),
+         "Counted back from the moment you ask for it. Whole replay is everything OBS remembers, normally 30 seconds. "
+         "For a longer clip CLUTCH makes OBS remember more, which uses more memory. Automatic clips stay as they are."),
         ("", "", "Extra clips by hero", "head", None, "Smaller plays that are saved as well, on top of the rule above."),
         ("profiles", "env", "Environmental kills", "bool", None,
          "Knocking someone off the map makes a clip on any hero, even a single kill."),
@@ -68,7 +74,8 @@ FIELDS = [
         ("recorder", "split_audio", "Separate sound tracks", "bool", None,
          "Game, Discord, mic and Spotify each get their own track, so you can choose what to hear and export."),
         ("recorder", "replay_buffer_seconds", "OBS replay length", "int", (5, 300, " s", ""),
-         "Set this to the same length as in OBS. CLUTCH saves a play before it gets too long to fit."),
+         "Set this to the same length as in OBS. CLUTCH saves a play before it gets too long to fit. If CLUTCH made OBS's "
+         "longer for your manual clips, leave this as it is."),
         ("recorder", "launch_obs", "Open OBS when CLUTCH starts", "bool", None,
          "Opens it in the tray, and again if it gets closed. Only for OBS on this PC."),
         ("recorder", "auto_start_replay_buffer", "Start the replay buffer right away", "bool", None,
@@ -92,10 +99,10 @@ FIELDS = [
          "Discord versions are made to fit under this. 20 works for everyone, Nitro Basic allows 50 and Nitro 500."),
     ]),
     ("Shortcuts", "They work inside the game too. Write them like alt+c, or leave one empty to turn it off.", [
-        ("general", "manual_clip_hotkey", "Clip now", "str", None, "Saves what just happened, without waiting for kills."),
+        ("general", "manual_clip_hotkey", "Clip now", "str", None, "Saves what just happened, without waiting for kills. Clips has its length."),
         ("general", "voice_clip", "Say \"Clutch, clip that\"", "bool", None,
-         "Does the same as Clip now. \"Metal, clip that\" works too. Your microphone is only open while Overwatch is in "
-         "front and CLUTCH isn't paused. Windows does the listening on this PC, for these words only: nothing you say is "
+         "Does the same as Clip now. \"Metal, clip that\" and \"Hey Clutch\" work too. Your microphone is open as long as "
+         "Overwatch is, also when you're in another window, unless CLUTCH is paused. Windows does the listening on this PC, for these words only: nothing you say is "
          "saved or sent. Needs English speech recognition in Windows."),
         ("general", "keep_last_hotkey", "Keep newest clip", "str", None, "Moves the newest clip in Review to your Library."),
         ("general", "delete_last_hotkey", "Delete newest clip", "str", None,
@@ -160,7 +167,7 @@ FIELDS = [
     ]),
 ]
 ONLY_FOR = {  # rows that do nothing unless this recorder is chosen
-    **{("recorder", k): "obs" for k in ("hd_video", "split_audio", "replay_buffer_seconds", "launch_obs",
+    **{("recorder", k): "obs" for k in ("manual_clip_seconds", "hd_video", "split_audio", "replay_buffer_seconds", "launch_obs",
                                         "auto_start_replay_buffer", "obs_password", "obs_host", "obs_port")},
     ("recorder", "hotkey"): "hotkey", ("recorder", "import_dir"): "hotkey",
 }
@@ -174,6 +181,93 @@ class Decimal(QDoubleSpinBox):
     def textFromValue(self, v: float) -> str:
         text = super().textFromValue(v)
         return text.rstrip("0").rstrip(".,") if any(c in text for c in ".,") else text
+
+
+class LengthPicker(QWidget):
+    """A few lengths to choose from, and a box for any other. value() is in seconds; while the box holds something that
+    isn't a length CLUTCH can use, it's the text itself, and length_problem says what's wrong with it."""
+    changed = Signal()
+    CUSTOM = -1
+
+    def __init__(self, options):
+        super().__init__()
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(T.S2)
+        self.menu = Dropdown()
+        for word, seconds in options:
+            self.menu.addItem(word, seconds)
+        self.menu.insertSeparator(self.menu.count())
+        self.menu.addItem("Custom…", self.CUSTOM)
+        v.addWidget(self.menu)
+        self.custom = QWidget()
+        c = QVBoxLayout(self.custom)
+        c.setContentsMargins(0, 0, 0, 0)
+        c.setSpacing(T.S1)
+        self.box = QLineEdit()
+        self.box.setPlaceholderText("45 s or 1:30")
+        self.box.setMaxLength(20)
+        self.box.setAccessibleName("Custom length")
+        c.addWidget(self.box)
+        self.hint = label("", "caption", T.MUTED, wrap=True)
+        c.addWidget(self.hint)
+        v.addWidget(self.custom)
+        self.custom.hide()
+        self.setFocusProxy(self.menu)
+        self._last = 0  # the last length that was fine, to begin a custom one with
+        self.menu.currentIndexChanged.connect(self._show)
+        self.menu.activated.connect(self._picked)
+        self.box.textChanged.connect(self._show)
+        self.box.editingFinished.connect(self._tidy)
+        self._show()
+
+    def setAccessibleName(self, name: str) -> None:
+        super().setAccessibleName(name)
+        self.menu.setAccessibleName(name)
+
+    def setAccessibleDescription(self, words: str) -> None:
+        super().setAccessibleDescription(words)
+        self.menu.setAccessibleDescription(words)
+
+    def value(self) -> int | str:
+        if self.menu.currentData() != self.CUSTOM:
+            return self.menu.currentData()
+        text = self.box.text().strip()
+        return text if length_problem(text) else read_length(text)
+
+    def set_value(self, seconds: int | str) -> None:
+        """Text is something you were still writing."""
+        i = self.menu.findData(seconds) if isinstance(seconds, int) else -1
+        if i < 0:
+            self.box.setText(seconds if isinstance(seconds, str) else length_words(seconds))
+            i = self.menu.findData(self.CUSTOM)
+        self.menu.setCurrentIndex(i)
+
+    def edit(self) -> None:
+        """The keyboard goes to where the length is wrong."""
+        self.box.setFocus()
+        self.box.selectAll()
+
+    def _picked(self, _i: int) -> None:
+        if self.menu.currentData() == self.CUSTOM:
+            if not self.box.text().strip():  # begin with what it was
+                self.box.setText(length_words(self._last or 30))
+            self.edit()
+
+    def _tidy(self) -> None:
+        if isinstance(self.value(), int):
+            self.box.setText(length_words(self.value()))
+
+    def _show(self, *_) -> None:
+        on = self.menu.currentData() == self.CUSTOM
+        self.custom.setVisible(on)
+        now = self.value()
+        if isinstance(now, int):
+            self._last = now
+        self.hint.setText(f"Saves the last {length_words(now, True)}." if on and isinstance(now, int) else
+                          f"{length_words(MANUAL_MIN, True).capitalize()} to {length_words(MANUAL_MAX, True)}. "
+                          "Write it like 45 s, 1:30 or 2 min.")
+        self.changed.emit()
 
 
 class Row(QWidget):
@@ -215,16 +309,20 @@ class Row(QWidget):
         self.error = label("", "caption", T.DANGER, wrap=True)
         self.error.setTextFormat(Qt.PlainText)
         self.error.hide()
-        v.addWidget(self.error)
+        (value.custom.layout() if kind == "length" else v).addWidget(self.error)
         self.value = value
 
     def set_error(self, why: str) -> None:
         self.error.setText(why)
         self.error.setVisible(bool(why))
-        if bool(self.value.property("bad")) != bool(why):
-            self.value.setProperty("bad", bool(why))
-            self.value.style().unpolish(self.value)
-            self.value.style().polish(self.value)
+        w = self.value
+        if isinstance(w, LengthPicker):  # it's said right under the box, in place of the hint
+            w.hint.setVisible(not why)
+            w = w.box
+        if bool(w.property("bad")) != bool(why):
+            w.setProperty("bad", bool(why))
+            w.style().unpolish(w)
+            w.style().polish(w)
 
 
 class SettingsPage(QWidget):
@@ -481,6 +579,12 @@ class SettingsPage(QWidget):
                 w.addItem(word, value)
             w.currentIndexChanged.connect(self._changed)
             return w, w
+        if kind == "length":
+            w = LengthPicker(extra)
+            w.changed.connect(self._changed)
+            w.box.editingFinished.connect(lambda: self._check_length(w))
+            w.menu.activated.connect(lambda *_: self._see_length())
+            return w, w
         w = QLineEdit()
         w.textChanged.connect(self._changed)
         if kind == "password":
@@ -496,6 +600,16 @@ class SettingsPage(QWidget):
         b.setAccessibleName(f"Browse for {name}")
         h.addWidget(b)
         return holder, w
+
+    def _check_length(self, w: LengthPicker) -> None:
+        """Say what's wrong as soon as you leave the box, not only when you save."""
+        self.rows[("recorder", "manual_clip_seconds")].set_error(length_problem(w.value()))
+        self._see_length()
+
+    def _see_length(self) -> None:
+        """The box, and the bar that says you haven't saved, may just have appeared."""
+        row = self.rows[("recorder", "manual_clip_seconds")]
+        QTimer.singleShot(0, self, lambda: self.scroll.ensureWidgetVisible(row, 0, T.S5))
 
     def _browse(self, w: QLineEdit) -> None:
         if d := QFileDialog.getExistingDirectory(self, "Choose folder", w.text()):
@@ -569,7 +683,7 @@ class SettingsPage(QWidget):
         kind, w = self.widgets[key]
         if kind == "bool":
             return w.isChecked()
-        if kind in ("int", "float"):
+        if kind in ("int", "float", "length"):
             return w.value()
         return w.currentData() if kind == "choice" else w.text()
 
@@ -583,6 +697,8 @@ class SettingsPage(QWidget):
             except (TypeError, ValueError, OverflowError):  # edited by hand into something odd
                 sec, name = key
                 w.setValue(S.DEFAULTS[sec][name])
+        elif kind == "length":
+            w.set_value(val)
         elif kind == "choice":
             w.setCurrentIndex(w.findData(val))
         elif w.text() != str(val):
@@ -598,7 +714,8 @@ class SettingsPage(QWidget):
         edits = {k: self._get(k) for k in self.changed()} if keep_edits else {}
         self._loading = True
         for key in self.widgets:
-            self._set(key, self.win.s[key[0]].get(key[1], S.DEFAULTS[key[0]][key[1]]))
+            was = self.win.s[key[0]].get(key[1], S.DEFAULTS[key[0]][key[1]])
+            self._set(key, manual_seconds({key[1]: was}) if self.widgets[key][0] == "length" else was)
             self._shown[key] = self._get(key)
             if key in edits:
                 self._set(key, edits[key])
@@ -649,6 +766,8 @@ class SettingsPage(QWidget):
             out[("recorder", "export_dir")] = dir_problem(rec["export_dir"])
         if ("recorder", "import_dir") in edited and rec["import_dir"] and not Path(rec["import_dir"]).is_dir():
             out[("recorder", "import_dir")] = "There's no such folder. Choose the one your recorder saves to."
+        if ("recorder", "manual_clip_seconds") in edited:
+            out[("recorder", "manual_clip_seconds")] = length_problem(rec["manual_clip_seconds"])
         if ("recorder", "filename") in edited:
             out[("recorder", "filename")] = name_problem(rec["filename"])
         if ("recorder", "hotkey") in edited:
@@ -676,7 +795,8 @@ class SettingsPage(QWidget):
         if bad:
             first = next(k for k in self.rows if k in bad)
             self.open_section(next(i for i, (_, rows) in enumerate(self.parts) if any(r[2] == first for r in rows)))
-            self.widgets[first][1].setFocus()
+            w = self.widgets[first][1]
+            w.edit() if isinstance(w, LengthPicker) else w.setFocus()
             QTimer.singleShot(0, self, lambda: self.scroll.ensureWidgetVisible(self.rows[first], 0, T.S5))
             QMessageBox.warning(self, "Settings not saved", bad[first])
             return
@@ -746,6 +866,41 @@ def dir_problem(text: str) -> str:
     if not Path(text).is_absolute():  # it would land wherever CLUTCH happened to be started from
         return "Choose a folder, or write its whole path, like D:\\Clips."
     return folder_problem(Path(text))
+
+
+def read_length(text: str) -> int | None:
+    """Seconds in "45", "45 s", "1:30", "2 min", "1.5 min" or "1 min 30 s". None if it says anything else."""
+    text = text.strip().casefold().replace(",", ".")
+    if m := re.fullmatch(r"([0-9]{1,3}):([0-5][0-9])", text):
+        return int(m[1]) * 60 + int(m[2])
+    number = r"([0-9]{1,6}(?:\.[0-9]{1,3})?)\s*"
+    m = re.fullmatch(rf"(?:{number}(?:m|mins?|minutes?))?\s*(?:{number}(?:s|secs?|seconds?)?)?", text)
+    if not m or m[1] is m[2] is None:
+        return None
+    return round(float(m[1] or 0) * 60 + float(m[2] or 0))
+
+
+def length_words(seconds: int, full: bool = False) -> str:
+    """"1 min 30 s", or in full "1 minute 30 seconds"."""
+    def part(n: int, short: str, long: str) -> str:
+        return f"{n} {long if n == 1 else long + 's'}" if full else f"{n} {short}"
+    m, s = divmod(int(seconds), 60)
+    return " ".join([part(m, "min", "minute")] * bool(m) + [part(s, "s", "second")] * bool(s or not m))
+
+
+def length_problem(value: int | str) -> str:
+    """value: seconds from the list, or what's written in the box for a custom length."""
+    if isinstance(value, int):
+        return ""
+    if not value.strip():
+        return "Write how long your clips should be, like 45 s or 1:30."
+    seconds = read_length(value)
+    if seconds is None:
+        return "CLUTCH can't read this as a length. Write it like 45 s, 1:30 or 2 min."
+    if not MANUAL_MIN <= seconds <= MANUAL_MAX:
+        return (f"That's too {'short' if seconds < MANUAL_MIN else 'long'}: choose between "
+                f"{length_words(MANUAL_MIN, True)} and {length_words(MANUAL_MAX, True)}.")
+    return ""
 
 
 def example_name(pattern: str) -> str:

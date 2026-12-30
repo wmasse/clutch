@@ -83,6 +83,10 @@ DEFAULTS: dict = {
         "dpi": 0, "sens": 0.0, "scope": 0.0,  # your mouse and in-game sensitivity; 0 = not filled in
         "fov": 103,
     },
+    "montages": {
+        "sort": "Newest first",       # My montages: what comes first
+        "places": [],                 # folders outside Videos\\Montages that you've put montages in
+    },
     "heroes": {
         "manual_hero": "",            # set from the app; "" = auto-detect
         "extra": {},                  # {"Damage": ["New Hero"]} for heroes released after this build
@@ -97,6 +101,7 @@ DEFAULTS: dict = {
         "split_audio": True,          # game, Discord, mic and Spotify each get their own sound track
         "hd_video": True,             # raise OBS to 1080p60 (its default is 720p30)
         "replay_buffer_seconds": 30,  # what you set in OBS; used to warn about long combos
+        "manual_clip_seconds": 0,     # how much Clip now saves (5-300). 0 = everything OBS remembers
         "hotkey": "alt+f10",          # for backend=hotkey (ShadowPlay alt+f10, Game Bar win+alt+g)
         "import_dir": "",             # backend=hotkey: folder that recorder saves to; new clips get pulled into Review
         "review_dir": str(_VIDEOS / "OW Clipper" / "Review"),
@@ -107,6 +112,18 @@ DEFAULTS: dict = {
         "filename": "{date}_{time}_{label}_{kills}K_{headshots}HS",
     },
 }
+
+
+MANUAL_MIN, MANUAL_MAX = 5, 300  # seconds. OBS keeps all of it in memory: about 1 GB for 5 minutes in 1080p60
+
+
+def manual_seconds(recorder: dict) -> int:
+    """How much of the past Clip now saves. 0 = everything OBS remembers, which is also what anything odd in the file
+    means. Only OBS lets CLUTCH choose this."""
+    n = recorder.get("manual_clip_seconds", 0)
+    if recorder.get("backend", "obs") != "obs" or isinstance(n, bool) or not isinstance(n, (int, float)) or not n > 0:
+        return 0
+    return round(min(max(n, MANUAL_MIN), MANUAL_MAX))
 
 
 # ---- small files that must survive a crash ------------------------------------------------

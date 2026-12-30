@@ -3,6 +3,33 @@
 What changed in each version, newest first. CLUTCH shows the same list under **What's new**.
 The downloads are on the [Releases page](https://github.com/wmasse/clutch/releases).
 
+## [0.8.0] - 2026-12-30
+
+Your clips as long as you want, and your montages in folders.
+
+- **Choose how long your own clips are:** Settings > Clips has 15 seconds, 30 seconds, 1 minute or any length from 5 seconds to 5 minutes for the clips you save with Alt+C or by voice. CLUTCH makes OBS remember more if that's needed. Automatic clips stay as they are.
+- **Your montages in folders:** Montage > My montages shows every montage you've made. Sort and search them, make folders, and drag montages into them. **Move to** can also put them anywhere else on your PC. You can rename and delete them there too.
+- **Choose where the song starts:** Drag to a part of the song and press **Start here**. **Pick for me** goes back to the part around the drop.
+
+### Changes
+
+- Every folder of montages says how much space it takes, and Library > Heroes says how much all your clips take.
+- You can delete a song from the Montage page. CLUTCH's copy goes to the Recycle Bin; your own file stays.
+
+### Fixes
+
+- A montage with more than 33 kills no longer fails at the last check.
+
+## 0.7.1 - 2026-12-29
+
+*Came out as part of 0.8.0.*
+
+Your voice is heard when you're on your other screen.
+
+- **Voice clips on any screen:** "Clutch, clip that" works as long as Overwatch is open, also when you've clicked on another window. Your microphone stays open for that long; nothing you say is saved or sent.
+- **"Hey Clutch":** "Hey Clutch, clip that" and "Hey Metal, clip that" work too.
+- **The coach pauses:** Going back to the game pauses a review, and it goes on from there. It used to start over.
+
 ## [0.7.0] - 2026-12-28
 
 CLUTCH sets up OBS for you.
@@ -269,6 +296,7 @@ A new look on every page, and CLUTCH takes better care of your clips.
 
 Checked with tests, pictures and your saved clips. Not yet in a live match.
 
+[0.8.0]: https://github.com/wmasse/clutch/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/wmasse/clutch/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/wmasse/clutch/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/wmasse/clutch/compare/v0.5.0...v0.5.2

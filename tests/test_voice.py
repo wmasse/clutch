@@ -83,17 +83,19 @@ def test_it_is_off_until_you_turn_it_on():
     assert settings.DEFAULTS["general"]["voice_clip"] is False
 
 
-def test_when_the_window_lets_it_listen():
+def test_when_the_window_lets_it_listen(monkeypatch):
     from types import SimpleNamespace
+    from clipper import gui
     from clipper.gui import MainWindow
-    front = [True]
-    w = SimpleNamespace(s={"general": {"voice_clip": True}}, _ending=False,
-                        runner=SimpleNamespace(paused=False, _playing=lambda: front[0]))
+    opened, asked = [True], []
+    monkeypatch.setattr(gui, "process_running", lambda n: asked.append(n) or opened[0])
+    w = SimpleNamespace(s={"general": {"voice_clip": True, "process_names": ["Overwatch.exe"]}}, _ending=False,
+                        runner=SimpleNamespace(paused=False, _playing=lambda: False))
     may = lambda: MainWindow._may_listen(w)  # noqa: E731
-    assert may()
-    front[0] = False
-    assert not may()                                                        # you're in another program
-    front[0], w.runner.paused = True, True
+    assert may() and asked == ["Overwatch.exe"]                             # you're in another program: it still listens
+    opened[0] = False
+    assert not may()                                                        # the game is closed
+    opened[0], w.runner.paused = True, True
     assert not may()
     w.runner.paused, w.s["general"]["voice_clip"] = False, False
     assert not may()
@@ -109,7 +111,9 @@ foreach ($p in $args[1].Split('|')) { $s = New-Object System.Speech.Synthesis.Sp
 @pytest.fixture(scope="module")
 def heard(tmp_path_factory):
     d = tmp_path_factory.mktemp("voice")
-    exe, words = d / "CLUTCH-voice.exe", ["clutch clip that", "metal clip that", "clutch, clip that", "clip that", "that was so clutch",
+    exe, words = d / "CLUTCH-voice.exe", ["clutch clip that", "metal clip that", "clutch, clip that", "hey clutch clip that",
+                                          "hey metal clip that", "hey clutch, clip that", "clip that", "that was so clutch",
+                                          "he clipped that", "hey clip that", "hey clutch",
                                           "can you clip that", "clutch heal thanks", "push the point now", "gold medal"]
     ps = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
     subprocess.run([*ps, str(ROOT / "tools/voice/make.ps1"), "-Out", str(exe)], check=True, capture_output=True)
@@ -124,10 +128,11 @@ def heard(tmp_path_factory):
 
 
 def test_the_words_make_a_clip_and_other_talk_does_not(heard):
-    assert [w for w, out in heard.items() if "CLIP" in out] == ["clutch clip that", "metal clip that", "clutch, clip that"]
+    assert [w for w, out in heard.items() if "CLIP" in out] == ["clutch clip that", "metal clip that", "clutch, clip that",
+                                                                "hey clutch clip that", "hey metal clip that", "hey clutch, clip that"]
 
 
 def test_it_never_writes_down_what_you_say(heard):
-    assert not any(word in out for w, out in heard.items() for word in w.replace(",", "").split() if word != "clip")
+    assert not any(word in out.split() for w, out in heard.items() for word in w.replace(",", "").split() if word != "clip")
     code = (ROOT / "tools/voice/Voice.cs").read_text(encoding="utf-8")
     assert not any(x in code for x in ("DictationGrammar", "System.Net", "File.Write", "File.Append", "WriteToWave"))

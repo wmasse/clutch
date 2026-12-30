@@ -25,14 +25,16 @@ from PySide6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QDialog, Q
                                QLineEdit, QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar,
                                QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import icons, looks
+from . import icons, looks, montages
 from . import theme as T
 from .audioout import audio_output
 from .cards import ClipView
 from .common import retry
 from .controls import (Dropdown, Elided, EmptyState, Menu, Notice, PageHeader, Segmented, button, card, confirm, label, no_wheel)
 from .detect import safe_name
+from .recorder import set_montages
 from .settings import FROZEN
+from .shelf import Shelf
 from .store import ClipItem
 from .widgets import Player, Timeline, UploadDialog, _cover, copy_file_to_clipboard, fmt_ms
 
@@ -48,7 +50,7 @@ LENGTHS = (30, 45, 60, 90)
 EFFECTS = (("Soft", 0.6), ("Normal", 1.0), ("Strong", 1.3))
 MOST = 12  # clips picked for you: more than fit in a montage, so the weakest can be left out
 
-SETUP, WORKING, DONE, MISSING = 0, 1, 2, 3  # the four views
+SETUP, WORKING, DONE, MISSING, SHELF = 0, 1, 2, 3, 4  # the views
 
 
 # =============================================================================== songs
@@ -91,12 +93,12 @@ def song_title(name: str) -> str:
     return re.sub(r"\s*[(\[].*", "", re.sub(r"^\d+[ .-]+(?=\S)", "", name)).strip() or name
 
 
-def free_name(name: str) -> str:
-    """The name, or the name with a number when a finished montage already has it."""
+def free_name(name: str, places=()) -> str:
+    """The name, or the name with a number when a finished montage or one of your folders already has it."""
     name = safe_name(name).strip(" .-") or "Montage"
 
     def taken(n: str) -> bool:
-        return n.lower() == music_dir().name.lower() or any((MONTAGES / n).glob("*.mp4"))
+        return any((MONTAGES / n).glob("*.mp4")) or montages.taken(MONTAGES, n, places)
     out, n = name, 2
     while taken(out):
         out = f"{name} {n}"
@@ -222,9 +224,9 @@ class SongRow(QWidget):
         h.setContentsMargins(T.S1, 0, T.S1, 0)
         h.setSpacing(T.S2)
         self.play = button("", lambda: play(song), "quiet", "play", "Listen")
-        gone = button("", lambda: remove(song), "quiet", "close",
-                      "Remove from this list. CLUTCH's copy goes to the Recycle Bin; your own file stays.")
-        for b, name in ((self.play, "Listen to"), (gone, "Remove")):
+        gone = button("", lambda: remove(song), "quiet", "delete",
+                      "Delete this song (Del). CLUTCH's copy goes to the Recycle Bin; your own file stays.")
+        for b, name in ((self.play, "Listen to"), (gone, "Delete")):
             b.setFixedSize(30, 30)
             b.setAccessibleName(f"{name} {song.stem}")
         h.addWidget(self.play)
@@ -239,6 +241,15 @@ class SongRow(QWidget):
 
 
 class SongList(QListWidget):
+    delete = Signal(object)  # the song
+
+    def keyPressEvent(self, e) -> None:
+        li = self.currentItem()
+        if e.key() == Qt.Key_Delete and li:
+            self.delete.emit(li.data(Qt.UserRole))
+            return
+        super().keyPressEvent(e)
+
     def focusInEvent(self, e) -> None:
         """Getting the keyboard doesn't choose a song; Qt would make the first one current."""
         none = self.currentRow() < 0
@@ -445,7 +456,7 @@ class MontagePage(QStackedWidget):
         self.setObjectName("page")
         self.setAcceptDrops(True)
         self.song: Optional[Path] = None
-        self.drops: dict[Path, float] = {}  # songs whose drop you set yourself, in seconds
+        self.starts: dict[Path, float] = {}  # where you want each song to start, in seconds
         self.proc: Optional[QProcess] = None
         self.result: dict = {}
         self.making = ""
@@ -465,6 +476,9 @@ class MontagePage(QStackedWidget):
             v.setSpacing(T.S3)
             build(v)
             self.addWidget(w)
+        self._back = SETUP  # where you were before My montages
+        self.shelf = Shelf(self, lambda: MONTAGES)
+        self.addWidget(self.shelf)
         self._margins()
         self._clock = QTimer(self, interval=1000, timeout=self._tick)
         self.update_ready()
@@ -486,6 +500,8 @@ class MontagePage(QStackedWidget):
         self.head = PageHeader("MONTAGE", "Add a song. CLUTCH cuts your clips to the beat.")
         self.last_btn = self.head.add(button("Last montage", self.show_last, "quiet", "back", "Go back to your finished montage"))
         self.last_btn.hide()
+        self.switch = self.head.add(Segmented([("Make", 0), ("My montages", 1)], 0))
+        self.switch.changed.connect(self._switched)
         v.addWidget(self.head)
         v.addSpacing(T.S1)
         self.note = Notice()
@@ -510,6 +526,9 @@ class MontagePage(QStackedWidget):
         self.songs.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.songs.setVerticalScrollMode(QListView.ScrollPerPixel)
         self.songs.currentItemChanged.connect(lambda li, _old: self.pick_song(li.data(Qt.UserRole) if li else None))
+        self.songs.delete.connect(self.remove_song)
+        self.songs.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.songs.customContextMenuRequested.connect(self._song_menu)
         mv.addWidget(self.songs, 3)
 
         self.preview = QWidget()  # only once a song is picked
@@ -523,14 +542,17 @@ class MontagePage(QStackedWidget):
         bar.addWidget(self.slider, 1)
         bar.addWidget(self.time, 0, Qt.AlignBottom)  # level with the line, not with the marker above it
         pv.addLayout(bar)
-        self.drop_lbl = label("", "caption", T.TEXT_2, wrap=True)
-        pv.addWidget(self.drop_lbl)
+        self.start_lbl = label("", "caption", T.TEXT_2, wrap=True)
+        pv.addWidget(self.start_lbl)
         row = QHBoxLayout()
         row.setSpacing(T.S2)
-        self.here = button("Drop is here", self.set_drop,
-                           tip="Play the song and press this the moment the beat kicks in.")
-        self.auto = button("Find it for me", self.clear_drop, "quiet", tip="Let CLUTCH find the drop by itself")
+        self.here = button("Start here", self.set_start,
+                           tip="The montage's music starts at this part of the song. Drag the line or play the song to find it.")
+        self.hear = button("", self.hear_start, "quiet", "play", "Play from your start")
+        self.hear.setAccessibleName("Play from your start")
+        self.auto = button("Pick for me", self.clear_start, "quiet", tip="Let CLUTCH choose the part, around the drop")
         row.addWidget(self.here)
+        row.addWidget(self.hear)
         row.addWidget(self.auto)
         row.addStretch()
         pv.addLayout(row)
@@ -673,6 +695,8 @@ class MontagePage(QStackedWidget):
         self.leave_btn = button("Keep using CLUTCH", lambda: self._goto(1), tip="Go to your library. This keeps going.")
         row.addWidget(self.cancel_btn)
         row.addWidget(self.leave_btn)
+        self.shelf_btn = button("My montages", self.show_shelf, icon="montage", tip="The ones you made before. This keeps going.")
+        row.addWidget(self.shelf_btn)
         row.addStretch()
         v.addLayout(row)
         v.addStretch()
@@ -703,7 +727,8 @@ class MontagePage(QStackedWidget):
         self.up_btn = button("Upload to YouTube", self.upload, icon="upload")
         self.copy_btn = button("Copy file", self.copy_file, icon="copy",
                                tip="Then paste it in Discord, a chat or a folder")
-        for b in (self.watch_btn, self.up_btn, self.copy_btn):
+        self.sort_btn = button("Put in a folder", self.show_shelf, icon="folders", tip="Open My montages with this one selected")
+        for b in (self.watch_btn, self.up_btn, self.copy_btn, self.sort_btn):
             sv.addWidget(b)
         sv.addStretch()
         strip = QWidget()
@@ -782,6 +807,73 @@ class MontagePage(QStackedWidget):
         self.win.nav_btns[page].setChecked(True)
         self.win._go(page)
 
+    # ---------------------------------------------------------------- my montages
+    def _switched(self, i: int) -> None:
+        if i:
+            self.switch.set_index(0)  # it always shows the view it's on
+            self.show_shelf()
+
+    def show_shelf(self) -> None:
+        was = self.currentIndex()
+        if was != SHELF:
+            self._back = was
+        self.player.pause()
+        self.setCurrentIndex(SHELF)
+        if was == DONE and self.result.get("video"):
+            self.shelf.show_one(Path(self.result["video"]).parent)
+        else:
+            self.shelf.refresh()
+
+    def leave_shelf(self) -> None:
+        """Back to making one: where you were, or how that has gone since."""
+        if self.running:
+            self.setCurrentIndex(WORKING)
+        elif self._back == DONE:
+            self.show_last()
+        else:
+            self.show_setup()
+
+    def montage_moved(self, old: Path, new: Path) -> None:
+        """The montage that was just made is in another folder now, or has another name."""
+        d = self.result
+        if not d.get("video") or Path(d["video"]).parent != old:
+            return
+
+        def there(p):
+            return montages.renamed(p, old, new)
+        for key in ("video", "folder", "youtube"):
+            if d.get(key):
+                d[key] = there(d[key])
+        d["thumbnails"] = [there(t) for t in d.get("thumbnails") or []]
+        for i in range(self.thumbs.count()):
+            li = self.thumbs.item(i)
+            li.setData(Qt.UserRole, there(li.data(Qt.UserRole)))
+        if new.name != old.name:
+            self.making = new.name
+            self.done_title.setText(f"{self.making.upper()} IS READY")
+        self._say_where()
+
+    def montage_deleted(self, path: Path) -> None:
+        """If it's the one that was just made, there's nothing to go back to."""
+        if self.result.get("video") and Path(self.result["video"]).parent == path:
+            self.result = {}
+            if self._back == DONE:
+                self._back = SETUP
+
+    def rename_in_clips(self, old: str, new: str) -> int:
+        """Clips remember the montages they are in by name. Returns how many couldn't be changed."""
+        store, missed = self.win.store, 0
+        for c in [*store.saved_clips(), *store.binned_clips()]:
+            if old in c.montages:
+                try:
+                    retry(lambda: set_montages(c.path, [new if n == old else n for n in c.montages]), tries=5)
+                except OSError:
+                    missed += 1
+        self.win.library.reload()
+        if self.result.get("video"):
+            self._say_where()
+        return missed
+
     # ---------------------------------------------------------------- coming and going
     @property
     def running(self) -> bool:
@@ -807,6 +899,10 @@ class MontagePage(QStackedWidget):
         self.player.pause()  # no sound from a page you can't see
 
     def refresh(self) -> None:
+        if self.currentIndex() == SHELF:
+            if not self.shelf.busy:
+                self.shelf.refresh()
+            return
         if self.running or self.currentIndex() == DONE:
             return
         gone = [p for p in (ENGINE, PYTHON) if not p.exists()]
@@ -858,8 +954,12 @@ class MontagePage(QStackedWidget):
             self.next_lbl.setText(f"Your {n} clips are saved for the next montage." if n != 1 else
                                   "Your clip is saved for the next montage.")
             self.next_lbl.setVisible(n > 0)
+            if self.currentIndex() == SHELF:
+                self.setCurrentIndex(WORKING)
             self._goto(2)
             return
+        if self.currentIndex() == SHELF:
+            self.leave_shelf()
         if self.currentIndex() == DONE:
             self.make_another()
         self._clear_filters()
@@ -982,7 +1082,7 @@ class MontagePage(QStackedWidget):
         self.song = song
         self.load_current()
         self._auto_name(song.stem if song else "")
-        self._show_drop()
+        self._show_start()
         self.update_ready()
 
     def play(self, song: Path) -> None:
@@ -1002,8 +1102,19 @@ class MontagePage(QStackedWidget):
         except OSError as e:
             if song.exists():
                 self.say(f"Couldn't remove {song.name}: {e}")
-        self.drops.pop(song, None)
+        self.starts.pop(song, None)
         QTimer.singleShot(0, self.list_songs)  # not while the row's own button is still handling the click
+
+    def _song_menu(self, at) -> None:
+        li = self.songs.itemAt(at)
+        if not li:
+            return
+        song = li.data(Qt.UserRole)
+        m = Menu(self)
+        m.addAction("Listen", lambda: self.play(song))
+        m.addAction("Delete song", lambda: self.remove_song(song))
+        m.exec(self.songs.viewport().mapToGlobal(at))
+        m.deleteLater()
 
     def _play_icons(self) -> None:
         on = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
@@ -1023,29 +1134,37 @@ class MontagePage(QStackedWidget):
 
     def _times(self, ms: int) -> None:
         self.time.setText(f"{fmt_ms(ms)} / {fmt_ms(self.player.duration())}")
-        self.here.setEnabled(ms > 0)
+        self.here.setEnabled(self.player.duration() > 0)
 
     def _duration(self, ms: int) -> None:
         self.slider.setRange(0, ms)
         self._times(self.slider.value)
-        self._show_drop()
+        self._show_start()
 
-    def set_drop(self) -> None:
+    def set_start(self) -> None:
         if self.song:
-            self.drops[self.song] = round(self.slider.value / 1000, 2)
-            self._show_drop()
+            self.starts[self.song] = round(self.slider.value / 1000, 2)
+            self._show_start()
 
-    def clear_drop(self) -> None:
-        self.drops.pop(self.song, None)
-        self._show_drop()
+    def clear_start(self) -> None:
+        self.starts.pop(self.song, None)
+        self._show_start()
 
-    def _show_drop(self) -> None:
-        t = self.drops.get(self.song)
+    def hear_start(self) -> None:
+        if self.song in self.starts:
+            ms = int(self.starts[self.song] * 1000)
+            self.slider.setValue(ms)
+            self._seek(ms)
+            self.player.play()
+
+    def _show_start(self) -> None:
+        t = self.starts.get(self.song)
         self.preview.setVisible(self.song is not None)
         self.auto.setVisible(t is not None)
+        self.hear.setVisible(t is not None)
         self.slider.set_markers([] if t is None else [(int(t * 1000), False)])
-        self.drop_lbl.setText("Your first kill lands on the drop. CLUTCH finds it by itself." if t is None else
-                              f"Your first kill lands on the drop, at {int(t // 60)}:{t % 60:04.1f}.")
+        self.start_lbl.setText("Find the part you want, then press Start here. If you don't, CLUTCH picks one." if t is None
+                               else f"Your montage starts at {int(t // 60)}:{t % 60:04.1f} in the song, on the nearest beat.")
 
     # ---------------------------------------------------------------- clips
     def chosen(self) -> list[Path]:
@@ -1240,15 +1359,15 @@ class MontagePage(QStackedWidget):
         self.player.pause()
         self.say("")
         self.win.store.in_montage = set(clips)  # they have to stay put until it's done
-        self.making = free_name(self.name.text().strip() or song_title(self.song.stem))
+        self.making = free_name(self.name.text().strip() or song_title(self.song.stem), self.shelf.places())
         self._new_folder = not (MONTAGES / self.making).exists()
         self._buf, self._log, self._error, self.result = b"", deque(maxlen=60), "", {}
         self._cancelled, self._t0 = False, time.monotonic()
         args = [*(["--montage"] if FROZEN else ["-u", str(ENGINE)]), "--song", str(self.song), "--clips", *map(str, clips), "--name", self.making,
                 "--length", str(self.length.currentData()), "--energy", str(self.effects.value()),
                 "--events"]
-        if self.song in self.drops:
-            args += ["--drop", str(self.drops[self.song])]
+        if self.song in self.starts:
+            args += ["--start", str(self.starts[self.song])]
         env = _environment()
         self._tmp = tempfile.mkdtemp(prefix="clutch-montage-")  # so a cancelled render leaves nothing behind
         env.insert("TEMP", self._tmp)
@@ -1350,6 +1469,15 @@ class MontagePage(QStackedWidget):
     def _finished(self, code: int, *_a) -> None:
         if not self.proc:
             return
+        browsing = self.currentIndex() == SHELF
+        self._wrap_up(code)
+        if browsing and not self.running:  # the message has said so; you're not pulled away from your folders
+            self._back = self.currentIndex()
+            self.setCurrentIndex(SHELF)
+            if not self.shelf.busy:
+                self.shelf.refresh()
+
+    def _wrap_up(self, code: int) -> None:
         self._read()
         self._read_err()
         if self._buf:  # a last line without a line break
@@ -1392,13 +1520,8 @@ class MontagePage(QStackedWidget):
         d = self.result
         bad = [str(x) for x in d.get("failed_checks") or []]
         self.win.library.reload()  # its clips are now marked as used
-        used = sum(self.making in c.montages for c in self.win.library.clips())
-        folder = Path(d.get("folder") or Path(d["video"]).parent)
+        self._say_where()
         self.done_title.setText(f"{self.making.upper()} IS READY")
-        self.done_sub.setText((f"{used} clip{'s' if used != 1 else ''} · " if used else "")
-                              + f"Saved in {folder.parent.name}\\{folder.name}")
-        self.done_sub.setToolTip(str(folder))
-        self.done_sub.show()
         self.done_note.dismiss()
         self.checks.show_message(f"{len(bad)} check{'s' if len(bad) != 1 else ''} failed: {', '.join(bad)}. "
                                  "Watch it closely before you share it." if bad else "", "warn", closable=False)
@@ -1423,6 +1546,14 @@ class MontagePage(QStackedWidget):
         self.again_btn.setFocus()
         self.win.toast.pop("Montage ready", self.making + (f"  ·  {len(bad)} failed checks" if bad else ""),
                            T.DANGER if bad else T.GOOD, 5000)
+
+    def _say_where(self) -> None:
+        used = sum(self.making in c.montages for c in self.win.library.clips())
+        folder = Path(self.result["video"]).parent
+        self.done_sub.setText((f"{used} clip{'s' if used != 1 else ''} · " if used else "")
+                              + f"Saved in {folder.parent.name}\\{folder.name}")
+        self.done_sub.setToolTip(str(folder))
+        self.done_sub.show()
 
     def copy_file(self) -> None:
         video = Path(self.result["video"])

@@ -114,7 +114,9 @@ def say(e: "Entry", state: str, stage: str = "", pct: float = 0.0, held: bool = 
         s.fights = [x["result"] or "even" for x in r["match"]["fights"] if x["lost"] + x["won_"] >= 2]
     name = " ".join(str(m.get("title") or "").split())
     if state == MAKING:
-        s.state, s.kicker, s.head, s.pct = MAKING, f"Being reviewed, {pct:.0f}%", stage or "Starting", pct
+        s.state, s.pct = MAKING, pct
+        s.kicker, s.head = (f"Paused, {pct:.0f}%", "Goes on when you leave the game") if held else \
+            (f"Being reviewed, {pct:.0f}%", stage or "Starting")
     elif state and not r:  # one that's only being made again can still be read
         s.state, s.kicker = WAITING, "Waiting"
         s.head = "Starts when you leave the game" if held else "Waiting for its turn"

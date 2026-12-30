@@ -7,7 +7,7 @@ import re
 from typing import Callable, Iterable, Optional
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen
+from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
                                QMenu, QPushButton, QSizePolicy, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
@@ -204,6 +204,7 @@ class Segmented(QWidget):
             b.setProperty("seg", "only" if not last else "first" if i == 0 else "last" if i == last else "mid")
             b.setFocusPolicy(Qt.TabFocus)
             b.setToolTip(tip)
+            b.setMinimumWidth(QFontMetrics(T.Fonts.role("strong")).horizontalAdvance(text) + 32)  # it's bold when chosen
             self.group.addButton(b, i)
             h.addWidget(b)
         self.set_index(current)

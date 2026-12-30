@@ -117,7 +117,7 @@ def test_every_row_can_be_changed_and_saved(env, tmp_path):
         new = {"bool": lambda: not old, "int": lambda: w.value() + w.singleStep(),
                "choice": lambda: next(w.itemData(i) for i in (1, 0) if w.itemData(i) != old),
                "float": lambda: w.value() - w.singleStep() if w.value() else w.singleStep(),
-               "dir": lambda: str(tmp_path / f"new {name}"), "wide": lambda: "{hero} {date}", "password": lambda: PASSWORD,
+               "length": lambda: 75, "dir": lambda: str(tmp_path / f"new {name}"), "wide": lambda: "{hero} {date}", "password": lambda: PASSWORD,
                "str": lambda: "127.0.0.1" if name == "obs_host" else f"ctrl+alt+{next(letters)}"
                if sec == "general" else "alt+f9"}[kind]()
         if name == "import_dir":
@@ -127,6 +127,73 @@ def test_every_row_can_be_changed_and_saved(env, tmp_path):
     assert set(page.changed()) == set(page.widgets)
     page.save()
     assert not win.warned and on_disk() == want and not page.changed()
+
+
+LENGTH = ("recorder", "manual_clip_seconds")
+
+
+@pytest.mark.parametrize("stored, word, shown", [(None, "Whole replay", 0), (0, "Whole replay", 0), (60, "1 minute", 60),
+                                                 (75, "Custom…", 75), ("odd", "Whole replay", 0), (9999, "Custom…", 300)])
+def test_manual_length_shows_what_is_saved(env, stored, word, shown):
+    win = env(**({} if stored is None else {"recorder": {"manual_clip_seconds": stored}}))
+    if stored is None:  # a file from before this setting
+        del win.before["recorder"]["manual_clip_seconds"]
+        S.SETTINGS_PATH.write_text(json.dumps(win.before), encoding="utf-8")
+        win.apply_settings()
+    w = win.page.widgets[LENGTH][1]
+    assert (w.menu.currentText(), w.value()) == (word, shown) and w.custom.isHidden() == (word != "Custom…")
+    win.page.save()
+    win.before["recorder"].setdefault("manual_clip_seconds", 0)
+    assert not win.page.changed() and same(on_disk(), win.before)
+
+
+def pick(w, word):
+    w.menu.setCurrentIndex(w.menu.findText(word))
+    w.menu.activated.emit(w.menu.currentIndex())
+
+
+def test_manual_length_from_the_list_and_your_own(env):
+    win = env()
+    page, w = win.page, win.page.widgets[LENGTH][1]
+    page.show()
+    for word, seconds in (("15 seconds", 15), ("30 seconds", 30), ("1 minute", 60), ("Whole replay", 0)):
+        pick(w, word)
+        page.save()
+        assert on_disk()["recorder"]["manual_clip_seconds"] == seconds and not w.custom.isVisible()
+    pick(w, "1 minute")
+    pick(w, "Custom…")
+    assert w.custom.isVisible() and w.box.text() == "1 min" and w.box.selectedText() == "1 min"
+    w.box.setText("1:15")
+    w.box.editingFinished.emit()
+    assert w.box.text() == "1 min 15 s" and "1 minute 15 seconds" in w.hint.text()
+    page.save()
+    assert on_disk()["recorder"]["manual_clip_seconds"] == 75
+    page.load()
+    assert w.value() == 75 and w.menu.currentText() == "Custom…" and not page.changed()
+
+
+@pytest.mark.parametrize("text, why", [("", "Write how long"), ("banana", "can't read"), ("4", "too short"), ("0", "too short"),
+                                       ("5:01", "too long"), ("99999", "too long"), ("-20", "can't read")])
+def test_manual_length_that_cannot_be_is_refused(env, text, why):
+    win = env(recorder={"manual_clip_seconds": 15})
+    page, w = win.page, win.page.widgets[LENGTH][1]
+    page.show()
+    pick(w, "Custom…")
+    w.box.setText(text)
+    w.box.editingFinished.emit()
+    row = page.rows[LENGTH]
+    assert why in row.error.text() and w.box.property("bad") and w.box.text() == text
+    page.save()
+    assert win.warned and same(on_disk(), win.before) and not win.applied
+    page.load()  # Setup saved something meanwhile
+    assert w.box.text() == text and page.changed() == [LENGTH]
+    w.box.setText("20")
+    assert not row.error.text() and not w.box.property("bad")
+    page.save()
+    assert on_disk()["recorder"]["manual_clip_seconds"] == 20
+    w.box.setText("oops")
+    page.discard()
+    assert w.value() == 20 and not page.changed() and not row.error.text()
 
 
 def test_whole_numbers_stay_whole(env):

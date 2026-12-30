@@ -18,6 +18,8 @@ Sounds = Optional[list[Union[int, tuple[int, float]]]]  # audio tracks, each at 
 _NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: no console flashing up over your game
 _LOW = 0x00004000        # below-normal priority: the game goes first if you tab back in
 
+KEY = 0.15  # aim this far past a keyframe, or ffmpeg can land on the one before it (in mkv it looks 0.13 s earlier)
+
 # Discord's free upload limit (20 MB since August 2026). Settings > Discord upload limit changes it.
 DISCORD_MB = 20
 
@@ -267,12 +269,10 @@ def export_trim(src: Path, dst: Path, start: float, end: Optional[float], progre
     return dst
 
 
-def lead_in(src: Path, start: float) -> float:
-    """How many seconds too early an instant trim would begin: it can only start on a whole picture (a keyframe),
-    and most frames only store what changed since the last one."""
-    if start <= 0:
-        return 0.0
-    out = subprocess.run([ffmpeg_exe(), "-hide_banner", "-nostdin", "-ss", f"{start:.3f}", "-noaccurate_seek", "-copyts",
+def _keyframe(src: Path, start: float, after: bool = False) -> float:
+    """Where the last whole picture before start is, or the first one after it."""
+    seek = [] if after else ["-noaccurate_seek"]
+    out = subprocess.run([ffmpeg_exe(), "-hide_banner", "-nostdin", "-ss", f"{start:.3f}", *seek, "-copyts",
                           "-skip_frame", "nokey", "-i", str(src), "-frames:v", "1", "-an", "-sn", "-vf", "showinfo",
                           "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                          creationflags=_NO_WINDOW | _LOW).stderr
@@ -280,7 +280,41 @@ def lead_in(src: Path, start: float) -> float:
     if not m:
         raise EditError(f"Couldn't read {Path(src).name}.")
     zero = re.search(r"Duration:.*?start: ([\d.]+)", out)  # recordings don't always count from 0
-    return max(0.0, start - (float(m[1]) - (float(zero[1]) if zero else 0.0)))
+    return float(m[1]) - (float(zero[1]) if zero else 0.0)
+
+
+def lead_in(src: Path, start: float) -> float:
+    """How many seconds too early an instant trim would begin: it can only start on a whole picture (a keyframe),
+    and most frames only store what changed since the last one."""
+    if start <= 0:
+        return 0.0
+    early = start - _keyframe(src, start)
+    if early < -0.05:  # the one before is hidden: this clip was cut exactly, by keep_part
+        raise EditError("This clip can't be cut there without encoding.")
+    return max(0.0, early)
+
+
+def keep_part(src: Path, dst: Path, start: float, end: float, exact: bool = True) -> Path:
+    """Keep only this part, with every sound track and without encoding, so it's light enough for during a game.
+    exact: it begins at start to the frame. The pictures from the keyframe before it are then in the file too, marked as
+    not to be shown; only mp4 can do that, and others begin up to a few seconds early. Not exact: it begins at the first
+    keyframe after start, as OBS's own replays do. EditError if what comes out isn't the length it should be."""
+    hide = exact and Path(src).suffix.lower() in (".mp4", ".mov", ".m4v")
+    if not hide and start > 0:
+        start = max(0.0, _keyframe(src, start, after=not exact))
+    skip = start if hide or not start else start + KEY
+    _run(["-ss", f"{skip:.3f}", "-i", str(src), "-t", f"{end - skip:.3f}", "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
+          *([] if hide else ["-avoid_negative_ts", "make_zero"]), str(dst)], end - start, None)
+    length = (quick_look(dst) or (probe(dst).duration,))[0]
+    if abs(length - (end - start)) > 0.5:
+        raise EditError(f"The cut is {length:.1f} s and not {end - start:.1f} s.")
+    return dst
+
+
+def shown_frames(path: Path, count: int, fps: float) -> int:
+    """How many pictures a clip has, from cv2's count, which includes the hidden ones of an exact cut."""
+    known = quick_look(path) if count > 0 and fps > 0 else None
+    return min(count, round(known[0] * fps)) if known else count
 
 
 def export_trim_instant(src: Path, dst: Path, start: float, end: Optional[float], progress: Progress = None,
@@ -292,8 +326,8 @@ def export_trim_instant(src: Path, dst: Path, start: float, end: Optional[float]
     first = max(0.0, ss - lead_in(src, ss))
     mix, amap = ("", ["-map", "0:a?"]) if all_tracks else _sound(info, sounds)
     sound = _audio(info) if mix else ["-c:a", "copy"]  # blending tracks is the one thing that needs encoding
-    # 1 ms past the keyframe, so that rounding can't land on the one before it
-    _run(["-ss", f"{first + 0.001 if first else 0:.3f}", "-i", str(src), "-t", f"{ss + dur - first:.3f}",
+    skip = first + KEY if first else 0.0
+    _run(["-ss", f"{skip:.3f}", "-i", str(src), "-t", f"{ss + dur - skip:.3f}",
           *(["-filter_complex", mix] if mix else []), "-map", "0:v:0", *amap, "-c:v", "copy", *sound,
           "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(dst)], ss + dur - first, progress)
     return first

@@ -31,7 +31,7 @@ from .names import Accounts, known, use
 from .namefind import SAME, NameFinder, alike
 from .recordcheck import RecordCheck
 from .sessions import SessionLog
-from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration
+from .settings import DATA_DIR, TEMPLATES_DIR, load_calibration, manual_seconds
 
 cv2.setNumThreads(1)  # no big OpenCV thread pool: we only match a few small crops
 
@@ -485,6 +485,7 @@ class LiveRunner:
         self._reload_heroes = threading.Event()
         self._watching = False       # Overwatch is in front right now
         self._check = RecordCheck()
+        self._length_waits = False   # OBS has to remember more or less, but not during a recording
         self._bare = False           # the recorder was reached in a hurry: its sound and picture aren't set up yet
         self.session = SessionLog(lambda: self.recorder, emit)
         self._record_key = threading.Lock()
@@ -524,10 +525,11 @@ class LiveRunner:
 
     def clip_now(self) -> None:
         now = time.monotonic()
-        length = self.s["recorder"].get("replay_buffer_seconds", 30)
+        want = manual_seconds(self.s["recorder"])
+        length = want or self.s["recorder"].get("replay_buffer_seconds", 30)
         kills = [k for k in list(self.engine.victims if self.engine else ()) if now - k.t <= length]
         self._saves.put(ClipRequest(start=now, end=now, kills=0, headshots=0, score=0.0, manual=True,
-                                    bots=bots.all_bots(kills)))
+                                    bots=bots.all_bots(kills), seconds=want))
 
     def toggle_record(self) -> None:
         def work():
@@ -623,8 +625,10 @@ class LiveRunner:
                 path = self.recorder.save(req, hero)
                 asked = max(asked, getattr(self.recorder, "asked_at", 0.0))
                 if path:
-                    gate.mark_saved(asked)  # not now: a play that ended while OBS was writing isn't in this clip
-                    self.session.clip(asked, buf)
+                    # with longer clips of your own OBS remembers more, but the others stay as long as they were
+                    part = req.seconds or (buf if manual_seconds(self.s["recorder"]) else 0)
+                    gate.mark_saved(asked, part)  # not now: a play that ended while OBS was writing isn't in this clip
+                    self.session.clip(asked, part or buf)
                     if hero == "Unknown":
                         self._scan.set()
                 self.emit("clip", {"req": req, "hero": hero, "path": str(path) if path else ""})
@@ -722,6 +726,11 @@ class LiveRunner:
                     raise
                 time.sleep(0.3)
         rec.split_audio = bool(rc.get("split_audio", True))  # the file itself says if it has the tracks
+        if hasattr(rec, "prepare_length"):
+            try:
+                rec.prepare_length(change=False)
+            except Exception as e:  # noqa: BLE001 - then the clip may be longer than you asked for
+                log.info("OBS's replay length: %s", e)
         self.recorder, self._bare = rec, True
 
     def _connect_recorder(self) -> None:
@@ -776,6 +785,21 @@ class LiveRunner:
                     why = str(e)
             else:
                 self.emit("warn", {"msg": f"Couldn't switch OBS to 1080p60, so clips keep its current quality. {why}"})
+        self._prepare_length()
+
+    def _prepare_length(self) -> None:
+        """Your own clips may be longer than what OBS remembers now."""
+        self._length_waits = False
+        if not hasattr(self.recorder, "prepare_length"):
+            return
+        for wait in (0, 2, 3):
+            self._stop.wait(wait)
+            try:
+                self._length_waits = not self.recorder.prepare_length()
+                return
+            except Exception as e:  # noqa: BLE001 - clips still save, just not as long
+                why = str(e)
+        self.emit("warn", {"msg": f"Couldn't change how much OBS remembers, so your own clips may be shorter. {why}"})
 
     def _obs_health(self, last: str) -> str:
         """Runs every 15 s while idle. Returns the current problem text ('' if all good)."""
@@ -786,6 +810,8 @@ class LiveRunner:
                 self._connect_recorder()
             elif self._bare:
                 self._prepare_recorder()
+            elif self._length_waits:  # OBS was recording or streaming: maybe it's done now
+                self._prepare_length()
             if hasattr(self.recorder, "ensure_buffer") and self.recorder.ensure_buffer():
                 self.emit("warn", {"msg": "OBS's replay buffer had stopped. CLUTCH started it again."})
             self.session.sync()

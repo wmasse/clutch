@@ -23,6 +23,7 @@ from . import settings as settings_mod
 from . import theme as T
 from .audioout import audio_output
 from .controls import Dropdown, Elided, EmptyState, button, label, no_wheel
+from .editing import shown_frames
 from .heroes import ROLE_COLORS, all_heroes, role_of
 from .recorder import write_sidecar
 from .store import ClipItem
@@ -103,6 +104,7 @@ def _make_thumb(video: Path) -> str:
     cap = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, 1])  # it may use every core
     try:
         n, fps = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0), cap.get(cv2.CAP_PROP_FPS) or 0
+        n = shown_frames(video, n, fps)
         if n > 0:
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(n * 0.6))
         ok, frame = cap.read()

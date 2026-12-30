@@ -10,7 +10,7 @@ from typing import NamedTuple, Optional
 
 from .combo import ClipRequest
 from .detect import safe_name
-from .settings import Damaged, read_json, set_aside, write_json
+from .settings import Damaged, manual_seconds, read_json, set_aside, write_json
 
 log = logging.getLogger("clutch.recorder")
 
@@ -180,6 +180,9 @@ APP_KIND = "wasapi_process_output_capture"
 OWN_SCENE, OWN_CAPTURE = "CLUTCH", "CLUTCH Overwatch"
 HD_HEIGHT, HD_FPS = 1080, 60
 HD_BUFFER_MB = 1024  # upper limit on OBS's replay memory; 30 s of 1080p60 normally needs far less
+BUFFER_MB_S = 10     # the same limit for longer replays, for each second: 2 to 3 times what 1080p60 needs
+SPARE = 10           # OBS keeps up to 4 s less than you set, and it may still be busy with a clip when you ask for one
+OWN = "CLUTCH"       # our own section in OBS's profile: what the replay length was before CLUTCH made it longer
 
 
 class RecordClock(NamedTuple):
@@ -193,7 +196,9 @@ class RecordClock(NamedTuple):
 class OBSRecorder:
     can_rename = True
     _lock = threading.RLock()  # one connection, several threads: a request and its answer stay together
+    _saving = threading.RLock()  # the replay buffer isn't restarted while a clip is being saved
     split_audio = False  # True once OBS is recording the tracks above
+    usual = 0  # OBS only remembers more than this many seconds for your own clips: the others stay this long. 0 = it doesn't
 
     def __init__(self, cfg: dict):
         try:
@@ -310,7 +315,7 @@ class OBSRecorder:
         section = "SimpleOutput" if simple else "AdvOut"
         was_on = of("RecRB").lower() in ("true", "1")
         changed = not was_on and self._profile(section, "RecRB", "true")
-        kept = int(of("RecRBTime")) if of("RecRBTime").isdigit() else 0
+        kept = self._replay_length(section)[1]
         if kept < seconds:
             kept, changed = seconds, self._profile(section, "RecRBTime", str(seconds)) or changed
         before = ""
@@ -457,6 +462,45 @@ class OBSRecorder:
                 self.ensure_buffer()
         return f"{height}p{round(num / den)}"
 
+    def _replay_length(self, section: str) -> tuple[int, int]:
+        """How many seconds OBS keeps now, and how many without CLUTCH's change for your own clips."""
+        def number(sec: str, key: str) -> int:
+            text = str(self._req("get_profile_parameter", sec, key).parameter_value or "")
+            return int(text) if text.isdigit() else 0
+
+        now, before = number(section, "RecRBTime"), number(OWN, section + "Before")
+        # if it isn't what CLUTCH made it, you changed it in OBS since: then that's your choice
+        return now, before if 0 < before < now == number(OWN, section + "Raised") else now
+
+    def prepare_length(self, change: bool = True) -> bool:
+        """Make OBS remember enough for the clips you save yourself, and no more than before once that isn't needed.
+        False: it has to change, but not during a recording or stream. Nothing is ever changed if you never chose
+        a length."""
+        section = "AdvOut" if self._req("get_profile_parameter", "Output", "Mode").parameter_value == "Advanced" \
+            else "SimpleOutput"
+        now, before = self._replay_length(section)
+        want = manual_seconds(self.cfg)
+        need = max(before, want + SPARE) if want else before
+        if change and need != now:
+            if self.busy():
+                change = False
+            else:
+                with self._saving:
+                    if need > before:  # first, so that it's never raised without a word about what it was
+                        self._profile(OWN, section + "Before", str(before))
+                        size = str(self._req("get_profile_parameter", section, "RecRBSize").parameter_value or "")
+                        room = max(HD_BUFFER_MB, need * BUFFER_MB_S)
+                        if int(size if size.isdigit() else 0) < room:
+                            self._profile(section, "RecRBSize", str(room))
+                    self._profile(OWN, section + "Raised", str(need if need > before else 0))
+                    self._profile(section, "RecRBTime", str(need))
+                    if self._req("get_replay_buffer_status").output_active:
+                        self.restart_buffer()  # it only looks at its length when it starts
+                log.info("OBS remembers %d s now, was %d s", need, now)
+                now = need
+        self.usual = max(before, int(self.cfg.get("replay_buffer_seconds") or 0)) if now > before else 0
+        return need == now
+
     def picture(self):
         """What OBS is recording right now, tiny and grey (None if it can't say), and its skipped/total frames."""
         import base64
@@ -490,7 +534,41 @@ class OBSRecorder:
         except RecorderError:
             return None
 
+    def _shorten(self, whole: Path, req: ClipRequest) -> Path:
+        """Only the part that was asked for, in place of the whole replay. If there's less than that, or it can't be
+        cut, it's the whole one: too long is better than no clip."""
+        from . import editing
+        want = req.seconds or self.usual
+        have = _about(whole).get("duration", 0.0) if want else 0.0
+        if not have:
+            return whole
+        # it may have waited for another clip: what you asked for ended before the replay does
+        late = self.asked_at - req.end if req.seconds else 0.0
+        end = have - late if 1 < late < have - 1 else have
+        start = max(0.0, end - want)
+        if start < 0.1 and end == have:
+            return whole
+        part = whole.with_name(f"{whole.stem} part{whole.suffix}")
+        try:
+            # kills are placed by counting pictures, and an exact cut has some hidden ones: only for your own clips
+            editing.keep_part(whole, part, start, end, exact=bool(req.seconds))
+        except (editing.EditError, OSError) as e:
+            log.warning("kept the whole replay: %s", e)
+            part.unlink(missing_ok=True)
+            return whole
+        for _ in range(20):
+            try:
+                whole.unlink(missing_ok=True)
+                break
+            except OSError:  # a virus scanner is looking at it
+                time.sleep(0.25)
+        return part
+
     def save(self, req: ClipRequest, hero: str) -> Optional[Path]:
+        with self._saving:
+            return self._save(req, hero)
+
+    def _save(self, req: ClipRequest, hero: str) -> Optional[Path]:
         if self.ensure_buffer():
             raise RecorderError("OBS's replay buffer was stopped, so there was nothing to save for this one. "
                                 "CLUTCH has started it again: your next clips will save.")
@@ -510,13 +588,16 @@ class OBSRecorder:
         if path is None:
             raise RecorderError("OBS didn't report a saved replay. Check OBS's replay buffer is running.")
         _wait_until_stable(path)
+        whole, path = path, self._shorten(path, req)
         now = datetime.now()
         review = Path(self.cfg["review_dir"])
         dst = review / (format_name(self.cfg["filename"], req, hero, now) + path.suffix)
         final = _move_with_retry(path, dst)
-        meta = {**req.to_dict(), **_who(hero), "markers": _markers(req, saved_at),
-                "captured_at": now.isoformat(timespec="seconds")}
-        _describe_clip(final, {**meta, **_about(final, self.split_audio)})
+        about, marks = _about(final, self.split_audio), _markers(req, saved_at)
+        if path != whole and "duration" in about:
+            marks = [m for m in marks if -m["t_from_end"] <= about["duration"]]
+        meta = {**req.to_dict(), **_who(hero), "markers": marks, "captured_at": now.isoformat(timespec="seconds")}
+        _describe_clip(final, {**meta, **about})
         self._log_save(path, final, written, frames)
         return final
 

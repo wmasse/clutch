@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator, Optional
@@ -17,6 +18,10 @@ from ..editing import ffmpeg_exe
 RATE = 10                 # looks per second
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 IDLE = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
+
+
+GO = threading.Event()   # cleared while you play: the review waits between two pictures, and so does ffmpeg
+GO.set()
 
 
 class Stopped(Exception):
@@ -100,6 +105,7 @@ def frames(video: Path, size: tuple[int, int], rate: Optional[float] = None, sta
                 got += k
             if got < n:
                 return
+            GO.wait()
             yield np.frombuffer(buf, np.uint8).reshape((h, w) if gray else (h, w, 3))
     finally:
         p.kill()

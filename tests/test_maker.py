@@ -84,6 +84,61 @@ def test_workers_fit_the_pc(monkeypatch):
     assert 1 <= montage.able(8) <= 2
 
 
+def _clicks(seconds=60, bpm=100):
+    """A steady beat, with a much louder second half: the drop is at 30 s."""
+    sr, x = beats.SR, np.zeros((seconds * beats.SR, 2), np.float32)
+    q = np.arange(int(.12 * sr)) / sr
+    kick = (np.sin(2 * np.pi * 60 * q) * np.exp(-q * 30)).astype(np.float32)[:, None]
+    for i in range(int(seconds * bpm / 60)):
+        a = int(i * 60 / bpm * sr)
+        k = kick[:len(x) - a]
+        x[a:a + len(k)] += k * (.9 if a >= 30 * sr else .3)
+    return x
+
+
+def test_the_song_starts_where_you_say():
+    x = _clicks()
+    auto, *_ = beats.grid(x, None, 8, 20)
+    assert 20 < auto[0] < 30  # just before the drop
+    for t in (0, 7.4, 41.1):
+        bt, *_ = beats.grid(x, None, 8, 20, t)
+        assert abs(bt[0] - t) < .65 and len(bt) == 21  # on the nearest beat
+    with pytest.raises(SystemExit, match="Start earlier"):
+        beats.grid(x, None, 8, 20, 55)
+
+
+def test_a_part_you_chose_is_not_muffled(tmp_path, monkeypatch):
+    monkeypatch.setattr(montage, "G", dict(BT=np.arange(21) * .5, HITS=[], BIG=[], S=[], clips={}))
+    hiss = np.random.default_rng(1).normal(0, .2, (10 * beats.SR, 2)).astype(np.float32)
+    loud = []
+    for muffle in (True, False):
+        w = tmp_path / f"{muffle}.wav"
+        montage.soundtrack(hiss, 10 * montage.FPS, str(w), muffle)
+        loud.append(beats.decode(w)[:beats.SR].std())
+    assert loud[1] > 2 * loud[0]
+
+
+def _checked(tmp_path, monkeypatch, kills, video=None):
+    v = tmp_path / "m.mp4"
+    ff("-f", "lavfi", "-i", "testsrc2=s=320x180:r=60:d=12", "-f", "lavfi", "-i", "sine=d=12", "-c:v", "libx264", "-preset", "ultrafast", v)
+    bt = np.arange(kills + 10) * (11 / (kills + 10))
+    monkeypatch.setattr(montage, "G", dict(BT=bt, HITS=[i + 1 for i in range(kills)], FINAL=kills, BIG=[], S=[], clips={}))
+    return montage.check(str(video or v), 720, str(tmp_path / "check.jpg"))
+
+
+@pytest.mark.parametrize("kills_", [5, 39, 120])
+def test_a_montage_with_many_kills_is_checked(tmp_path, monkeypatch, kills_):
+    lines, _ = _checked(tmp_path, monkeypatch, kills_)
+    assert "ok   frames in the file: 720" in lines and (tmp_path / "check.jpg").stat().st_size > 1000
+
+
+def test_a_video_that_cannot_be_read_does_not_crash(tmp_path, monkeypatch):
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"x" * 1000)
+    _, bad = _checked(tmp_path, monkeypatch, 5, broken)
+    assert bad == ["reading the finished video"]
+
+
 def test_nothing_points_at_one_pc():
     for p in [*Path(maker.__file__).parent.glob("*.py"), ROOT / "clipper" / "montage_page.py", ROOT / "make_montage.py"]:
         s = p.read_text(encoding="utf-8")

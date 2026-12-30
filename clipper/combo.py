@@ -46,6 +46,7 @@ class ClipRequest:
     reason: str = ""  # set when a hero profile asked for this clip, not the main rule
     eats: list = field(default_factory=list)  # when you ate an ultimate. Not kills: they change no count
     bots: bool = False  # it was against bots
+    seconds: float = 0  # how much you asked for, counted back from `end`. 0 = everything the recorder has
 
     @property
     def label(self) -> str:
@@ -194,26 +195,28 @@ class ComboTracker:
 class SaveGate:
     """Stops the same moment being saved twice.
 
-    Every save grabs the whole replay buffer, so two saves close together hold the same footage:
+    A save normally holds the whole replay buffer, so two saves close together hold the same footage:
     Alt+C right after an auto-clip, the hotkey repeating while held, or a combo that ends just
-    after a manual save. Times are on the same clock as the kills (time.monotonic()).
+    after a manual save. Not if the first one was made shorter: then what came before it is still missing. Times are on the same clock as the kills (time.monotonic()).
     """
 
     HELD = 0.7  # a key that is held down repeats faster than this
 
     def __init__(self, manual_gap: float = 2.0):
         self.manual_gap = manual_gap  # longer, and a kill since that save would be lost
-        self.last_save = self.last_no = float("-inf")
+        self.last_save = self.last_no = self.since = float("-inf")
 
     def check(self, req: ClipRequest, now: float) -> str:
         """'' if this request should be saved, else why not."""
         if req.manual:
-            if now - self.last_save <= self.manual_gap or now - self.last_no < self.HELD:
+            more = req.seconds and req.end - req.seconds < self.since - 1  # you asked for more than that clip has
+            if now - self.last_save <= self.manual_gap and not more or now - self.last_no < self.HELD:
                 self.last_no = now
                 return "Already saved: that moment is in the clip you just saved."
-        elif max([req.end, *req.eats]) <= self.last_save:
+        elif max([req.end, *req.eats]) <= self.last_save and req.start >= self.since:
             return "Already saved: this combo is in the clip you just saved."
         return ""
 
-    def mark_saved(self, now: float) -> None:
-        self.last_save = now
+    def mark_saved(self, now: float, seconds: float = 0) -> None:
+        """seconds: how much is in that clip, if it isn't everything the recorder had."""
+        self.last_save, self.since = now, now - seconds if seconds else float("-inf")

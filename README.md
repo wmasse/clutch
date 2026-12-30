@@ -85,7 +85,7 @@ In-game shortcuts. Change them in Settings > Shortcuts.
 
 | In the game | |
 |---|---|
-| `Alt+C` | **C**lip the last ~30 s right now |
+| `Alt+C` | **C**lip the last ~30 s right now, or as much as you choose in Settings > Clips (5 seconds to 5 minutes) |
 | `Alt+O` | start/stop a full **O**BS recording (it was `Alt+R` before 0.7.0, which also shows NVIDIA's statistics) |
 | `Alt+K` | **K**eep the newest clip without leaving the game |
 | `Alt+X` | delete the newest clip |
@@ -103,9 +103,9 @@ In-game shortcuts. Change them in Settings > Shortcuts.
 | `Ctrl+1` to `Ctrl+8`, `Ctrl+F` | change page, search |
 
 **Hands full?** Turn on *Say "Clutch, clip that"* in Settings > Shortcuts, and saying it does the same as `Alt+C`. "Metal, clip
-that" works too. It needs English speech recognition in Windows. Windows does the listening, on your PC and without the
-internet, and CLUTCH only knows these words: nothing you say is saved, written down or sent. The microphone is open only
-while Overwatch is in front and CLUTCH isn't paused. Loud speakers can drown you out, so it works best with a headset.
+that" and "Hey Clutch, clip that" work too. It needs English speech recognition in Windows. Windows does the listening, on your PC and without the
+internet, and CLUTCH only knows these words: nothing you say is saved, written down or sent. The microphone is open as
+long as Overwatch is, also when you're in another window, unless CLUTCH is paused. Loud speakers can drown you out, so it works best with a headset.
 
 **Review:** new clips wait here. ◆ marks your kills on the timeline (red = lethal headshot). Words beside the hero
 show ultimate and environmental kills, and ultimates you ate.
@@ -139,6 +139,10 @@ them in a montage. **Heroes** shows them per hero.
 Change the days in Settings > App.
 
 **Montage:** add a song, pick clips and press Make montage. CLUTCH cuts them to the beat, and tags the clips it used.
+It picks the part of the song around the drop. To choose yourself, drag to a part and press **Start here**.
+**My montages** shows the finished ones. Sort them, search them, and drag them into folders you make (or select some and
+press **Move to**, which can also put them anywhere else on your PC). They are real folders in `Videos\Montages`.
+`F2` renames a montage and `Del` moves it to the Recycle Bin.
 
 **Teaching heroes:** only needed for a new hero, or one that is tagged wrong. In Library > Heroes, open the hero and
 press **Teach** (with your abilities ready), or **Lock** to tag every new clip as that hero.
@@ -173,7 +177,7 @@ resolution in OBS (Settings > Video).
 ## The coach
 
 `Alt+O` starts and stops a full recording. After the match, press **Coach** on it in Matches: a review takes about half
-as long as the match did, and waits while you play. You get one habit to fix first and at most two more, and a note on
+as long as the match did, and pauses while you play. You get one habit to fix first and at most two more, and a note on
 every death that goes back to the decision before it. New clips are looked at by themselves (Settings > Coach).
 
 **Patterns** counts the same things over all your matches: what keeps coming back, whether it's getting better, and

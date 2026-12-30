@@ -17,10 +17,12 @@ using System.Threading;
 static class Voice
 {
     // "Medal" and "metal" sound the same to it, and people say either
-    static readonly string[] Names = { "clutch", "metal", "medal" };
+    static readonly string[] Bare = { "clutch", "metal", "medal" };
+    // "Hey Clutch" too: without it here, that is often heard as something else
+    static readonly string[] Names = Bare.Concat(Bare.Select(n => "hey " + n)).ToArray();
     // What people say that comes close. Hearing one of these is not a clip.
     static readonly string[] Others = {
-        "clutch", "metal", "medal", "clip", "clip that", "clip it", "that clip", "nice clip", "clutch that", "that was clutch",
+        "clutch", "metal", "medal", "hey clutch", "hey metal", "hey medal", "hey", "hey clip that", "clip", "clip that", "clip it", "that clip", "nice clip", "clutch that", "that was clutch",
         "so clutch", "what a clutch", "clutch it", "clutch up", "come on clutch", "clutch play", "clutch heal that", "clutch hit that",
         "clutch kill that", "clutch get that", "clutch did that", "clutch like that", "he clipped that", "i can't clip that",
         "did you clip that", "can you clip that", "someone clip that", "please clip that", "watch that", "catch that", "touch that",
@@ -29,7 +31,7 @@ static class Voice
     const double Sure = 0.75;        // the whole phrase at once: lower lets ordinary talk through
     const double SureOfPart = 0.80;  // "Clutch ..." and "clip that" said apart
     const double Pause = 1.2;        // seconds, at most, between those two
-    static double named = double.NegativeInfinity;  // when the last "clutch" ended
+    static double named = double.NegativeInfinity;  // when the last name ended
     static readonly object Gate = new object();
     static DateTime last = DateTime.MinValue;
 

@@ -1,6 +1,44 @@
 {
   "releases": [
     {
+      "version": "0.8.0",
+      "date": "2026-12-30",
+      "sub": "Your clips as long as you want, and your montages in folders.",
+      "highlights": [
+        {"icon": "video", "title": "Choose your clip length", "show": "settings",
+         "text": "15 seconds, 30 seconds, 1 minute or any length for clips you save yourself. It's in Settings > Clips."},
+        {"icon": "folders", "title": "Your montages in folders", "show": "montage",
+         "text": "Montage > My montages shows them all. Sort, rename or delete them, and drag them into folders."},
+        {"icon": "music", "title": "Choose where the song starts", "show": "montage",
+         "text": "On the Montage page, drag to a part of the song and press Start here."}
+      ],
+      "changes": {
+        "Changes": [
+          "Folders of montages say how much space they take, and Library > Heroes says it for all your clips",
+          "You can delete a song from the Montage page. Your own file stays"
+        ],
+        "Fixes": [
+          "A montage with more than 33 kills no longer fails at the last check"
+        ]
+      }
+    },
+    {
+      "version": "0.7.1",
+      "date": "2026-12-29",
+      "sub": "Your voice is heard when you're on your other screen.",
+      "highlights": [
+        {"icon": "video", "title": "Voice clips on any screen", "show": "settings",
+         "text": "\"Clutch, clip that\" works as long as Overwatch is open, also in another window. Your microphone stays open that long."},
+        {"icon": "video", "title": "\"Hey Clutch\"", "show": "settings",
+         "text": "\"Hey Clutch, clip that\" and \"Hey Metal, clip that\" work too."}
+      ],
+      "changes": {
+        "Changes": [
+          "Going back to the game pauses a coach review, and it goes on from there. It used to start over"
+        ]
+      }
+    },
+    {
       "version": "0.7.0",
       "date": "2026-12-28",
       "sub": "CLUTCH sets up OBS for you.",

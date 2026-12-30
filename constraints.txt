@@ -1,4 +1,4 @@
-# The exact versions CLUTCH 0.7.0 was built and tested with (Python 3.12, Windows). requirements.txt says what CLUTCH
+# The exact versions CLUTCH 0.8.0 was built and tested with (Python 3.12, Windows). requirements.txt says what CLUTCH
 # needs; this file makes an install repeatable:   pip install -r requirements.txt -c constraints.txt
 # To renew it: upgrade, run all the tests, then copy the output of "pip freeze" here.
 altgraph==0.17.5

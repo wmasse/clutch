@@ -35,6 +35,7 @@ from .settings import (APP_DIR, DATA_DIR, DEFAULTS, FROZEN, _merge, load_setting
 from .settings_page import FIELDS, SettingsPage, file_state
 from .store import ClipItem, ClipStore, details, fmt_size
 from .voice import Voice
+from .winutil import process_running
 from .widgets import ThumbHub, hero_color
 
 log = logging.getLogger("clutch.gui")
@@ -1252,9 +1253,11 @@ class MainWindow(QMainWindow):
             self.runner.clip_now()
 
     def _may_listen(self) -> bool:
-        """For voice clips, asked every second from their own thread: may the microphone be open right now?"""
-        r = self.runner
-        return bool(self.s["general"].get("voice_clip") and r and not r.paused and not self._ending and r._playing())
+        """For voice clips, asked every second from their own thread: may the microphone be open right now?
+        While Overwatch is open, also when you're on another screen: that's where you were when it missed you."""
+        r, g = self.runner, self.s["general"]
+        return bool(g.get("voice_clip") and r and not r.paused and not self._ending
+                    and any(process_running(n) for n in g["process_names"]))
 
     def reset_counters(self) -> None:
         """Zero the sidebar's kills and headshots. All-time stats aren't touched."""

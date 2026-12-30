@@ -3,6 +3,7 @@
   python make_montage.py --song song.mp3 --clips a.mp4 b.mp4  these clips
   --plan       stop after the plan and kill sheet (about a minute): check them before the long render
   --length 40  longest result in seconds      --drop 61.5  where the drop is, if it guessed wrong
+  --start 42   begin the song here, instead of just before the drop
   --energy .6  softer effects (1 = normal)    --blur "hanzo0:16,14,210,82"  hide a popup (x,y,w,h in the clip's own pixels)
   --kill "hanzo0:2=531"  move kill no. 2 of a clip to source frame 531
 Everything lands in Videos\\Montages\\<name>. The rules live in plan.py."""
@@ -286,12 +287,12 @@ def chunk(a):
     return out
 
 # ---------- sound ----------
-def soundtrack(mus, N, wav):
+def soundtrack(mus, N, wav, muffle=True):
     L = int(N / FPS * SR); mix = np.zeros((L, 2), np.float32); mus = mus[:L]; mix[:len(mus)] = mus * (.85 / max(1e-6, np.abs(mus).max()))
     bt = G["BT"]; at = lambda b: float(np.interp(b, np.arange(len(bt)), bt)); tt = np.arange(L) / SR
     sp = np.fft.rfft(mix, axis=0); fq = np.fft.rfftfreq(L, 1 / SR)          # muffled intro that opens up into the drop
     dull = np.fft.irfft(sp / np.sqrt(1 + (fq / 700) ** 6)[:, None], L, axis=0).astype(np.float32)
-    op = np.clip((tt - at(4)) / (at(7.75) - at(4)), 0, 1)[:, None].astype(np.float32) ** 2; mix = dull * (1 - op) * .9 + mix * op
+    op = np.clip((tt - at(4)) / (at(7.75) - at(4)), 0, 1)[:, None].astype(np.float32) ** 2; mix = dull * (1 - op) * .9 + mix * op if muffle else mix   # a part you chose sounds like the song from its first beat
     dip = np.ones(L, np.float32); rng = np.random.default_rng(3); fx = np.zeros(L, np.float32)
     for h in G["HITS"]:
         big = any(abs(h - q) < .2 for q in G["BIG"]); th = at(h); w, d = (.14, .5) if big else (.09, .7); i, j = max(0, int((th - w) * SR)), int(th * SR)
@@ -316,9 +317,13 @@ def soundtrack(mus, N, wav):
     with wave.open(wav, "wb") as w: w.setnchannels(2); w.setsampwidth(2); w.setframerate(SR); w.writeframes((mix * 32767).astype("<i2").tobytes())
 
 # ---------- checks ----------
+def any_of(ns):
+    """An ffmpeg test for these frame numbers. In groups: ffmpeg refuses a sum of more than about 100 parts."""
+    e = [f"eq(n,{n})" for n in ns]; return "+".join("(" + "+".join(e[i:i + 30]) + ")" for i in range(0, len(e), 30))
+
 def check(video, N, sheet):
     """Measures the finished file. Returns (lines, list of failures). The same reading also makes the sheet with the frames right around every kill."""
-    ns = [int(np.interp(b, np.arange(len(G["BT"])), G["BT"]) * FPS) for b in G["HITS"]]; pick = "+".join(f"eq(n,{n + o})" for n in ns for o in (-3, 1, 4))
+    ns = [int(np.interp(b, np.arange(len(G["BT"])), G["BT"]) * FPS) for b in G["HITS"]]; pick = any_of(n + o for n in ns for o in (-3, 1, 4))
     w, h, K = 480, 270, 4; p = subprocess.Popen([FF, "-v", "error", "-threads", "4", "-y", "-i", video, "-filter_complex", f"[0:v]split[a][b];[a]scale={w}:{h}[small];[b]select='{pick}',scale=320:-2,tile=9x{-(-len(ns) // 3)}[sheet]",
         "-map", "[small]", "-pix_fmt", "gray", "-f", "rawvideo", "-", "-map", "[sheet]", "-frames:v", "1", "-fps_mode", "vfr", sheet], stdout=subprocess.PIPE, creationflags=LOW)
     win = cv2.createHanningWindow((w, h - 80), cv2.CV_32F); prev = None; mv, df, lum = [], [], []
@@ -326,6 +331,8 @@ def check(video, N, sheet):
         f = np.frombuffer(b, np.uint8).reshape(h, w)[40:h - 40].astype(np.float32); lum.append(f.mean())
         if prev is not None: (x, y), r = cv2.phaseCorrelate(prev, f, win); mv.append((x * K, y * K, r)); df.append(np.abs(f - prev).mean())
         prev = f
+    p.wait()
+    if len(mv) < 2: return ["FAIL the finished video couldn't be read, so it wasn't checked"], ["reading the finished video"]
     mv, df, lum = np.array(mv), np.array(df), np.array(lum); s = np.hypot(mv[:, 0], mv[:, 1]); ok = (mv[:, 2] > .08) & (s < 160)
     cos = (mv[:-1, :2] * mv[1:, :2]).sum(1) / (s[:-1] * s[1:] + 1e-6); end = int(G["BT"][int(G["FINAL"])] * FPS)
     back = int((ok[:-1] & ok[1:] & (s[:-1] > 4) & (s[1:] > 4) & (cos < -.3)).sum())
@@ -413,7 +420,7 @@ def able(most):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--song", required=True); ap.add_argument("--clips", nargs="*"); ap.add_argument("--name"); ap.add_argument("--length", type=float, default=45)
-    ap.add_argument("--drop", type=float); ap.add_argument("--energy", type=float, default=1); ap.add_argument("--plan", action="store_true"); ap.add_argument("--reuse", action="store_true", help="allow clips used in earlier montages")
+    ap.add_argument("--drop", type=float); ap.add_argument("--start", type=float); ap.add_argument("--energy", type=float, default=1); ap.add_argument("--plan", action="store_true"); ap.add_argument("--reuse", action="store_true", help="allow clips used in earlier montages")
     ap.add_argument("--blur", action="append", default=[]); ap.add_argument("--kill", action="append", default=[]); ap.add_argument("--workers", type=int); ap.add_argument("--events", action="store_true", help="progress lines for Clutch"); ap.add_argument("--overwrite", action="store_true", help="replace the finished montage of this name"); ap.add_argument("--no-tag", action="store_true", help="test run: don't mark the clips as used"); ap.add_argument("--keep", action="store_true", help="keep the prepared frames")
     ap.add_argument("--out", help="folder for montages"); global EVENTS, OUT
     o = ap.parse_args(); EVENTS = o.events; OUT = os.path.abspath(o.out or OUT); progress("Finding kills", 1); t0 = time.time(); say = lambda *a: print(f"[{time.time() - t0:4.0f}s]", *a, flush=True)
@@ -423,7 +430,7 @@ def main():
     title = re.sub(r"\s*[\(\[].*", "", tags.get("title") or re.sub(r"^\d+[ .-]+", "", os.path.splitext(os.path.basename(o.song))[0])).strip()
     name = re.sub(r'[<>:"/\\|?*]', "", o.name or f"{title} montage").strip(); out = os.path.join(OUT, name); os.makedirs(out, exist_ok=True)
 
-    if not o.overwrite and os.path.exists(os.path.join(out, f"{name} (1080p60).mp4")):    # never replace a finished montage by accident
+    if not o.overwrite and (os.path.exists(os.path.join(out, f"{name} (1080p60).mp4")) or any(e.is_dir() for e in os.scandir(out))):    # never replace a finished montage by accident, or mix one into a folder of them
         k = 2
         while os.path.exists(os.path.join(OUT, f"{name} {k}")): k += 1
         name = f"{name} {k}"; out = os.path.join(OUT, name); os.makedirs(out)
@@ -447,7 +454,8 @@ def main():
     try: x = beats.decode(o.song)
     except Exception: sys.exit("That song file can't be played. Try another file, like an mp3 or m4a.")
     if len(x) < 20 * SR: sys.exit("That song is too short: it needs at least 20 seconds.")
-    _, bpm, _ = beats.track(x); P = rules.build(ds, 60 / bpm, o.length); BT, bpm, drop, steady = beats.grid(x, o.drop, rules.DROP, P["END"])
+    found, bpm, _ = beats.track(x); longest = o.length if o.start is None else min(o.length, beats.room(found, o.start) * 60 / bpm)   # near the end of the song it gets shorter
+    P = rules.build(ds, 60 / bpm, longest); BT, bpm, drop, steady = beats.grid(x, o.drop, rules.DROP, P["END"], o.start)
     say(f"song {bpm:.1f} BPM, drop at {drop:.1f}s, {100 * steady:.0f}% of beats on a steady grid"); start = BT[0]; mus = x[int(start * SR):int((BT[-1] + .1) * SR)]; BT = BT - start
     bad = rules.problems(P, by)
     if bad: sys.exit("The plan has mistakes: " + "; ".join(bad[:5]))
@@ -477,7 +485,7 @@ def main():
     video = os.path.join(out, f"{name} (1080p60).mp4")
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(1) as side:
         pics = None if light else side.submit(thumbnails, title, [by[c] for c in P["clips"]], out)   # next to the rendering, unless a game is open
-        wav = os.path.join(tmp, "a.wav"); soundtrack(mus, N, wav); e = np.linspace(0, N, workers * 3 + 1).astype(int)
+        wav = os.path.join(tmp, "a.wav"); soundtrack(mus, N, wav, o.start is None); e = np.linspace(0, N, workers * 3 + 1).astype(int)
         with ProcessPoolExecutor(workers, initializer=setup, initargs=(dict(shared, melt=melt, dup=dup),)) as ex: 
             work = [sum(1 + len(shot(n)[1]) for n in range(a, b)) for a, b in zip(e, e[1:])]   # heaviest part first, so no worker is left with a long one at the end
             jobs = {ex.submit(chunk, (k, e[k], e[k + 1], tmp)): k for k in sorted(range(len(work)), key=lambda k: -work[k])}; parts = [None] * len(work)

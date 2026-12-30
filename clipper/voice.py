@@ -2,7 +2,7 @@
 
 A small program, tools/voice/Voice.cs, does the listening with Windows' own speech recognizer, on this PC. It knows these
 phrases and no other words, keeps and sends nothing, and only ever answers "clip". Here is decided when it may listen:
-with the setting on, CLUTCH not paused, and Overwatch in front. Otherwise the microphone is closed.
+with the setting on, CLUTCH not paused, and Overwatch open (in front or not). Otherwise the microphone is closed.
 """
 from __future__ import annotations
 

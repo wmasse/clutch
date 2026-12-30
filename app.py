@@ -18,6 +18,20 @@ if "OPENBLAS_NUM_THREADS" not in os.environ:
     del os.environ["OPENBLAS_NUM_THREADS"]
 
 
+def _input() -> int:
+    """Where CLUTCH writes to a review it started. Without a console Python doesn't open that either."""
+    if sys.stdin is not None:
+        return sys.stdin.fileno()
+    import ctypes
+    import msvcrt
+    k = ctypes.WinDLL("kernel32")
+    k.GetStdHandle.restype = ctypes.c_void_p
+    try:
+        return msvcrt.open_osfhandle(k.GetStdHandle(-10) or -1, os.O_RDONLY)
+    except (OSError, OverflowError):
+        return os.open(os.devnull, os.O_RDONLY)
+
+
 def _reopen_output() -> None:
     """CLUTCH.exe has no console, so Python gives it no stdout, even when the Montage page is listening."""
     import ctypes
@@ -41,7 +55,8 @@ def run() -> int:
         return montage() or 0
     if len(sys.argv) == 3 and sys.argv[1] == "--coach":
         _reopen_output()
-        from clipper.coach.work import main as coach
+        from clipper.coach.work import listen, main as coach
+        listen(_input())
         return coach(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "--calibrate":
         from clipper.calibrate import main as calibrate

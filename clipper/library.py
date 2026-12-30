@@ -312,7 +312,7 @@ class HeroGrid(QWidget):
         self.scroll.setWidget(body)
         QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(old))
         self.header.set_sub(f"{plural(len(have), 'hero').replace('heros', 'heroes')} · "
-                            f"{plural(sum(counts.values()), 'clip')}" if have else
+                            f"{plural(sum(counts.values()), 'clip')} · {space(sum(map(self.page.size, self.page.known())))}" if have else
                             self.win.store.offline() or "No clips yet")
         self.update_mode()
 
